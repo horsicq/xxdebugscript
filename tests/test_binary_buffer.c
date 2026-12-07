@@ -66,6 +66,9 @@ int main(void)
         " var a=Binary.copy(), b=Binary.copy();"
         " if(a==null||b==null||a.size()!=0x100||a.read(0,4)!=0x03020100)throw 'copy';"
         " if(!a.write(0x10,0x78563412,4)||a.read(0x10,4)!=0x78563412)throw 'write32';"
+        " if(!b.copyFrom(a,0x10,0xf0,4)||b.read(0xf0,4)!=0x78563412)throw 'buffer copy';"
+        " if(!b.copyFrom(b,0xf0,0xf1,4)||b.read(0xf1,4)!=0x78563412)throw 'overlap copy';"
+        " if(b.copyFrom(a,0xff,0,2)||b.copyFrom(a,0,0xff,2)||b.copyFrom(a,0.5,0,1))throw 'bad copy bounds';"
         " if(!a.write(0x20,0xabcd,2)||!a.write(0x30,0xef))throw 'write narrow';"
         " if(Binary.readU8(0x10)!=0x10||b.read(0x10)!=0x10)throw 'copy isolation';"
         " if(!a.resize(0x180)||a.size()!=0x180)throw 'growth';"
@@ -101,6 +104,15 @@ int main(void)
         " if(!a.save('binary-buffer-zero.bin'))throw 'save zero';"
         "}");
     verify(zero,small,sizeof(small)); verify(input,bytes,sizeof(bytes));
+    run(s,
+        "function init(){"
+        " var a=Binary.copy();"
+        " if(a.peChecksum()!=null)throw 'non-PE checksum';"
+        " if(!a.resize(0)||!a.resize(0xa1)||!a.write(0,0x5a4d,2)||!a.write(0x3c,0x40,4)||"
+        "    !a.write(0x40,0x4550,4)||!a.write(0x54,68,2)||!a.write(0x58,0x10b,2)||"
+        "    !a.write(0x98,0xffffffff,4)||!a.write(0xa0,0x7f))throw 'PE buffer';"
+        " if(a.peChecksum()!=0xa24c)throw 'PE checksum with odd tail';"
+        "}");
     CHECK(state.calls==0); CHECK(xxdebug_script_exit_code(s)==-1);
     xxdebug_script_free(s); CHECK(state.destroyed==1);
     CHECK(remove(input)==0); CHECK(remove(output)==0); CHECK(remove(zero)==0);

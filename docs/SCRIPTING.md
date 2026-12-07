@@ -299,7 +299,9 @@ predicates a debugger script needs), and three classes are added:
   not change the target's symbol lookup policy or classify code versus data;
   a caller can use `resolveApi(name) == address` to verify export ownership.
 - **DUMPER** — a dumped region as raw binary: `size()`, `read(off,width)`,
-  `write(off,value,width=1)`, `resize(size)`, `save(path)`, `isPE()`, `isELF()`,
+  `write(off,value,width=1)`, `resize(size)`,
+  `copyFrom(source,sourceOffset,destinationOffset,size)`, `peChecksum()`,
+  `save(path)`, `isPE()`, `isELF()`,
   `isMZ()`. Returned by `Binary.copy()`, `DEBUGGER.dump` /
   `DEBUGGER.read` and the ELF/MZ rebuild helpers.
 - **DUMPER_PE** — a dump rebuilt into a loadable PE, returned by
@@ -311,7 +313,11 @@ existing bytes and zero-fills growth. Both return false for invalid arguments
 or allocation failure. File buffers are bounded to `0x10000000` bytes; numeric
 arguments must be finite, exact nonnegative JavaScript integers and write
 values must fit the requested width. Write arbitrary 64-bit patterns as two
-32-bit words. An `init()` function can transform/save a buffer without calling
+32-bit words. `copyFrom` copies between existing buffer ranges, including
+overlapping ranges in the same buffer, and returns false for invalid ranges.
+`peChecksum()` computes the Windows PE checksum with the stored checksum
+field excluded and returns null for unsupported headers.
+An `init()` function can transform/save a buffer without calling
 `DEBUGGER.create`, so no target process is started.
 
 `DUMPER.decompressLzma(maxOutput)` decodes a known-size LZMA-Alone buffer

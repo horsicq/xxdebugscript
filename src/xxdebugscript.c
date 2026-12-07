@@ -2456,7 +2456,7 @@ static JSVal dumper_pe_checksum(JSCtx *c, JSVal self, int argc, JSVal *argv, voi
     size_t nt, offset;
     (void)argc;
     (void)argv;
-    if (!e || e->size < 64u || e->data[0] != 'M' || e->data[1] != 'Z') return js_null();
+    if (!e || e->size < 64u || e->size > SCRIPT_BUFFER_LIMIT || e->data[0] != 'M' || e->data[1] != 'Z') return js_null();
     nt = rd32(e->data + 0x3c);
     if (nt < 64u || (nt & 1u) || nt > e->size || e->size - nt < 92u ||
         rd32(e->data + nt) != 0x4550u || rd16(e->data + nt + 20u) < 68u ||
