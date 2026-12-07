@@ -1,12 +1,12 @@
 // Author: hors <horsicq@gmail.com>
-var outputPath = "", saved = false;
+var outputPath = "", saved = false, originalFile = null;
 
 function getScriptInfo() {
-    return {name: "Uchiha (Windows)", version: "1.0.0"};
+    return {name: "Uchiha (Windows)", version: "1.1.0"};
 }
 
 function getDescription() {
-    return "Captures the original PE32 entry after Uchiha restores its image and imports.";
+    return "Recovers the saved PE32 headers and guest-decoded sections, with an entry-point rebuild for other layouts.";
 }
 
 function getDefaultOptions() {
@@ -41,15 +41,74 @@ function atEntry() {
     var target = tail + 18 + displacement;
     if (target <= DEBUGGER.imageBase() || target >= entry)
         throw "invalid Uchiha original entry";
+    watchOriginalBytes(entry, target - DEBUGGER.imageBase());
     DEBUGGER.setHardwareBreakpoint(target, saveOriginal, 1);
 }
 
+function watchOriginalBytes(entry, entryRva) {
+    // The released producer pushes the compressed source and output buffer
+    // before entering its aPLib stub. Stop at POPAD, before import writes.
+    var prefix = "90 90 90 68 ?? ?? ?? ?? 90 90 90 68 ?? ?? ?? ?? 60 8B 74 24 24 8B 7C 24 20";
+    if (PE.getNumberOfSections() != 6 || PE.getSectionName(5) != ".Uchiha" ||
+        DEBUGGER.findSignature(prefix, entry, 25) != entry) return;
+    var end = DEBUGGER.findSignature("13 C9 E8 ?? ?? ?? ?? 72 F2 C3 61 68 ?? ?? ?? ?? FF 15", entry, 0x200);
+    if (end == null) return;
+    var destination = DEBUGGER.readU32(entry + 12);
+    DEBUGGER.setHardwareBreakpoint(end + 10, function () {
+        originalFile = recoverFile(destination, DEBUGGER.reg("edi") - destination, entryRva);
+    }, 1);
+}
+
+function recoverFile(destination, decodedSize, entryRva) {
+    if (decodedSize <= 0 || decodedSize > 0x10000000) return null;
+    var packed = PE.copy();
+    if (!packed) return null;
+    var nt = packed.read(0x3c, 4), table = nt + 24 + packed.read(nt + 20, 2);
+    var backup = table + 5 * 40;
+    var offset = packed.read(backup + 20, 4), capacity = packed.read(backup + 16, 4);
+    if (!offset || !capacity || offset + capacity > packed.size()) return null;
+    var headers = packed.slice(offset, capacity);
+    if (!headers || !headers.isPE()) return null;
+
+    nt = headers.read(0x3c, 4);
+    var count = headers.read(nt + 6, 2), optional = nt + 24;
+    var optionalSize = headers.read(nt + 20, 2);
+    var alignment = headers.read(optional + 32, 4), headerSize = headers.read(optional + 60, 4);
+    table = optional + optionalSize;
+    if (nt < 0x40 || optionalSize < 0xe0 || headers.read(nt + 4, 2) != 0x14c ||
+        headers.read(optional, 2) != 0x10b || headers.read(optional + 16, 4) != entryRva ||
+        !alignment || alignment > 0x10000 || !count || count > 96 ||
+        table + count * 40 > headerSize || headerSize > headers.size() ||
+        headers.read(nt + 12, 4) || headers.read(optional + 128, 4)) return null;
+
+    var banks = [], decodedOffset = 0, fileSize = headerSize;
+    for (var i = 0; i < count; ++i) {
+        var section = table + i * 40;
+        var bankSize = Math.ceil(headers.read(section + 8, 4) / alignment) * alignment;
+        var size = headers.read(section + 16, 4), raw = headers.read(section + 20, 4);
+        if (decodedOffset + bankSize > decodedSize || size > bankSize) return null;
+        if (size) {
+            // The producer saves section bytes and headers, with no file gaps.
+            if (raw != fileSize || raw + size > 0x10000000) return null;
+            banks.push({source: destination + decodedOffset, raw: raw, size: size});
+            fileSize = raw + size;
+        }
+        decodedOffset += bankSize;
+    }
+    if (decodedOffset != decodedSize || !headers.resize(headerSize) || !headers.resize(fileSize)) return null;
+    for (var j = 0; j < banks.length; ++j) {
+        var bank = banks[j], bytes = DEBUGGER.read(bank.source, bank.size);
+        if (!bytes || bytes.size() != bank.size || !headers.copyFrom(bytes, 0, bank.raw, bank.size)) return null;
+    }
+    return headers;
+}
 
 function saveOriginal() {
     var address = DEBUGGER.ip();
-    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    var dump = originalFile || DEBUGGER.dumpAndRebuildAsPE(address);
     if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
     saved = true;
-    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.log("wrote " + outputPath + (originalFile ? " from saved headers and decoded sections" : " from the mapped PE") +
+                 ", OEP=" + hex(address));
     DEBUGGER.stop();
 }

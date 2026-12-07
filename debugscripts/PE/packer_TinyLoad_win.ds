@@ -2,11 +2,11 @@
 var outputPath = "", saved = false, rangeCount = 0;
 
 function getScriptInfo() {
-    return {name: "TinyLoad (Windows)", version: "1.0.0"};
+    return {name: "TinyLoad (Windows)", version: "1.1.0"};
 }
 
 function getDescription() {
-    return "Observes TinyLoad's x64 payload mapping and acquires the PE at its original entry.";
+    return "Recovers the decoded x64 PE before mapping, or rebuilds it at its original entry.";
 }
 
 function getDefaultOptions() {
@@ -24,7 +24,7 @@ function init() {
 }
 
 function earlyExit() {
-    if (!saved) throw "TinyLoad exited before a mapped payload reached its original entry";
+    if (!saved) throw "TinyLoad exited before the original payload could be recovered";
 }
 
 function created() {
@@ -39,6 +39,7 @@ function atEntry() {
         if (DEBUGGER.findSignature(signature, entry, 36) != entry)
             throw "unsupported TinyLoad entry stub";
     }
+    watchDecodedFile();
     var allocation = DEBUGGER.resolveApi("kernel32!VirtualAlloc");
     if (allocation != null) DEBUGGER.setHardwareBreakpoint(allocation, virtualAlloc);
     var nativeAllocation = DEBUGGER.resolveApi("ntdll!NtAllocateVirtualMemory");
@@ -46,6 +47,32 @@ function atEntry() {
         DEBUGGER.setHardwareBreakpoint(nativeAllocation, nativeAlloc);
     var protection = DEBUGGER.resolveApi("kernel32!VirtualProtect");
     if (protection != null) DEBUGGER.setHardwareBreakpoint(protection, inspectThunks);
+}
+
+function watchDecodedFile() {
+    // TinyLoad 7.4 checks the decoded vector's size and MZ header before its
+    // mapper copies sections or rewrites imports. R11 is the data pointer
+    // and R10 is the exact vector length at the MZ comparison.
+    var validator = "4C 8B 50 08 4D 29 DA 49 83 FA 3F 0F 8E ?? ?? ?? ?? " +
+                    "4C 89 1D ?? ?? ?? ?? 66 41 81 3B 4D 5A 0F 85 ?? ?? ?? ?? 4D 63 4B 3C 45 85 C9";
+    var address = DEBUGGER.findSignature(validator);
+    if (address != null) DEBUGGER.setHardwareBreakpoint(address + 24, saveDecodedFile, 1);
+}
+
+function saveDecodedFile() {
+    var address = DEBUGGER.reg("r11"), size = DEBUGGER.reg("r10");
+    if (!address || size < 0x40 || size > 0x10000000 || DEBUGGER.readU16(address) != 0x5a4d) return;
+    var nt = DEBUGGER.readU32(address + 0x3c);
+    if (nt < 0x40 || nt > size - 0x108 || DEBUGGER.readU32(address + nt) != 0x4550 ||
+        DEBUGGER.readU16(address + nt + 4) != 0x8664 || DEBUGGER.readU16(address + nt + 24) != 0x20b) return;
+
+    var decoded = DEBUGGER.read(address, size);
+    if (!decoded || decoded.size() != size || !decoded.isPE()) return;
+    if (!decoded.save(outputPath)) throw "cannot save TinyLoad's decoded PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", " + size + " original file bytes, entry RVA=" +
+                 hex(decoded.read(nt + 40, 4)));
+    DEBUGGER.stop();
 }
 
 function executable(protection) {

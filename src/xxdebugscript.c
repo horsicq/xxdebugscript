@@ -23,6 +23,7 @@
 #include <xxfclib/algo/crc/xx_crc.h>
 #include <xxfclib/formats/archive/gz/xx_gz.h>
 #include <xxfclib/formats/executable/dotnet/xx_dotnet_edit.h>
+#include <xxfclib/formats/executable/pe/xx_pe_make.h>
 #include <xxfclib/io/xx_io.h>
 
 #include <stdint.h>
@@ -2435,6 +2436,35 @@ static JSVal dumper_resize(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     e->size = size;
     return js_bool(1);
 }
+static JSVal dumper_copy_from(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebug_script *s = u;
+    DumpEntry *out = dump_of(s, c, self);
+    DumpEntry *in = argc > 0 ? dump_of(s, c, argv[0]) : NULL;
+    uint64_t source, destination, length;
+    if (!out || !in || !buffer_argument(argc, argv, 1, in->size, &source) ||
+        !buffer_argument(argc, argv, 2, out->size, &destination) ||
+        !buffer_argument(argc, argv, 3, SCRIPT_BUFFER_LIMIT, &length) ||
+        length > in->size - source || length > out->size - destination)
+        return js_bool(0);
+    if (length) memmove(out->data + (size_t)destination, in->data + (size_t)source, (size_t)length);
+    return js_bool(1);
+}
+static JSVal dumper_pe_checksum(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    DumpEntry *e = dump_of((xxdebug_script *)u, c, self);
+    size_t nt, offset;
+    (void)argc;
+    (void)argv;
+    if (!e || e->size < 64u || e->data[0] != 'M' || e->data[1] != 'Z') return js_null();
+    nt = rd32(e->data + 0x3c);
+    if (nt < 64u || (nt & 1u) || nt > e->size || e->size - nt < 92u ||
+        rd32(e->data + nt) != 0x4550u || rd16(e->data + nt + 20u) < 68u ||
+        (rd16(e->data + nt + 24u) != 0x10bu && rd16(e->data + nt + 24u) != 0x20bu))
+        return js_null();
+    offset = nt + 88u;
+    return js_num((double)xx_pe_checksum(e->data, e->size, offset));
+}
 static JSVal dumper_save(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     DumpEntry *e = dump_of((xxdebug_script *)u, c, self);
@@ -2514,6 +2544,8 @@ static JSVal make_dumper(xxdebug_script *s, int index, int is_pe)
     js_def_method(c, o, "read", dumper_read, 2, s);
     js_def_method(c, o, "write", dumper_write, 3, s);
     js_def_method(c, o, "resize", dumper_resize, 1, s);
+    js_def_method(c, o, "copyFrom", dumper_copy_from, 4, s);
+    js_def_method(c, o, "peChecksum", dumper_pe_checksum, 0, s);
     js_def_method(c, o, "decompressLzma", dumper_decompress_lzma, 1, s);
     js_def_method(c, o, "decompressLzmat", dumper_decompress_lzmat, 1, s);
     js_def_method(c, o, "crc32", dumper_crc32, 0, s);

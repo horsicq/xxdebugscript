@@ -1,23 +1,26 @@
 // Author: hors <horsicq@gmail.com>
 var outputPath = "", saved = false;
-var stubStart = 0, initialStack = 0;
+var stubStart = 0, stubEntry = 0, initialStack = 0, dynamicBase = "auto";
 
 function getScriptInfo() {
-    return {name: "troglodyte9 (Windows)", version: "1.0.0"};
+    return {name: "troglodyte9 (Windows)", version: "1.1.0"};
 }
 
 function getDescription() {
-    return "Follows the .pkr restoration stub's register jump back to the original PE image.";
+    return "Restores the disk layout from the .pkr stub's decoded ranges, or rebuilds the mapped PE.";
 }
 
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;DYNAMIC_BASE="auto";';
 }
 
 function init() {
     outputPath = DEBUGGER.getOption("OUTFILE");
     if (typeof outputPath != "string" || !outputPath.length)
         throw "OUTFILE must be a nonempty string";
+    dynamicBase = DEBUGGER.getOption("DYNAMIC_BASE");
+    if (dynamicBase != "auto" && dynamicBase !== true && dynamicBase !== false)
+        throw 'DYNAMIC_BASE must be true, false, or "auto"';
     if ((PE.getMachine() != 0x14c && PE.getMachine() != 0x8664) || !PE.isSectionNamePresent(".pkr"))
         throw "unexpected troglodyte9 image";
     DEBUGGER.onExit(earlyExit);
@@ -34,6 +37,7 @@ function created() {
 
 function atEntry() {
     var entry = DEBUGGER.ip();
+    stubEntry = entry;
     var nt = DEBUGGER.imageBase() + DEBUGGER.readU32(DEBUGGER.imageBase() + 0x3c);
     var table = nt + 24 + DEBUGGER.readU16(nt + 20);
     var count = PE.getNumberOfSections();
@@ -69,11 +73,154 @@ function afterRestore() {
     }
 }
 
+function findRegionTable(base, entryRva, is64, length) {
+    var prologue = is64 ? "48 8D 1D F9 FF FF FF 48 2B 1D ?? ?? ?? ?? 48 8D 35 ?? ?? ?? ??" :
+                          "E8 00 00 00 00 5D 83 ED 05 89 EB 2B 5D ?? 8D 75 ??";
+    var start = DEBUGGER.findSignature(prologue, stubEntry, 32);
+    if (start == null) return null;
+    var table = is64 ? start + 14 + DEBUGGER.readU32(start + 10) : start + DEBUGGER.readU8(start + 13);
+    var first = table + 20;
+    if (table < start || first + 8 > stubStart + length ||
+        DEBUGGER.readU64(table) != start - base || DEBUGGER.readU64(table + 8) != entryRva) return null;
+    return first;
+}
+
+function copyDecodedRanges(file, sections, regionTable, stubEnd, base) {
+    var previous = 0, count = 0;
+    for (var i = 0; i < 64 && regionTable + i * 8 + 8 <= stubEnd; ++i) {
+        var rva = DEBUGGER.readU32(regionTable + i * 8);
+        var size = DEBUGGER.readU32(regionTable + i * 8 + 4);
+        if (!size) return count > 0;
+        if (rva < previous) return false;
+        var section = null;
+        for (var j = 0; j < sections.length; ++j) {
+            var candidate = sections[j];
+            if (rva >= candidate.rva && rva + size <= candidate.rva + candidate.size) {
+                section = candidate;
+                break;
+            }
+        }
+        if (!section || !(file.read(section.header + 38, 2) & 0x8000)) return false;
+        var bytes = DEBUGGER.read(base + rva, size);
+        if (!bytes || bytes.size() != size || !file.copyFrom(bytes, 0, section.raw + rva - section.rva, size)) return false;
+        section.decoded = true;
+        previous = rva + size;
+        ++count;
+    }
+    return false;
+}
+
+function relocationLength(file, section, imageSize) {
+    var offset = 0;
+    while (offset + 8 <= section.size) {
+        var page = file.read(section.raw + offset, 4), block = file.read(section.raw + offset + 4, 4);
+        if (!page && !block) break;
+        if (page % 0x1000 || page >= imageSize || block < 8 || block % 2 || block > section.size - offset) return 0;
+        offset += block;
+    }
+    return offset;
+}
+
+function restoreHeaderFlags(file, nt, directories, sections, imageSize, checksum) {
+    var optional = nt + 24, flags = file.read(nt + 22, 2) & 0xfffe;
+    var dllFlags = file.read(optional + 70, 2) & 0xffbf;
+    var changed = [], relocations = [{rva: 0, size: 0}];
+    for (var i = 0; i < sections.length; ++i) {
+        var section = sections[i];
+        if (section.decoded) {
+            section.flags = file.read(section.header + 38, 2);
+            file.write(section.header + 38, section.flags & 0x7fff, 2);
+            changed.push(section);
+        }
+        if (PE.getSectionName(i) == ".reloc") {
+            var size = relocationLength(file, section, imageSize);
+            if (size) relocations.push({rva: section.rva, size: size});
+        }
+    }
+    file.write(nt + 22, flags, 2);
+    file.write(optional + 70, dllFlags, 2);
+    var baseChecksum = file.peChecksum();
+    if (baseChecksum == null) return false;
+
+    // The PE checksum adds 16-bit words with end-around carry. Write bits
+    // contribute equally, so a match assigning only some sections is ambiguous.
+    var match = null;
+    for (var r = 0; r < relocations.length; ++r) {
+        var reloc = relocations[r];
+        var relocWords = (reloc.rva & 0xffff) + (reloc.rva >>> 16) + (reloc.size & 0xffff) + (reloc.size >>> 16);
+        for (var dynamic = 0; dynamic <= 1; ++dynamic) {
+            for (var stripped = 0; stripped <= 1; ++stripped) {
+                for (var writable = 0; writable <= changed.length; ++writable) {
+                    var sum = baseChecksum - file.size() + relocWords + stripped + dynamic * 0x40 + writable * 0x8000;
+                    while (sum > 0xffff) sum = (sum & 0xffff) + (sum >>> 16);
+                    if (sum + file.size() != checksum) continue;
+                    if (match || (writable > 0 && writable < changed.length)) return false;
+                    match = {reloc: reloc, stripped: stripped, dynamic: dynamic, writable: writable};
+                }
+            }
+        }
+    }
+    if (!match) return false;
+    file.write(nt + 22, flags | match.stripped, 2);
+    file.write(optional + 70, dllFlags | match.dynamic * 0x40, 2);
+    file.write(directories + 40, match.reloc.rva, 4);
+    file.write(directories + 44, match.reloc.size, 4);
+    if (match.writable)
+        for (var j = 0; j < changed.length; ++j)
+            file.write(changed[j].header + 38, changed[j].flags, 2);
+    if (file.peChecksum() != checksum) return false;
+
+    // A caller who knows the original flag can restore it independently of
+    // a stale checksum. Preserve the checksum field exactly as stored.
+    if (typeof dynamicBase == "boolean") {
+        file.write(optional + 70, dllFlags | (dynamicBase ? 0x40 : 0), 2);
+        if (file.peChecksum() != checksum)
+            DEBUGGER.log("DYNAMIC_BASE override leaves the stored PE checksum unchanged");
+    }
+    return true;
+}
+
+function restoreDiskImage(address) {
+    var file = PE.copy(), base = DEBUGGER.imageBase(), entryRva = address - base;
+    if (!file) return null;
+    var nt = file.read(0x3c, 4), optional = nt + 24;
+    var count = file.read(nt + 6, 2), table = optional + file.read(nt + 20, 2);
+    var directories = optional + (PE.getMachine() == 0x8664 ? 112 : 96);
+    var stub = table + (count - 1) * 40, checksum = file.read(optional + 64, 4);
+    var headerSize = file.read(optional + 60, 4), originalSize = file.read(stub + 20, 4);
+    var imageSize = stubStart - base, stubLength = Math.min(file.read(stub + 8, 4), file.read(stub + 16, 4));
+    if (nt < 0x40 || count < 2 || count > 96 || table < directories + 48 || stub + 40 > headerSize ||
+        !checksum || headerSize > originalSize || originalSize > file.size() ||
+        PE.getSectionName(count - 1) != ".pkr" || file.read(stub + 36, 4) != 0x60000020 ||
+        file.read(directories + 40, 4) || file.read(directories + 44, 4)) return null;
+
+    var regions = findRegionTable(base, entryRva, PE.getMachine() == 0x8664, stubLength);
+    if (regions == null) return null;
+    var sections = [], end = headerSize;
+    for (var i = 0; i < count - 1; ++i) {
+        var header = table + i * 40, rva = file.read(header + 12, 4);
+        var raw = file.read(header + 20, 4), size = file.read(header + 16, 4);
+        if (size && (raw < headerSize || raw + size > originalSize || rva + size > imageSize)) return null;
+        if (size) end = Math.max(end, raw + size);
+        sections.push({header: header, rva: rva, raw: raw, size: size, decoded: false});
+    }
+    if (end != originalSize || !file.resize(end) || !copyDecodedRanges(file, sections, regions, stubStart + stubLength, base))
+        return null;
+    for (var j = 0; j < 40; j += 4) file.write(stub + j, 0, 4);
+    file.write(nt + 6, count - 1, 2);
+    file.write(optional + 16, entryRva, 4);
+    file.write(optional + 56, imageSize, 4);
+    return restoreHeaderFlags(file, nt, directories, sections, imageSize, checksum) ? file : null;
+}
+
 function saveOriginal() {
     var address = DEBUGGER.ip();
-    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    var restored = restoreDiskImage(address);
+    if (!restored && typeof dynamicBase == "boolean") throw "cannot apply DYNAMIC_BASE to an unsupported disk layout";
+    var dump = restored || DEBUGGER.dumpAndRebuildAsPE(address);
     if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
     saved = true;
-    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.log("wrote " + outputPath + (restored ? " with the restored disk layout" : " from the mapped PE") +
+                 ", OEP=" + hex(address));
     DEBUGGER.stop();
 }

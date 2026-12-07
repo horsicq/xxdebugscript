@@ -107,9 +107,9 @@ function init() {
     var outputSize = prefix.read(0, 4), packedSize = prefix.read(4, 4);
     if (outputSize < 0x40 || outputSize > limit || packedSize < 8 || packedSize > limit)
         throw "invalid AlushPacker lengths";
-    if (prefix.read(8, 1)) throw "this AlushPacker payload requires a password";
-
     var padded = packedSize + (8 - packedSize % 8) % 8;
+    // The released 44-byte wrapper leaves unused fields uninitialized.
+    // Identify an unlocked payload by its decoded stream and valid PE output.
     var layouts = [16, 44];
     for (var i = 0; i < layouts.length; ++i) {
         var offset = layouts[i];
