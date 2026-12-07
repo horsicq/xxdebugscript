@@ -1,0 +1,67 @@
+// Author: hors <horsicq@gmail.com>
+var outputPath = "", saved = false;
+
+function getScriptInfo() {
+    return {name: "PE File Packer (Chronoss3, Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Runs the PE32 .araara loader and rebuilds the decrypted image at its original entry.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function init() {
+    outputPath = DEBUGGER.getOption("OUTFILE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (PE.getMachine() != 0x14c || !PE.isSectionNamePresent(".araara"))
+        throw "expected a Chronoss3 PE32 image";
+    DEBUGGER.onExit(earlyExit);
+    DEBUGGER.create(created);
+}
+
+function earlyExit() {
+    if (!saved) throw "Chronoss3 loader exited before its original entry";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry, 1);
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var loader = entry - 0x200;
+    if (loader <= DEBUGGER.imageBase() || loader % 0x1000 != 0 ||
+        DEBUGGER.findSignature("E8 00 00 00 00 58 66 25 00 F0 56 51", entry, 12) != entry)
+        throw "unsupported Chronoss3 loader entry";
+
+    // The stub locates its own page, which holds the original entry and code range.
+    var target = DEBUGGER.readU32(loader);
+    var code = DEBUGGER.readU32(loader + 4);
+    var length = DEBUGGER.readU32(loader + 8);
+    if (code <= DEBUGGER.imageBase() || code >= loader || length > loader - code ||
+        target < code || target - code >= length)
+        throw "invalid Chronoss3 original code range";
+    DEBUGGER.setHardwareBreakpoint(target, saveOriginal, 1);
+}
+
+function saveOriginal() {
+    var address = DEBUGGER.ip();
+    var base = DEBUGGER.imageBase();
+    var nt = base + DEBUGGER.readU32(base + 0x3c);
+    var section = nt + 24 + DEBUGGER.readU16(nt + 20);
+    // The packer removes the executable bit from the first section.
+    var start = base + DEBUGGER.readU32(section + 12);
+    var length = DEBUGGER.readU32(section + 8);
+    if (address < start || address - start >= length)
+        throw "Chronoss3 original entry is outside the first section";
+    DEBUGGER.writeU32(section + 36, (DEBUGGER.readU32(section + 36) | 0x20000020) >>> 0);
+    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt Chronoss3 PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.stop();
+}

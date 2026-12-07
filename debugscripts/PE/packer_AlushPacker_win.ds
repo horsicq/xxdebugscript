@@ -1,0 +1,127 @@
+// Author: BJNFNE <bjnfne@web.de>
+function getScriptInfo() {
+    return {name: "AlushPacker (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Recovers an unlocked PE from the AlushPacker .packed section.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";MAX_OUTPUT_SIZE=0x10000000;';
+}
+
+function decryptBlocks(offset, size) {
+    var data = Binary.slice(offset, size);
+    for (var pos = 0; pos < size; pos += 8) {
+        var left = data.read(pos, 4), right = data.read(pos + 4, 4);
+        var sum = 0xc6ef3720;
+        for (var round = 0; round < 32; ++round) {
+            right = (right - (((left << 4) + 0xfedcba98) ^ (left + sum) ^ ((left >>> 5) + 0x76543210))) >>> 0;
+            left = (left - (((right << 4) + 0x01234567) ^ (right + sum) ^ ((right >>> 5) + 0x89abcdef))) >>> 0;
+            sum = (sum - 0x9e3779b9) >>> 0;
+        }
+        data.write(pos, left, 4);
+        data.write(pos + 4, right, 4);
+    }
+    return data;
+}
+
+// LZAV format 2 uses literal and back-reference blocks. The upper bits of
+// each header carry low offset bits to the following reference block.
+function decodeLzav(data, size, outputSize) {
+    var prefix = data.read(0, 1);
+    if ((prefix >>> 4) != 2 || !(prefix & 15)) return null;
+    var output = Binary.slice(0, 1);
+    if (!output.resize(outputSize)) return null;
+    var input = 1, out = 0, carry = 0, carryShift = 0, minRef = (prefix & 15) - 1;
+    while (out < outputSize) {
+        if (input >= size) return null;
+        var block = data.read(input++, 1);
+        var type = (block >>> 4) & 3;
+        var length = block & 15;
+        if (!type) {
+            if (carryShift > 16) return null;
+            carry |= (block >>> 6) << carryShift;
+            carryShift += 2;
+            if (!length) {
+                var shift = 0, value = 0;
+                do {
+                    if (input >= size || shift > 28) return null;
+                    value = data.read(input++, 1);
+                    length += (value & 127) * Math.pow(2, shift);
+                    shift += 7;
+                } while (value & 128);
+                length += 16;
+            }
+            if (length > size - input || length > outputSize - out) return null;
+            for (var lit = 0; lit < length; ++lit) output.write(out++, data.read(input++, 1), 1);
+        } else {
+            if (type > size - input) return null;
+            var packedOffset = data.read(input, type);
+            input += type;
+            var distance = (((block >>> 6) | (packedOffset << 2)) & 0x7fffff) *
+                Math.pow(2, carryShift) + carry;
+            carry = packedOffset >>> 21;
+            carryShift = type == 3 ? 3 : 0;
+            if (length) {
+                length += minRef;
+            } else {
+                if (input >= size) return null;
+                var more = data.read(input++, 1);
+                length = 16 + minRef + more;
+                if (more == 255) {
+                    if (input >= size) return null;
+                    length += data.read(input++, 1);
+                }
+            }
+            if (!distance || distance > out || length > outputSize - out) return null;
+            for (var ref = 0; ref < length; ++ref) {
+                output.write(out, output.read(out - distance, 1), 1);
+                ++out;
+            }
+        }
+    }
+    return output;
+}
+
+function init() {
+    var outputPath = DEBUGGER.getOption("OUTFILE");
+    var limit = DEBUGGER.getOption("MAX_OUTPUT_SIZE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (typeof limit != "number" || limit % 1 || limit < 0x40 || limit > 0x10000000)
+        throw "MAX_OUTPUT_SIZE is outside the supported range";
+    var count = PE.getNumberOfSections();
+    var machine = PE.getMachine();
+    if ((machine != 0x14c && machine != 0x8664) || !count || PE.getSectionName(count - 1) != ".packed")
+        throw "expected an AlushPacker image";
+
+    var header = Binary.slice(0, Binary.size() < 0x10000 ? Binary.size() : 0x10000);
+    var optional = header.read(0x3c, 4) + 24;
+    var section = optional + header.read(optional - 4, 2) + 40 * (count - 1);
+    if (section + 40 > header.size()) throw "truncated AlushPacker section table";
+    var rawSize = header.read(section + 16, 4), raw = header.read(section + 20, 4);
+    if (rawSize < 24 || raw > Binary.size() - rawSize) throw "invalid AlushPacker packed section";
+    var prefix = Binary.slice(raw, 16);
+    var outputSize = prefix.read(0, 4), packedSize = prefix.read(4, 4);
+    if (outputSize < 0x40 || outputSize > limit || packedSize < 8 || packedSize > limit)
+        throw "invalid AlushPacker lengths";
+    if (prefix.read(8, 1)) throw "this AlushPacker payload requires a password";
+
+    var padded = packedSize + (8 - packedSize % 8) % 8;
+    var layouts = [16, 44];
+    for (var i = 0; i < layouts.length; ++i) {
+        var offset = layouts[i];
+        if (padded > rawSize - offset) continue;
+        var start = raw + offset;
+        var marker = decryptBlocks(start, 8).read(0, 1);
+        if ((marker >>> 4) != 2) continue;
+        var decoded = decodeLzav(decryptBlocks(start, padded), packedSize, outputSize);
+        if (decoded && decoded.isPE() && decoded.save(outputPath)) {
+            DEBUGGER.log("wrote " + outputPath + " (" + outputSize + " bytes)");
+            return;
+        }
+    }
+    throw "cannot recover the original AlushPacker PE";
+}

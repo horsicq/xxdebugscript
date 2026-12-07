@@ -1,0 +1,122 @@
+// Author: BJNFNE <bjnfne@web.de>
+var source = null;
+
+function getScriptInfo() {
+    return {name: "PE Packer by levanvn (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Rebuilds a PE32 file from levanvn's stored section table, section bytes, and entry metadata.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";MAX_OUTPUT_SIZE=0x10000000;';
+}
+
+function read(offset, size) {
+    if (offset > source.size() - size) throw "truncated levanvn file metadata";
+    return source.read(offset, size);
+}
+
+function align(value, alignment) {
+    return value + (alignment - value % alignment) % alignment;
+}
+
+function init() {
+    var outputPath = DEBUGGER.getOption("OUTFILE");
+    var limit = DEBUGGER.getOption("MAX_OUTPUT_SIZE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (typeof limit != "number" || limit % 1 || limit < 0x200 || limit > 0x10000000)
+        throw "MAX_OUTPUT_SIZE is outside the supported range";
+    if (PE.getMachine() != 0x14c || PE.getNumberOfSections() != 2 ||
+        PE.getSectionName(0) != "packed" || PE.getSectionName(1) != "unpacked" ||
+        Binary.size() > 0x10000000)
+        throw "expected levanvn's packed PE32 layout";
+    source = Binary.copy();
+    var nt = read(0x3c, 4), optional = nt + 24;
+    var optionalSize = read(nt + 20, 2);
+    var sections = optional + optionalSize;
+    var alignment = read(optional + 32, 4), fileAlignment = read(optional + 36, 4);
+    if (optionalSize < 224 || alignment < 0x200 || alignment > 0x10000 ||
+        fileAlignment < 0x200 || fileAlignment > alignment)
+        throw "invalid levanvn PE header alignment";
+
+    var rawSize = read(sections + 16, 4), rawStart = read(sections + 20, 4);
+    if (rawSize < 72 || rawStart > source.size() - rawSize)
+        throw "invalid levanvn packed section extent";
+    var count = read(rawStart, 4);
+    var encodedSize = read(rawStart + 4, 4);
+    var entry = read(rawStart + 24, 4);
+    if (!count || count > 96 || encodedSize < count * 40 ||
+        encodedSize > rawSize - 40 || encodedSize > limit || encodedSize % 4)
+        throw "invalid levanvn payload extent";
+
+    var encoded = rawStart + 40;
+    var decoded = Binary.slice(encoded, encodedSize);
+    // The first block uses the format's fixed key. Subsequent blocks are
+    // decoded against the preceding ciphertext block.
+    var key = [0x6f757254, 0x684b676e, 0x4c686e61, 0x2d686e69,
+               0x6168502d, 0x6968546d, 0x68636942, 0x6f616854];
+    for (var i = 0; i < encodedSize; i += 4) {
+        var mask = i < 32 ? key[i / 4] : read(encoded + i - 32, 4);
+        decoded.write(i, (decoded.read(i, 4) ^ mask) >>> 0, 4);
+    }
+
+    var headerSize = align(sections + count * 40, fileAlignment);
+    var length = headerSize, imageSize = align(headerSize, alignment);
+    var cursor = count * 40, entryFound = false, resourceRva = 0;
+    var lastRawEnd = headerSize, lastSectionEnd = imageSize;
+    for (var index = 0; index < count; ++index) {
+        var record = index * 40;
+        var virtualSize = decoded.read(record + 8, 4), rva = decoded.read(record + 12, 4);
+        var bytes = decoded.read(record + 16, 4), raw = decoded.read(record + 20, 4);
+        var span = virtualSize > bytes ? virtualSize : bytes;
+        if (rva < lastSectionEnd || span > limit - rva || bytes > encodedSize - cursor ||
+            (bytes && (raw < lastRawEnd || bytes > limit - raw)))
+            throw "invalid restored levanvn section bounds";
+        lastSectionEnd = align(rva + span, alignment);
+        if (bytes) lastRawEnd = raw + bytes;
+        if (entry >= rva && entry - rva < bytes && (decoded.read(record + 36, 4) & 0x20000000))
+            entryFound = true;
+        if (decoded.read(record, 4) == 0x7273722e && (decoded.read(record + 4, 2) & 0xff) == 0x63)
+            resourceRva = rva;
+        cursor += bytes;
+        length = lastRawEnd;
+        imageSize = lastSectionEnd;
+    }
+    if (!entryFound) throw "original levanvn entry is outside executable code";
+
+    var result = Binary.slice(0, sections);
+    if (!result.resize(length)) throw "cannot allocate the original levanvn image";
+    result.write(nt + 6, count, 2);
+    result.write(nt + 12, 0, 4);
+    result.write(nt + 16, 0, 4);
+    result.write(optional + 16, entry, 4);
+    result.write(optional + 56, imageSize, 4);
+    result.write(optional + 60, headerSize, 4);
+    result.write(optional + 64, 0, 4);
+    result.write(optional + 104, read(rawStart + 16, 4), 4);
+    result.write(optional + 108, read(rawStart + 20, 4), 4);
+    result.write(optional + 112, resourceRva, 4);
+    result.write(optional + 128, 0, 4); // The certificate overlay was not stored.
+    for (var id = 0; id < 16; ++id) {
+        var directory = optional + 96 + id * 8;
+        if (!result.read(directory, 4)) result.write(directory + 4, 0, 4);
+    }
+    for (var header = 0; header < count * 40; header += 4)
+        result.write(sections + header, decoded.read(header, 4), 4);
+    cursor = count * 40;
+    for (var section = 0; section < count; ++section) {
+        var offset = section * 40;
+        var size = decoded.read(offset + 16, 4), position = decoded.read(offset + 20, 4);
+        var chunk = 0;
+        for (; chunk + 4 <= size; chunk += 4)
+            result.write(position + chunk, decoded.read(cursor + chunk, 4), 4);
+        for (; chunk < size; ++chunk)
+            result.write(position + chunk, decoded.read(cursor + chunk, 1), 1);
+        cursor += size;
+    }
+    if (!result.isPE() || !result.save(outputPath)) throw "cannot save the rebuilt levanvn PE";
+    DEBUGGER.log("wrote " + outputPath + ", OEP RVA=" + hex(entry));
+}

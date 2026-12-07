@@ -1,0 +1,55 @@
+// Author: hors <horsicq@gmail.com>
+var outputPath = "", saved = false;
+
+function getScriptInfo() {
+    return {name: "Uchiha (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Captures the original PE32 entry after Uchiha restores its image and imports.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function init() {
+    outputPath = DEBUGGER.getOption("OUTFILE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (PE.getMachine() != 0x14c || !PE.isSectionNamePresent(".Uchiha"))
+        throw "unexpected Uchiha image";
+    DEBUGGER.onExit(earlyExit);
+    DEBUGGER.create(created);
+}
+
+function earlyExit() {
+    if (!saved) throw "Uchiha exited before the original entry";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry, 1);
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    // The import-name scan ends in JNE followed by a relative jump to OEP.
+    var tail = DEBUGGER.findSignature("80 B9 ?? ?? ?? ?? 00 0F 85 ?? ?? ?? ?? E9", entry, 0x800);
+    if (tail == null) throw "unsupported Uchiha final transfer";
+    var displacement = DEBUGGER.readU32(tail + 14);
+    if (displacement >= 0x80000000) displacement -= 0x100000000;
+    var target = tail + 18 + displacement;
+    if (target <= DEBUGGER.imageBase() || target >= entry)
+        throw "invalid Uchiha original entry";
+    DEBUGGER.setHardwareBreakpoint(target, saveOriginal, 1);
+}
+
+
+function saveOriginal() {
+    var address = DEBUGGER.ip();
+    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.stop();
+}

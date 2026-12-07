@@ -1,0 +1,59 @@
+// Author: BJNFNE <bjnfne@web.de>
+var outputPath = "", saved = false;
+
+function getScriptInfo() {
+    return {name: "ASmdead (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Runs the ASmdead x64 loader and rebuilds the executable at the original entry RVA.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function init() {
+    outputPath = DEBUGGER.getOption("OUTFILE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (PE.getMachine() != 0x8664 || !PE.getNumberOfSections())
+        throw "unexpected ASmdead image";
+    DEBUGGER.onExit(earlyExit);
+    DEBUGGER.create(created);
+}
+
+function earlyExit() {
+    if (!saved) throw "ASmdead exited before the original entry";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry, 1);
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var base = DEBUGGER.imageBase();
+    var nt = base + DEBUGGER.readU32(base + 0x3c);
+    var last = nt + 24 + DEBUGGER.readU16(nt + 20) + 40 * (PE.getNumberOfSections() - 1);
+    var stubRva = DEBUGGER.readU32(last + 12);
+    var config = base + stubRva;
+    // The published stub config begins with the magic and records the original
+    // entry RVA before the packed entry, regardless of the final jump path.
+    if (entry < config + 0x10 || DEBUGGER.readU32(config) != 0xdeadbeef ||
+        DEBUGGER.readU32(config + 4) != 0)
+        throw "unsupported ASmdead stub configuration";
+    var originalRva = DEBUGGER.readU32(config + 0x0c);
+    if (!originalRva || originalRva >= stubRva) throw "invalid ASmdead original entry";
+    DEBUGGER.setHardwareBreakpoint(base + originalRva, saveOriginal, 1);
+}
+
+
+function saveOriginal() {
+    var address = DEBUGGER.ip();
+    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.stop();
+}

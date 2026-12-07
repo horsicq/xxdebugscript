@@ -1,0 +1,56 @@
+// Author: BJNFNE <bjnfne@web.de>
+var outputPath = "", saved = false;
+
+function getScriptInfo() {
+    return {name: "pinkie-pie (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Restores the PE32 image through its .kucd stub and captures its original entry.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function init() {
+    outputPath = DEBUGGER.getOption("OUTFILE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (PE.getMachine() != 0x14c || !PE.isSectionNamePresent(".kucd"))
+        throw "unexpected pinkie-pie image";
+    DEBUGGER.onExit(earlyExit);
+    DEBUGGER.create(created);
+}
+
+function earlyExit() {
+    if (!saved) throw "pinkie-pie exited before the original entry";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry, 1);
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    // The epilogue keeps only EAX as the destination and clears EBX.
+    var tail = DEBUGGER.findSignature("8B C8 8B D0 8B F0 8B F8 31 DB FF E0", entry, 0x400);
+    if (tail == null) throw "unsupported pinkie-pie transfer sequence";
+    DEBUGGER.setHardwareBreakpoint(tail + 10, afterRestore, 1);
+}
+
+function afterRestore() {
+    var target = DEBUGGER.reg("eax");
+    if (target <= DEBUGGER.imageBase() || target >= DEBUGGER.imageBase() + PE.getEntryPointAddress())
+        throw "invalid pinkie-pie original entry";
+    DEBUGGER.setHardwareBreakpoint(target, saveOriginal, 1);
+}
+
+function saveOriginal() {
+    var address = DEBUGGER.ip();
+    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.stop();
+}

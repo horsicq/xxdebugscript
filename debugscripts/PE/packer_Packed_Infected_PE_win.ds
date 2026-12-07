@@ -1,0 +1,58 @@
+// Author: hors <horsicq@gmail.com>
+var outputPath = "", saved = false;
+
+function getScriptInfo() {
+    return {name: "Packed-Infected-PE (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Acquires the original PE32 entry from the observed Packed-Infected-PE transfer.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function init() {
+    outputPath = DEBUGGER.getOption("OUTFILE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (PE.getMachine() != 0x14c)
+        throw "unexpected Packed-Infected-PE image";
+
+    DEBUGGER.onExit(earlyExit);
+    DEBUGGER.create(created);
+}
+
+function earlyExit() {
+    if (!saved) throw "Packed-Infected-PE exited before the original entry";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry, 1);
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var prologue = "55 89 E5 81 EC C8 00 00 00 31 C0 31 DB";
+    if (DEBUGGER.findSignature(prologue, entry, 13) != entry)
+        throw "unsupported Packed-Infected-PE entry stub";
+    var sequence = "8B 45 98 89 45 90 8B 45 90 FF D0 E9";
+    var tail = DEBUGGER.findSignature(sequence, entry, 0x400);
+    if (tail == null) throw "missing Packed-Infected-PE return to the original image";
+    var displacement = DEBUGGER.readU32(tail + 12);
+    if (displacement >= 0x80000000) displacement -= 0x100000000;
+    var target = tail + 16 + displacement;
+    if (target <= DEBUGGER.imageBase() || target >= entry)
+        throw "invalid Packed-Infected-PE original entry";
+    DEBUGGER.setHardwareBreakpoint(target, saveOriginal, 1);
+}
+
+function saveOriginal() {
+    var address = DEBUGGER.ip();
+    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.stop();
+}

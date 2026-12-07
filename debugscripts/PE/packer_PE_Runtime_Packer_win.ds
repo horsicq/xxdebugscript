@@ -1,0 +1,54 @@
+// Author: BJNFNE <bjnfne@web.de>
+var outputPath = "", saved = false;
+
+function getScriptInfo() {
+    return {name: "PE Runtime Packer (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Runs the verified x64 section-restoration stub and catches the original entry.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function init() {
+    outputPath = DEBUGGER.getOption("OUTFILE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (PE.getMachine() != 0x8664)
+        throw "unexpected PE Runtime Packer image";
+
+    DEBUGGER.onExit(earlyExit);
+    DEBUGGER.create(created);
+}
+
+function earlyExit() {
+    if (!saved) throw "PE Runtime Packer exited before the original entry";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry, 1);
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var signature = "65 48 8B 04 25 60 00 00 00 48 8B 40 10 48 8D B0 ?? ?? ?? ?? B9 ?? ?? ?? ?? B3 ?? 30 1E 48 FF C6 FF C9 75 F7 48 8D 88 ?? ?? ?? ?? FF E1";
+    if (DEBUGGER.findSignature(signature, entry, 45) != entry)
+        throw "unsupported PE Runtime Packer entry stub";
+    // LEA RCX carries the original entry RVA in the final jump sequence.
+    var target = DEBUGGER.imageBase() + DEBUGGER.readU32(entry + 0x27);
+    if (target <= DEBUGGER.imageBase() || target >= entry)
+        throw "invalid PE Runtime Packer original entry";
+    DEBUGGER.setHardwareBreakpoint(target, saveOriginal, 1);
+}
+
+function saveOriginal() {
+    var address = DEBUGGER.ip();
+    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.stop();
+}

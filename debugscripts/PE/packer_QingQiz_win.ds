@@ -1,0 +1,46 @@
+// Author: BJNFNE <bjnfne@web.de>
+function getScriptInfo() {
+    return {name: "QingQiz (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Recovers the original PE file stored in QingQiz's .packed section.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";MAX_OUTPUT_SIZE=0x10000000;';
+}
+
+function init() {
+    var outputPath = DEBUGGER.getOption("OUTFILE");
+    var limit = DEBUGGER.getOption("MAX_OUTPUT_SIZE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (typeof limit != "number" || limit % 1 || limit < 0x40 || limit > 0x10000000)
+        throw "MAX_OUTPUT_SIZE is outside the supported range";
+
+    var count = PE.getNumberOfSections();
+    if (PE.getMachine() != 0x8664 || !count || PE.getSectionName(count - 1) != ".packed")
+        throw "expected a QingQiz x64 image";
+
+    var headers = Binary.slice(0, Binary.size() < 0x10000 ? Binary.size() : 0x10000);
+    var optional = headers.read(0x3c, 4) + 24;
+    var section = optional + headers.read(optional - 4, 2) + 40 * (count - 1);
+    if (section + 40 > headers.size()) throw "truncated QingQiz section table";
+    var payloadSize = headers.read(section + 8, 4);
+    var rawSize = headers.read(section + 16, 4);
+    var offset = headers.read(section + 20, 4);
+    if (payloadSize < 0x40 || payloadSize > limit || payloadSize > rawSize ||
+        offset > Binary.size() || payloadSize > Binary.size() - offset)
+        throw "invalid QingQiz payload extent";
+
+    // VirtualSize is the original file length. RawSize also includes alignment padding.
+    var payload = Binary.slice(offset, payloadSize);
+    if (payload.read(0, 2) != (0x5a4d ^ 0x5555)) throw "missing encoded QingQiz PE";
+    var pos = 0;
+    for (; pos + 4 <= payloadSize; pos += 4)
+        payload.write(pos, (payload.read(pos, 4) ^ 0x55555555) >>> 0, 4);
+    for (; pos < payloadSize; ++pos) payload.write(pos, payload.read(pos, 1) ^ 0x55, 1);
+    if (!payload.isPE() || !payload.save(outputPath)) throw "cannot save the original QingQiz PE";
+    DEBUGGER.log("wrote " + outputPath + " (" + payloadSize + " bytes)");
+}

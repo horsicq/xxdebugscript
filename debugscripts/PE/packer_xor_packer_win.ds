@@ -1,0 +1,55 @@
+// Author: hors <horsicq@gmail.com>
+var outputPath = "", saved = false;
+
+function getScriptInfo() {
+    return {name: "xor-packer (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Runs xor-packer's x64 restoration loop and dumps the image at its original entry.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function init() {
+    outputPath = DEBUGGER.getOption("OUTFILE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (PE.getMachine() != 0x8664 || !PE.isSectionNamePresent(".new"))
+        throw "unexpected xor-packer image";
+
+    DEBUGGER.onExit(earlyExit);
+    DEBUGGER.create(created);
+}
+
+function earlyExit() {
+    if (!saved) throw "xor-packer exited before the original entry";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry, 1);
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var signature = "48 8D 05 ?? ?? ?? ?? 48 B9 ?? ?? ?? ?? ?? ?? ?? ?? 80 30 ?? 48 FF C0 E2 F8 E9 ?? ?? ?? ??";
+    if (DEBUGGER.findSignature(signature, entry, 30) != entry)
+        throw "unsupported xor-packer entry stub";
+    var displacement = DEBUGGER.readU32(entry + 26);
+    if (displacement >= 0x80000000) displacement -= 0x100000000;
+    var target = entry + 30 + displacement;
+    if (target <= DEBUGGER.imageBase() || target >= entry)
+        throw "invalid xor-packer original entry";
+    DEBUGGER.setHardwareBreakpoint(target, saveOriginal, 1);
+}
+
+function saveOriginal() {
+    var address = DEBUGGER.ip();
+    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.stop();
+}

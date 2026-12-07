@@ -1,0 +1,58 @@
+// Author: BJNFNE <bjnfne@web.de>
+var outputPath = "", saved = false;
+
+function getScriptInfo() {
+    return {name: "Eronana Packer (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Follows the restored PE32 entry through Eronana's POPAD and indirect jump.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function init() {
+    outputPath = DEBUGGER.getOption("OUTFILE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (PE.getMachine() != 0x14c || !PE.isSectionNamePresent(".packer"))
+        throw "unexpected Eronana Packer image";
+
+    DEBUGGER.onExit(earlyExit);
+    DEBUGGER.create(created);
+}
+
+function earlyExit() {
+    if (!saved) throw "Eronana Packer exited before the original entry";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry, 1);
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var signature = "60 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 89 45 FC 61 FF 65 FC";
+    if (DEBUGGER.findSignature(signature, entry, 18) != entry)
+        throw "unsupported Eronana Packer entry stub";
+    DEBUGGER.setHardwareBreakpoint(entry + 15, afterRestore, 1);
+}
+
+// POPAD restores EBP. The stub leaves the original entry in the stack slot
+// used by the final indirect jump.
+function afterRestore() {
+    var target = DEBUGGER.readU32(DEBUGGER.reg("ebp") - 4);
+    if (target <= DEBUGGER.imageBase() || target >= DEBUGGER.imageBase() + PE.getEntryPointAddress())
+        throw "invalid Eronana original entry";
+    DEBUGGER.setHardwareBreakpoint(target, saveOriginal, 1);
+}
+function saveOriginal() {
+    var address = DEBUGGER.ip();
+    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.stop();
+}

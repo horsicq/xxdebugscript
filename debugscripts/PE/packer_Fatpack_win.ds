@@ -1,0 +1,109 @@
+// Author: BJNFNE <bjnfne@web.de>
+var file = null, table = 0, count = 0, resources = 0, resourceSize = 0;
+
+function getScriptInfo() {
+    return {name: "Fatpack (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Recovers the original executable from Fatpack's LZMA section or FPACK resource.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";MAX_OUTPUT_SIZE=0x10000000;';
+}
+
+function read(offset, size) {
+    if (offset < 0 || offset > file.size() - size) throw "truncated Fatpack metadata";
+    return file.read(offset, size);
+}
+
+function locateRva(rva, size) {
+    for (var i = 0; i < count; ++i) {
+        var section = table + 40 * i;
+        var delta = rva - read(section + 12, 4);
+        var length = read(section + 16, 4);
+        if (delta >= 0 && delta < length && size <= length - delta) {
+            var raw = read(section + 20, 4) + delta;
+            if (raw <= file.size() - size) return raw;
+        }
+    }
+    throw "Fatpack resource lies outside the file";
+}
+
+function directory(offset) {
+    if (offset > resourceSize - 16) throw "invalid Fatpack resource directory";
+    var address = resources + offset;
+    var entries = read(address + 12, 2) + read(address + 14, 2);
+    if (entries > (resourceSize - offset - 16) / 8) throw "truncated Fatpack resource directory";
+    return {first: address + 16, count: entries};
+}
+
+function hasPayloadName(encoded) {
+    if (encoded < 0x80000000) return false;
+    var relative = encoded - 0x80000000;
+    if (relative > resourceSize - 12) return false;
+    var name = resources + relative;
+    return read(name, 2) == 5 && read(name + 2, 4) == 0x00500046 &&
+        read(name + 6, 4) == 0x00430041 && read(name + 10, 2) == 0x004b;
+}
+
+function payloadResource(optional) {
+    var rva = read(optional + 128, 4);
+    resourceSize = read(optional + 132, 4);
+    if (!rva || resourceSize < 16) throw "missing Fatpack FPACK resource";
+    resources = locateRva(rva, resourceSize);
+    var types = directory(0), names = null, languages = null;
+    for (var i = 0; i < types.count; ++i) {
+        var entry = types.first + i * 8;
+        if (read(entry, 4) == 10 && read(entry + 4, 4) >= 0x80000000) {
+            names = directory(read(entry + 4, 4) - 0x80000000);
+            break;
+        }
+    }
+    if (names == null) throw "missing Fatpack RCDATA resources";
+    for (var j = 0; j < names.count; ++j) {
+        var nameEntry = names.first + j * 8;
+        if (hasPayloadName(read(nameEntry, 4)) && read(nameEntry + 4, 4) >= 0x80000000) {
+            languages = directory(read(nameEntry + 4, 4) - 0x80000000);
+            break;
+        }
+    }
+    if (languages == null || languages.count != 1) throw "missing or ambiguous FPACK payload";
+    var leaf = read(languages.first + 4, 4);
+    if (leaf > resourceSize - 16) throw "invalid Fatpack resource record";
+    var length = read(resources + leaf + 4, 4);
+    return {start: locateRva(read(resources + leaf, 4), length), size: length};
+}
+
+function init() {
+    var outputPath = DEBUGGER.getOption("OUTFILE");
+    var limit = DEBUGGER.getOption("MAX_OUTPUT_SIZE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (typeof limit != "number" || limit % 1 || limit < 0x40 || limit > 0x10000000)
+        throw "MAX_OUTPUT_SIZE is outside the supported range";
+    count = PE.getNumberOfSections();
+    if (PE.getMachine() != 0x8664 || !count || Binary.size() > 0x10000000)
+        throw "expected a supported Fatpack x64 image";
+    file = Binary.copy();
+
+    var optional = read(0x3c, 4) + 24;
+    var optionalSize = read(optional - 4, 2);
+    if (optionalSize < 136) throw "truncated Fatpack optional header";
+    table = optional + optionalSize;
+    var lastName = PE.getSectionName(count - 1);
+    var payload;
+    if (lastName == ".fpack  " || lastName == ".fpack") {
+        var last = table + 40 * (count - 1);
+        payload = {start: read(last + 20, 4), size: read(last + 16, 4)};
+    } else {
+        payload = payloadResource(optional);
+    }
+    if (payload.size < 13 || payload.start > file.size() - payload.size)
+        throw "invalid Fatpack compressed payload";
+    var decoded = Binary.slice(payload.start, payload.size).decompressLzma(limit);
+    if (!decoded || !decoded.isPE() || !decoded.save(outputPath))
+        throw "cannot recover the original Fatpack PE";
+    DEBUGGER.log("wrote " + outputPath + " (" + decoded.size() + " bytes)");
+}

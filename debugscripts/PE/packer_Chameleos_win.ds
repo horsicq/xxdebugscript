@@ -1,0 +1,57 @@
+// Author: BJNFNE <bjnfne@web.de>
+var outputPath = "", saved = false;
+
+function getScriptInfo() {
+    return {name: "Chameleos (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Follows the PE32 or PE32+ restoration stub into the original image.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function init() {
+    outputPath = DEBUGGER.getOption("OUTFILE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (PE.getMachine() != 0x14c && PE.getMachine() != 0x8664)
+        throw "unexpected Chameleos image";
+    DEBUGGER.onExit(earlyExit);
+    DEBUGGER.create(created);
+}
+
+function earlyExit() {
+    if (!saved) throw "Chameleos exited before the original entry";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry, 1);
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var is64 = PE.getMachine() == 0x8664;
+    var signature = is64 ? "4B 8D 04 0F FF E0" : "81 C4 10 00 00 00 FF E0";
+    var tail = DEBUGGER.findSignature(signature, entry, 0x400);
+    if (tail == null) throw "unsupported Chameleos transfer sequence";
+    DEBUGGER.setHardwareBreakpoint(tail + (is64 ? 4 : 6), afterRestore, 1);
+}
+
+function afterRestore() {
+    var target = DEBUGGER.reg(PE.getMachine() == 0x8664 ? "rax" : "eax");
+    if (target <= DEBUGGER.imageBase() || target >= DEBUGGER.imageBase() + PE.getEntryPointAddress())
+        throw "invalid Chameleos original entry";
+    DEBUGGER.setHardwareBreakpoint(target, saveOriginal, 1);
+}
+
+function saveOriginal() {
+    var address = DEBUGGER.ip();
+    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.stop();
+}

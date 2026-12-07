@@ -1,0 +1,109 @@
+// Author: BJNFNE <bjnfne@web.de>
+var outputPath = "", saved = false, rangeCount = 0;
+
+function getScriptInfo() {
+    return {name: "TinyLoad (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Observes TinyLoad's x64 payload mapping and acquires the PE at its original entry.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function init() {
+    outputPath = DEBUGGER.getOption("OUTFILE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if (PE.getMachine() != 0x8664)
+        throw "expected a TinyLoad x64 image";
+    DEBUGGER.onExit(earlyExit);
+    DEBUGGER.create(created);
+}
+
+function earlyExit() {
+    if (!saved) throw "TinyLoad exited before a mapped payload reached its original entry";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry, 1);
+}
+
+function atEntry() {
+    if (!PE.isSectionNamePresent(".pxkey")) {
+        // TinyLoad 7.4 renames its marker section in some generated executables.
+        var entry = DEBUGGER.ip();
+        var signature = "55 48 89 E5 48 83 EC 30 C7 45 FC FF 00 00 00 48 8B 05 D4 39 0E 00 C7 00 00 00 00 00 E8 0E 00 00 00 89 45 FC";
+        if (DEBUGGER.findSignature(signature, entry, 36) != entry)
+            throw "unsupported TinyLoad entry stub";
+    }
+    var allocation = DEBUGGER.resolveApi("kernel32!VirtualAlloc");
+    if (allocation != null) DEBUGGER.setHardwareBreakpoint(allocation, virtualAlloc);
+    var nativeAllocation = DEBUGGER.resolveApi("ntdll!NtAllocateVirtualMemory");
+    if (nativeAllocation != null && nativeAllocation != allocation)
+        DEBUGGER.setHardwareBreakpoint(nativeAllocation, nativeAlloc);
+    var protection = DEBUGGER.resolveApi("kernel32!VirtualProtect");
+    if (protection != null) DEBUGGER.setHardwareBreakpoint(protection, inspectThunks);
+}
+
+function executable(protection) {
+    return (protection & 0xf0) != 0;
+}
+
+function virtualAlloc() {
+    var size = DEBUGGER.reg("rdx");
+    if (!executable(DEBUGGER.reg("r9")) || size < 0x1000 || size > 0x10000000) return;
+    var returnAddress = DEBUGGER.readU64(DEBUGGER.reg("rsp"));
+    DEBUGGER.setHardwareBreakpoint(returnAddress, function () {
+        watchImage(DEBUGGER.reg("rax"), size);
+    }, 1);
+}
+
+function inspectThunks() {
+    var start = DEBUGGER.reg("rcx");
+    if (DEBUGGER.reg("rdx") != 96 || !executable(DEBUGGER.reg("r8"))) return;
+    // Recent TinyLoad builds put the allocation thunk first in this table.
+    if (DEBUGGER.findSignature("4C 8B D1 B8 ?? ?? ?? ?? 0F 05 C3 90", start, 12) == start)
+        DEBUGGER.setHardwareBreakpoint(start, nativeAlloc);
+}
+
+function nativeAlloc() {
+    var stack = DEBUGGER.reg("rsp");
+    var baseOut = DEBUGGER.reg("rdx"), sizeOut = DEBUGGER.reg("r9");
+    if (!baseOut || !sizeOut || !executable(DEBUGGER.readU32(stack + 48))) return;
+    var returnAddress = DEBUGGER.readU64(stack);
+    DEBUGGER.setHardwareBreakpoint(returnAddress, function () {
+        if (DEBUGGER.reg("eax") == 0)
+            watchImage(DEBUGGER.readU64(baseOut), DEBUGGER.readU64(sizeOut));
+    }, 1);
+}
+
+function watchImage(base, size) {
+    if (typeof base != "number" || !base || typeof size != "number" ||
+        size < 0x1000 || size > 0x10000000 || rangeCount >= 32) return;
+    ++rangeCount;
+    var watch = DEBUGGER.setWriteWatch(base, 0x1000, function () {
+        if (DEBUGGER.readU16(base) != 0x5a4d) return;
+        var nt = DEBUGGER.readU32(base + 0x3c);
+        if (nt < 0x40 || nt > 0x1000 - 0x60 || DEBUGGER.readU32(base + nt) != 0x4550 ||
+            DEBUGGER.readU16(base + nt + 4) != 0x8664 || DEBUGGER.readU16(base + nt + 24) != 0x20b)
+            return;
+        var imageSize = DEBUGGER.readU32(base + nt + 80);
+        var entryRva = DEBUGGER.readU32(base + nt + 40);
+        if (!entryRva || entryRva >= imageSize || imageSize > size) return;
+        DEBUGGER.removeBreakpoint(watch);
+        --rangeCount;
+        DEBUGGER.setHardwareBreakpoint(base + entryRva, function () { saveOriginal(base); }, 1);
+    });
+}
+
+function saveOriginal(base) {
+    var address = DEBUGGER.ip();
+    var dump = DEBUGGER.dumpAndRebuildAsPE(address, base, base);
+    if (!dump || !dump.save(outputPath)) throw "cannot save the mapped TinyLoad PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.stop();
+}

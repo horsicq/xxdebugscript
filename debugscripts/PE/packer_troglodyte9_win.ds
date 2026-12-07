@@ -1,0 +1,79 @@
+// Author: hors <horsicq@gmail.com>
+var outputPath = "", saved = false;
+var stubStart = 0, initialStack = 0;
+
+function getScriptInfo() {
+    return {name: "troglodyte9 (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Follows the .pkr restoration stub's register jump back to the original PE image.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function init() {
+    outputPath = DEBUGGER.getOption("OUTFILE");
+    if (typeof outputPath != "string" || !outputPath.length)
+        throw "OUTFILE must be a nonempty string";
+    if ((PE.getMachine() != 0x14c && PE.getMachine() != 0x8664) || !PE.isSectionNamePresent(".pkr"))
+        throw "unexpected troglodyte9 image";
+    DEBUGGER.onExit(earlyExit);
+    DEBUGGER.create(created);
+}
+
+function earlyExit() {
+    if (!saved) throw "troglodyte9 exited before the original entry";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry, 1);
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var nt = DEBUGGER.imageBase() + DEBUGGER.readU32(DEBUGGER.imageBase() + 0x3c);
+    var table = nt + 24 + DEBUGGER.readU16(nt + 20);
+    var count = PE.getNumberOfSections();
+    for (var i = 0; i < count; ++i) {
+        if (PE.getSectionName(i) != ".pkr") continue;
+        var section = table + 40 * i;
+        stubStart = DEBUGGER.imageBase() + DEBUGGER.readU32(section + 12);
+        var length = DEBUGGER.readU32(section + 8);
+        if (!length || length > 0x10000 || entry < stubStart || entry - stubStart >= length)
+            throw "invalid troglodyte9 stub section";
+        initialStack = DEBUGGER.reg(PE.getMachine() == 0x8664 ? "rsp" : "esp");
+        var end = stubStart + length, search = entry;
+        var candidates = 0;
+        while (search < end - 1) {
+            var tail = DEBUGGER.findSignature("FF E0", search, end - search);
+            if (tail == null) break;
+            if (++candidates > 64) throw "ambiguous troglodyte9 stub";
+            DEBUGGER.setHardwareBreakpoint(tail, afterRestore);
+            search = tail + 2;
+        }
+        if (!candidates) throw "cannot find troglodyte9's final jump";
+        return;
+    }
+    throw "missing troglodyte9 stub section";
+}
+
+function afterRestore() {
+    var is64 = PE.getMachine() == 0x8664;
+    var target = DEBUGGER.reg(is64 ? "rax" : "eax");
+    if (DEBUGGER.reg(is64 ? "rsp" : "esp") == initialStack &&
+        target > DEBUGGER.imageBase() && target < stubStart) {
+        DEBUGGER.setHardwareBreakpoint(target, saveOriginal, 1);
+    }
+}
+
+function saveOriginal() {
+    var address = DEBUGGER.ip();
+    var dump = DEBUGGER.dumpAndRebuildAsPE(address);
+    if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
+    saved = true;
+    DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
+    DEBUGGER.stop();
+}
