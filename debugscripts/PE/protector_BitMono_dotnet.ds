@@ -1,0 +1,74 @@
+// Author: hors <horsicq@gmail.com>
+/* Static inverse of a bounded BitMono profile. No CLR or input code execution.
+ * Native DotNet supplies metadata, CIL and heap primitives. */
+var rows=[], methods=[], memberRefs=[], blobWidth=0, output=null;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "BitMono .NET deobfuscator", version: "1.0.0" };
+}
+function getDescription() {
+    return "Reverses the tested BitMono 0.26.0, 0.43.0, 0.44.1 and 0.45.0 CallToCalli profiles by restoring direct static CIL calls; no renaming reversal.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="deobfuscated.dll";';
+}
+function need(ok, message) { if (!ok) throw "BitMono: " + message; }
+function refSignature(token,prefixBytes,typeNames) {
+    var b=DotNet.blob(memberRefs[token%0x1000000].sig),p=b.at,i=0;
+    while(i<prefixBytes.length){need(p<b.at+b.size&&DotNet.read(p++,1)==prefixBytes[i],"wrong reflection method signature");i++;}
+    i=0;while(i<typeNames.length){
+        need(p<b.at+b.size&&DotNet.read(p++,1)==typeNames[i].kind,"wrong reflection type kind");
+        var t=DotNet.compressed(p,b.at+b.size);p+=t.size;
+        need(DotNet.codedTypeRefIs(t.value,typeNames[i].ns,typeNames[i].name),"wrong reflection signature type");i++;
+    }
+    need(p==b.at+b.size,"unexpected reflection signature suffix");
+}
+function calliProfile() {
+    var replacements=[],i=1,seen=0;
+    while(i<=rows[6]) {
+        var m=methods[i],code=m.il,k=0;
+        while(k<code.length) {
+            need(code[k].op!=0x29,"unrecognized indirect call remains outside the supported profile");
+            if(code[k].op!=0xd0){k++;continue;}
+            var z=k;
+            if(z+9>=code.length || code[z+1].op!=0x28 || !DotNet.memberIs(code[z+1].value,"System","Type","GetTypeFromHandle")){k++;continue;}
+            need(code[z].value==0x02000001,"expected module type token");
+            need(code[z+2].op==0x6f&&DotNet.memberIs(code[z+2].value,"System","Type","get_Module"),"wrong module accessor");
+            need(code[z+3].op==0x20&&Math.floor(code[z+3].value/0x1000000)==6,"expected direct MethodDef token");
+            var target=code[z+3].value%0x1000000;need(target>0&&target<=rows[6]&&(methods[target].flags&0x10)&&methods[target].rva>0,"target must be a static IL method definition");
+            var targetSig=DotNet.blob(methods[target].sig);need(targetSig.size>0&&DotNet.read(targetSig.at,1)==0,"generic or nondefault direct call is unsupported");
+            need(code[z+4].op==0x28&&DotNet.memberIs(code[z+4].value,"System.Reflection","Module","ResolveMethod"),"wrong method resolver");
+            need(code[z+5].op==0x6f&&DotNet.memberIs(code[z+5].value,"System.Reflection","MethodBase","get_MethodHandle"),"wrong method handle accessor");
+            var local=DotNet.localIndex(m,code[z+6],true);need(local>=0&&DotNet.localIndex(m,code[z+7],false)==local,"method-handle local mismatch");
+            need(code[z+8].op==0x28&&DotNet.memberIs(code[z+8].value,"System","RuntimeMethodHandle","GetFunctionPointer"),"wrong function pointer accessor");
+            need(code[z+9].op==0x29&&Math.floor(code[z+9].value/0x1000000)==17,"expected indirect-call signature");
+            var rid=code[z+9].value%0x1000000;need(rid>0&&rid<=rows[17],"invalid indirect-call signature token");
+            need(DotNet.sameBlob(methods[target].sig,DotNet.read(DotNet.row(17,rid),blobWidth)),"direct/indirect signatures differ");
+            refSignature(code[z+1].value,[0,1],[{kind:0x12,ns:"System",name:"Type"},{kind:0x11,ns:"System",name:"RuntimeTypeHandle"}]);
+            refSignature(code[z+2].value,[0x20,0],[{kind:0x12,ns:"System.Reflection",name:"Module"}]);
+            var b=DotNet.blob(memberRefs[code[z+4].value%0x1000000].sig),p=b.at;
+            need(DotNet.read(p++,1)==0x20&&DotNet.read(p++,1)==1&&DotNet.read(p++,1)==0x12,"wrong ResolveMethod signature");
+            var t=DotNet.compressed(p,b.at+b.size);p+=t.size;need(DotNet.codedTypeRefIs(t.value,"System.Reflection","MethodBase")&&p+1==b.at+b.size&&DotNet.read(p,1)==8,"wrong ResolveMethod argument");
+            refSignature(code[z+5].value,[0x20,0],[{kind:0x11,ns:"System",name:"RuntimeMethodHandle"}]);
+            need(DotNet.signature(memberRefs[code[z+8].value%0x1000000].sig,[0x20,0,0x18]),"wrong function pointer signature");
+            var start=code[z].at,end=code[z+9].at+code[z+9].width;DotNet.safeSpan(m,start,end);
+            replacements.push({at:m.code+start,size:end-start,token:0x06000000+target});seen++;k+=10;
+        }
+        i++;
+    }
+    need(seen>0,"no supported CallToCalli sequences found");return replacements;
+}
+// Start the target-specific workflow.
+function init() {
+    var image=DotNet.open(true), i=0, m;
+    rows=image.rows;
+    methods=image.methods;
+    memberRefs=image.memberRefs;
+    blobWidth=image.blobWidth;
+    need(rows[0]==1&&rows[2]>0&&rows[6]>0,"missing managed code or encrypted fields");
+    var fixes=calliProfile(), outfile=DEBUGGER.getOption("OUTFILE");
+    need(typeof outfile=="string"&&outfile.length>0,"OUTFILE must be a nonempty string");
+    output=Binary.copy();need(output!=null,"cannot allocate output");
+    i=0;while(i<fixes.length){var fix=fixes[i],j=5;need(output.write(fix.at,0x28,1)&&output.write(fix.at+1,fix.token,4),"cannot restore direct call");while(j<fix.size){need(output.write(fix.at+j,0,1),"cannot clear reflection sequence");j++;}i++;}
+    need(output.save(outfile),"cannot save output");DEBUGGER.log("wrote "+outfile+": restored "+fixes.length+" direct calls");
+}

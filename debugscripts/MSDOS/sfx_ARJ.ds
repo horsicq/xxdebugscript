@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "ARJ SFX (DOS)", version: "1.0" };
+}
+
+function getDescription() {
+    return "Runs a DOS ARJ self-extractor in the guest working directory. Pass its confirmation switch after the guest executable.";
+}
+
+// Start the target-specific workflow.
+function init() {
+    var size = Binary.size();
+    if (size < 64 || Binary.readU8(0) !== 77 || Binary.readU8(1) !== 90 || PE.isPE())
+        throw "Expected an MS-DOS MZ self-extractor";
+    var last = Binary.readU8(2) + 256 * Binary.readU8(3);
+    var pages = Binary.readU8(4) + 256 * Binary.readU8(5);
+    var imageEnd = (pages - 1) * 512 + (last || 512);
+    if (imageEnd < 64 || imageEnd > size)
+        throw "The DOS load image has an invalid size";
+    var arj = Binary.findBytes(imageEnd, Math.min(size - imageEnd, 32), [0x60, 0xea]);
+    if (typeof arj !== "number" || arj < 0)
+        throw "Expected an ARJ header after the DOS stub";
+    DEBUGGER.onExit(function () {
+        var status = DEBUGGER.exitCode();
+        if (status !== 0) throw "The self-extractor exited with DOS status " + status;
+    });
+    DEBUGGER.create(function () {});
+}

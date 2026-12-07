@@ -1,0 +1,4703 @@
+{
+  "schema_version": 1,
+  "recorded_utc": "2026-11-02T10:41:56.210695+00:00",
+  "scope": "Finite GitHub candidate catalogue; source acquisition and tested deobfuscation are distinct. No universal .NET deobfuscation claim.",
+  "discovery": {
+    "search_repositories": 938,
+    "catalogued_repositories": 128,
+    "disposition_counts": {
+      "source_available_license_not_verified": 22,
+      "open_source_candidate": 93,
+      "excluded_not_managed_assembly_producer": 4,
+      "license_verified_snapshot_exceeds_limit": 3,
+      "repository_unavailable": 6
+    },
+    "exact_source_duplicate_groups": [
+      {
+        "fingerprint": "ca0335bfef5614b2dad660eb7171ab885af03a508ad72658fadbcc1bdc05d12f",
+        "repositories": [
+          "lckt0/AstroNet",
+          "Obfuscator-Collections/AstroNet"
+        ]
+      },
+      {
+        "fingerprint": "5364b3781e71246819e36fd4fd1bffab9cbae6fff09e58d918ab415df0261edd",
+        "repositories": [
+          "TWVyY3VyaW8K/Denvelope",
+          "M3rcurio/denvlib"
+        ]
+      },
+      {
+        "fingerprint": "51cdc603d56f97b6cde86b8427e05e3340da474cc244aad4d66aad3f37c26afe",
+        "repositories": [
+          "coders-vechai/UnseeSharp",
+          "ZygoteCode/UnseeSharp"
+        ]
+      }
+    ],
+    "main_inventory_repositories": 126,
+    "supplemental_repositories": 2
+  },
+  "profiles": [
+    {
+      "id": "Obfuscar",
+      "repository": "obfuscar/obfuscar",
+      "script": "protector_Obfuscar_dotnet.ds",
+      "producer_version": "2.2.50",
+      "profile": "String hiding; names preserved",
+      "tested_source_commit": "e1d8b6ce072009cf9e40ff2ddd0c6216a9722da7",
+      "runtime": ".NET 10",
+      "validation": "producer -> static .ds -> independent CIL/metadata oracle -> recovered program behavior",
+      "script_sha256": "ec5db5c5852b324389f7a7ab8c9f8392fd0f40682de1c4513800f58b6fe5504e"
+    },
+    {
+      "id": "BitMono",
+      "repository": "bitmono-project/BitMono",
+      "script": "protector_BitMono_dotnet.ds",
+      "producer_version": "0.45.0",
+      "profile": "CallToCalli only",
+      "tested_source_commit": "686e1226a2c4e78e3854a85fbad07479ecd67b48",
+      "runtime": ".NET 10",
+      "validation": "producer -> static .ds -> independent CIL/metadata oracle -> recovered program behavior",
+      "script_sha256": "818797b64d36edc49c7b71bb0e4ee1e215a8b1f89d821b157dabe3c84556e1ef"
+    },
+    {
+      "id": "Obfy",
+      "repository": "mortenbrudvik/Obfy",
+      "script": "protector_Obfy_dotnet.ds",
+      "producer_version": "1.3.0",
+      "profile": "XOR strings only; names preserved",
+      "tested_source_commit": "34a28b563f823d620859412bdaa1110a96266e67",
+      "runtime": ".NET 10",
+      "validation": "producer -> static .ds -> independent CIL/metadata oracle -> recovered program behavior",
+      "script_sha256": "a3b5cd0da2ddca522e0fba2ab33df599d04eed364402197f414f03fcc2143373"
+    },
+    {
+      "id": "Cloak",
+      "repository": "WhosLogan/Cloak",
+      "script": "protector_Cloak_dotnet.ds",
+      "producer_version": "48d9b44",
+      "profile": "Int Encryption only",
+      "tested_source_commit": "48d9b44cfa920aaf1d8a951923e8441bee23efe7",
+      "runtime": ".NET 10",
+      "validation": "producer -> static .ds -> independent CIL/metadata oracle -> recovered program behavior",
+      "script_sha256": "485bf1e7b278ba0fc91e6881b9b520ab3ff82f5b2c139d33ce9ff2784247bf3d"
+    },
+    {
+      "id": "MurkyStrings",
+      "repository": "dr4k0nia/MurkyStrings",
+      "script": "protector_MurkyStrings_dotnet.ds",
+      "producer_version": "b813466",
+      "profile": "replace[simple]; BMP Unicode fixture",
+      "tested_source_commit": "b8134667db8dd5aa54b306466592e6e3f914cf0e",
+      "runtime": ".NET 10",
+      "validation": "producer -> static .ds -> independent CIL/metadata oracle -> recovered program behavior",
+      "script_sha256": "02d9ee25c3b43aec8f92c0b4711713e578bd385682ec3957fa8d696291a55456"
+    },
+    {
+      "id": "Noisette",
+      "repository": "XenocodeRCE/Noisette-Obfuscator",
+      "script": "protector_Noisette_dotnet.ds",
+      "producer_version": "bd31c9b",
+      "profile": "Original constant-outlining engine API; strings and Int32",
+      "tested_source_commit": "bd31c9bcb324fcaf84eb5341525d676417cc3752",
+      "runtime": "Mono 6.12 / .NET Framework",
+      "validation": "producer -> static .ds -> independent CIL/metadata oracle -> recovered program behavior",
+      "script_sha256": "0204c33f85e95d2ff773a687df6a23e6487174cdc3fd39f0a0bed500ab6bae7b"
+    },
+    {
+      "id": "LoGiC.NET",
+      "repository": "AnErrupTion/LoGiC.NET",
+      "script": "protector_LoGiC.NET_dotnet.ds",
+      "producer_version": "v1 at 31ea331",
+      "profile": "StringEncryption only; module-loader portability adjustment",
+      "tested_source_commit": "31ea3312c43630a48fbcec556c1b99cb0f1f3ad4",
+      "runtime": "Mono 6.12 / .NET Framework",
+      "validation": "producer -> static .ds -> independent CIL/metadata oracle -> recovered program behavior",
+      "script_sha256": "a921717d946822437ce3a01951668a70e86688070f4590423394653c11f3eb1c"
+    },
+    {
+      "id": "ConfuserEx-mkaring",
+      "repository": "mkaring/ConfuserEx",
+      "script": "obfuscator_ConfuserEx_dotnet.ds",
+      "producer_version": "1.6.0",
+      "profile": "constants normal/S, cfg=false, decoderCount=1",
+      "tested_source_commit": "447341964f851bc84be433936aba0e3d9e65868f",
+      "runtime": "Mono 6.12 / .NET Framework",
+      "validation": "producer -> static .ds -> independent CIL/metadata oracle -> recovered program behavior",
+      "script_sha256": "af12856f01e5a46c01462f06f84795b183c0c883577e01aede25650e24490b92"
+    },
+    {
+      "id": "ConfuserEx-yck",
+      "repository": "yck1509/ConfuserEx",
+      "script": "obfuscator_ConfuserEx_dotnet.ds",
+      "producer_version": "1.0.0",
+      "profile": "constants normal/S, cfg=false, decoderCount=1",
+      "tested_source_commit": "3c9c29d9daf2f1259edf69054c5693d5d225a980",
+      "runtime": "Mono 6.12 / .NET Framework",
+      "validation": "producer -> static .ds -> independent CIL/metadata oracle -> recovered program behavior",
+      "script_sha256": "af12856f01e5a46c01462f06f84795b183c0c883577e01aede25650e24490b92"
+    },
+    {
+      "id": "NeoConfuserEx",
+      "repository": "XenocodeRCE/neo-ConfuserEx",
+      "script": "obfuscator_ConfuserEx_dotnet.ds",
+      "producer_version": "d3ecbe33 bundled 1.0.0-51-gc4535ff",
+      "profile": "constants normal/S; original API host excludes unused TypeScramble",
+      "tested_source_commit": "d3ecbe33a3ada87b85d0fb2651bf7f51c5e91674",
+      "runtime": "Mono 6.12 / .NET Framework",
+      "validation": "producer -> static .ds -> independent CIL/metadata oracle -> recovered program behavior",
+      "script_sha256": "af12856f01e5a46c01462f06f84795b183c0c883577e01aede25650e24490b92"
+    }
+  ],
+  "repositories": [
+    {
+      "repository": "isigov/.NET-Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/isigov/.NET-Obfuscator",
+      "commit": "a33f2531994a259507a5aa7df7c6e8d46d00afa9",
+      "source_url": "https://github.com/isigov/.NET-Obfuscator/tree/a33f2531994a259507a5aa7df7c6e8d46d00afa9",
+      "kind": "managed_assembly_obfuscator",
+      "family": ".NET-Obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/isigov/.NET-Obfuscator/tar.gz/a33f2531994a259507a5aa7df7c6e8d46d00afa9",
+        "archive_sha256": "fc0cb5a617697050bc6547a8760cbf57f6b881e7b5473be3aab5f4c626098bbe",
+        "archive_bytes": 5358942,
+        "producer_code_file_count": 630
+      },
+      "build_frameworks": [
+        "v2.0",
+        "v4.0"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "NightBaron/.NET-Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/NightBaron/.NET-Obfuscator",
+      "commit": "0a2ae648e0d0f6db71c1bf9e49f8af4a7ff08d9d",
+      "source_url": "https://github.com/NightBaron/.NET-Obfuscator/tree/0a2ae648e0d0f6db71c1bf9e49f8af4a7ff08d9d",
+      "kind": "managed_assembly_obfuscator",
+      "family": ".NET-Obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "eb9122b0850a68e60ad487a673348a350406b6bb7952f3d711f2fafaaafb7ead",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/NightBaron/.NET-Obfuscator/tar.gz/0a2ae648e0d0f6db71c1bf9e49f8af4a7ff08d9d",
+        "archive_sha256": "8fa06a8ca623a33c80ffb9c5693e6e3d9b7b40deedec0f0d7be76cb5e3d7aa07",
+        "archive_bytes": 242477,
+        "producer_code_file_count": 6
+      },
+      "build_frameworks": [
+        "v4.5.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "NotPrab/.NET-Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/NotPrab/.NET-Obfuscator",
+      "commit": "6c4f8404a2a6812e8a2c83630db8043088b28f68",
+      "source_url": "https://github.com/NotPrab/.NET-Obfuscator/tree/6c4f8404a2a6812e8a2c83630db8043088b28f68",
+      "kind": "discovery_list",
+      "family": ".NET-Obfuscator",
+      "scope_note": "A list of tools, not an obfuscator producer.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "ebf3778456f7f1fe82c0e215c1624779e28fecfca6fa3b74d5518f79bf0e72d1",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "excluded_not_managed_assembly_producer",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/NotPrab/.NET-Obfuscator/tar.gz/6c4f8404a2a6812e8a2c83630db8043088b28f68",
+        "archive_sha256": "cc28355c104f6817240411e2c5cdad47fbaaf3a4322ed8e67368d1a43da4c6cb",
+        "archive_bytes": 6365,
+        "producer_code_file_count": 1
+      },
+      "build_frameworks": [],
+      "support_status": "excluded_not_managed_assembly_producer",
+      "tested_profiles": []
+    },
+    {
+      "repository": "DATA-GaMi/.Net-obfuscator-method",
+      "aliases": [],
+      "github_url": "https://github.com/DATA-GaMi/.Net-obfuscator-method",
+      "commit": "9c2bda260b4e2249c76e0d176dbe07e18ca01339",
+      "source_url": "https://github.com/DATA-GaMi/.Net-obfuscator-method/tree/9c2bda260b4e2249c76e0d176dbe07e18ca01339",
+      "kind": "managed_assembly_obfuscator",
+      "family": ".Net-obfuscator-method",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "07bcd3fb6d7c10910c53c9048285bb4dfb683309558d723283895bd24b7fffff",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/DATA-GaMi/.Net-obfuscator-method/tar.gz/9c2bda260b4e2249c76e0d176dbe07e18ca01339",
+        "archive_sha256": "e100c4c4810e4ac0388e26c0997160a7ab813c2347f636457b3f515089383221",
+        "archive_bytes": 14427402,
+        "producer_code_file_count": 728
+      },
+      "build_frameworks": [
+        "$(TargetFrameworks);net472",
+        "$(TargetFrameworks);net6.0",
+        "$(TargetFrameworks);net8.0",
+        "$(TargetFrameworks);net9.0",
+        "net462",
+        "net6.0",
+        "net6.0;net462",
+        "net8.0",
+        "net9.0",
+        "net9.0;net8.0;net7.0;net6.0;net462;netstandard2.1;netstandard2.0;",
+        "netstandard2.0",
+        "netstandard2.0;net462",
+        "netstandard2.1",
+        "v2.0",
+        "v4.0",
+        "v4.5",
+        "v4.5.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "RealTenzo/.NET-Obfuscator-Using-DNLIB",
+      "aliases": [],
+      "github_url": "https://github.com/RealTenzo/.NET-Obfuscator-Using-DNLIB",
+      "commit": "386dd8a5aa1e228b86bbf01b206de2e4b0c6610f",
+      "source_url": "https://github.com/RealTenzo/.NET-Obfuscator-Using-DNLIB/tree/386dd8a5aa1e228b86bbf01b206de2e4b0c6610f",
+      "kind": "managed_assembly_obfuscator",
+      "family": ".NET-Obfuscator-Using-DNLIB",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [],
+        "github_spdx": "MIT",
+        "evidence": "github_repository_license_metadata"
+      },
+      "disposition": "license_verified_snapshot_exceeds_limit",
+      "source_snapshot": {
+        "status": "archive_exceeds_limit",
+        "archive_url": "https://codeload.github.com/RealTenzo/.NET-Obfuscator-Using-DNLIB/tar.gz/386dd8a5aa1e228b86bbf01b206de2e4b0c6610f",
+        "archive_sha256": null,
+        "archive_bytes": null,
+        "producer_code_file_count": null
+      },
+      "build_frameworks": [],
+      "support_status": "license_verified_snapshot_exceeds_limit",
+      "tested_profiles": []
+    },
+    {
+      "repository": "4RE5group/4re5-obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/4RE5group/4re5-obfuscator",
+      "commit": "35ebe0373f21371bc7d9bee13586b8d5d0c55f74",
+      "source_url": "https://github.com/4RE5group/4re5-obfuscator/tree/35ebe0373f21371bc7d9bee13586b8d5d0c55f74",
+      "kind": "source_or_compile_time_obfuscator",
+      "family": "4re5-obfuscator",
+      "scope_note": "Source/Roslyn/compile-time tooling; no .ds assembly inverse has been validated.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/4RE5group/4re5-obfuscator/tar.gz/35ebe0373f21371bc7d9bee13586b8d5d0c55f74",
+        "archive_sha256": "7f995277811d8980f5e49fa9ee40828a8ea8e2462624ef662f5d5f23e03fcb31",
+        "archive_bytes": 15018,
+        "producer_code_file_count": 2
+      },
+      "build_frameworks": [],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "mrtsntrk/anti-net-obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/mrtsntrk/anti-net-obfuscator",
+      "commit": "ae95f6b41c68a827a7ceca8e4614af62a9d2d183",
+      "source_url": "https://github.com/mrtsntrk/anti-net-obfuscator/tree/ae95f6b41c68a827a7ceca8e4614af62a9d2d183",
+      "kind": "managed_assembly_obfuscator",
+      "family": "anti-net-obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "fce81a364ff97b329b28cc9d17928fb76027e8fe4cdfbb434a84dea200e4f06f",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/mrtsntrk/anti-net-obfuscator/tar.gz/ae95f6b41c68a827a7ceca8e4614af62a9d2d183",
+        "archive_sha256": "82e5d7a714fc7841840beef1630c70eb59b32398cbaf311200136cf4aff7bbdc",
+        "archive_bytes": 13892,
+        "producer_code_file_count": 7
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "HarmJ0y/Arya",
+      "aliases": [],
+      "github_url": "https://github.com/HarmJ0y/Arya",
+      "commit": "2143e7d61e73f4140e29b804a778bda15a08c862",
+      "source_url": "https://github.com/HarmJ0y/Arya/tree/2143e7d61e73f4140e29b804a778bda15a08c862",
+      "kind": "managed_packer",
+      "family": "Arya",
+      "scope_note": "Managed packer adjacent to obfuscators; no producer/output test in this inventory.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "e1c0ad728983d8a57335e52cf1064f1affd1d454173d8cebd3ed8b4a72b48704",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/HarmJ0y/Arya/tar.gz/2143e7d61e73f4140e29b804a778bda15a08c862",
+        "archive_sha256": "6266b68412d74c7b8fbd18d77e9211f9405af4f7e92ae85b0b6d2eb7e9b0c485",
+        "archive_bytes": 16178,
+        "producer_code_file_count": 1
+      },
+      "build_frameworks": [],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Agasper/asert-unity-protect-obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Agasper/asert-unity-protect-obfuscator",
+      "commit": "46a04ad9fa62d8e24ea857da086df5b28d1eb968",
+      "source_url": "https://github.com/Agasper/asert-unity-protect-obfuscator/tree/46a04ad9fa62d8e24ea857da086df5b28d1eb968",
+      "kind": "unity_managed_obfuscator",
+      "family": "asert-unity-protect-obfuscator",
+      "scope_note": "Unity-oriented code/assembly obfuscation; requires a suitable Unity-specific producer profile.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "c53a65c2fd561c87eaabf1072ef5dcab8653042bc15308465f52413585eb6271",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Agasper/asert-unity-protect-obfuscator/tar.gz/46a04ad9fa62d8e24ea857da086df5b28d1eb968",
+        "archive_sha256": "b93bbd55e4a49b0807a866f65b0ce46b2867b2f2c94144a6ca2018394045e06b",
+        "archive_bytes": 1055004,
+        "producer_code_file_count": 15
+      },
+      "build_frameworks": [
+        "v3.5"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "decay88/AsStrongAsFuck",
+      "aliases": [],
+      "github_url": "https://github.com/decay88/AsStrongAsFuck",
+      "commit": "9eaf79ba1088461e0d56f31c8fbc47e5f53e73cf",
+      "source_url": "https://github.com/decay88/AsStrongAsFuck/tree/9eaf79ba1088461e0d56f31c8fbc47e5f53e73cf",
+      "kind": "managed_assembly_obfuscator",
+      "family": "AsStrongAsFuck",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "0eef31d99f3f7655d69d0b9db398d3775700c133db95b453867520f960e5be12",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/decay88/AsStrongAsFuck/tar.gz/9eaf79ba1088461e0d56f31c8fbc47e5f53e73cf",
+        "archive_sha256": "469c896182c0cd02741c066a1a8abbdc586b31f2b55c0dbdf4853a9b8143cf17",
+        "archive_bytes": 414899,
+        "producer_code_file_count": 19
+      },
+      "build_frameworks": [
+        "v4.6.1"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "lckt0/AstroNet",
+      "aliases": [],
+      "github_url": "https://github.com/lckt0/AstroNet",
+      "commit": "33df6998f6f5f87f1ba41cbb527b3a219bd6739d",
+      "source_url": "https://github.com/lckt0/AstroNet/tree/33df6998f6f5f87f1ba41cbb527b3a219bd6739d",
+      "kind": "managed_virtualizer",
+      "family": "AstroNet",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/lckt0/AstroNet/tar.gz/33df6998f6f5f87f1ba41cbb527b3a219bd6739d",
+        "archive_sha256": "3a3e843428962f3e37c5b7ffcbaabee3879385add4d8d2991747507e0255f4d7",
+        "archive_bytes": 7973907,
+        "producer_code_file_count": 704
+      },
+      "build_frameworks": [
+        "v2.0",
+        "v4.0",
+        "v4.6.1",
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Obfuscator-Collections/AstroNet",
+      "aliases": [],
+      "github_url": "https://github.com/Obfuscator-Collections/AstroNet",
+      "commit": "6e1f8808b550aa393f65497e9a68690dea1afde7",
+      "source_url": "https://github.com/Obfuscator-Collections/AstroNet/tree/6e1f8808b550aa393f65497e9a68690dea1afde7",
+      "kind": "managed_virtualizer",
+      "family": "AstroNet",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Obfuscator-Collections/AstroNet/tar.gz/6e1f8808b550aa393f65497e9a68690dea1afde7",
+        "archive_sha256": "85bf185bbc426dd5a4b76a9b7c70c5ee766cddc42afdb76a8d7ba2da018ec531",
+        "archive_bytes": 7972968,
+        "producer_code_file_count": 704
+      },
+      "build_frameworks": [
+        "v2.0",
+        "v4.0",
+        "v4.6.1",
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "loomisntreal/Aura-.NET-Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/loomisntreal/Aura-.NET-Obfuscator",
+      "commit": "ea7bd6004e8004d469172c1494673401f9eca691",
+      "source_url": "https://github.com/loomisntreal/Aura-.NET-Obfuscator/tree/ea7bd6004e8004d469172c1494673401f9eca691",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Aura-.NET-Obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "e1a627a544a016a039a7529077761ad76b5995d135b628258c710b21b350d50b",
+            "identified_spdx": "BSD-3-Clause"
+          }
+        ],
+        "github_spdx": "BSD-3-Clause",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/loomisntreal/Aura-.NET-Obfuscator/tar.gz/ea7bd6004e8004d469172c1494673401f9eca691",
+        "archive_sha256": "272e4a342e55758c0ad6e4fdacaf1f4de03d22aefee7991c885a3551faca4727",
+        "archive_bytes": 81774,
+        "producer_code_file_count": 61
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "XenocodeRCE/BasicProxyObfucator",
+      "aliases": [],
+      "github_url": "https://github.com/XenocodeRCE/BasicProxyObfucator",
+      "commit": "5584949d70bb68231b4b2d4a8a7a2e1068f2a80e",
+      "source_url": "https://github.com/XenocodeRCE/BasicProxyObfucator/tree/5584949d70bb68231b4b2d4a8a7a2e1068f2a80e",
+      "kind": "managed_assembly_obfuscator",
+      "family": "BasicProxyObfucator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/XenocodeRCE/BasicProxyObfucator/tar.gz/5584949d70bb68231b4b2d4a8a7a2e1068f2a80e",
+        "archive_sha256": "15838148e84481449ac583f823be4f8d320a575f8eb689a1350f7f899a327711",
+        "archive_bytes": 787545,
+        "producer_code_file_count": 5
+      },
+      "build_frameworks": [
+        "v2.0",
+        "v4.0"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "bitmono-project/BitMono",
+      "aliases": [
+        "sunnamed434/BitMono"
+      ],
+      "github_url": "https://github.com/bitmono-project/BitMono",
+      "commit": "3d1c7618a2687de346e0b2a302df078ae81d2fcd",
+      "source_url": "https://github.com/bitmono-project/BitMono/tree/3d1c7618a2687de346e0b2a302df078ae81d2fcd",
+      "kind": "managed_assembly_obfuscator",
+      "family": "BitMono",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "ce8d2692d02898ae0c758a4bab2a5ecc1bf2276a1c6d64e16d9273b4d935dd9c",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/bitmono-project/BitMono/tar.gz/3d1c7618a2687de346e0b2a302df078ae81d2fcd",
+        "archive_sha256": "3a72b4c2c32c186fecfa188ee331f22a012d174c0d74179bc1d4ca02523e3f4d",
+        "archive_bytes": 3036146,
+        "producer_code_file_count": 289
+      },
+      "build_frameworks": [
+        "net10.0",
+        "net10.0;net9.0;net8.0;net7.0;net6.0;net462;netstandard2.1;netstandard2.0;",
+        "net462",
+        "net6.0",
+        "net8.0",
+        "net9.0",
+        "net9.0;net8.0;net7.0;net6.0",
+        "netstandard2.0"
+      ],
+      "support_status": "tested_bounded_profile",
+      "tested_profiles": [
+        "BitMono"
+      ]
+    },
+    {
+      "repository": "Richard-NDC/ByteVM",
+      "aliases": [],
+      "github_url": "https://github.com/Richard-NDC/ByteVM",
+      "commit": "2c1eba3b2f50bc7cc9847fe8e6113ca1343857ba",
+      "source_url": "https://github.com/Richard-NDC/ByteVM/tree/2c1eba3b2f50bc7cc9847fe8e6113ca1343857ba",
+      "kind": "managed_virtualizer",
+      "family": "ByteVM",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "19b080c54dba69ccd5dda51187fc180ec97ddf032130a012e537d408e054d7a1",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Richard-NDC/ByteVM/tar.gz/2c1eba3b2f50bc7cc9847fe8e6113ca1343857ba",
+        "archive_sha256": "64176acc18c0886f8afd8b6e97ec375b11142bd6d036b27e2647f027e9e47639",
+        "archive_bytes": 6117054,
+        "producer_code_file_count": 14
+      },
+      "build_frameworks": [
+        "v4.8.1"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Polymeth/cheap-obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Polymeth/cheap-obfuscator",
+      "commit": "077a15c26f5cfb89bc4f717ed09ea20a2f845787",
+      "source_url": "https://github.com/Polymeth/cheap-obfuscator/tree/077a15c26f5cfb89bc4f717ed09ea20a2f845787",
+      "kind": "managed_assembly_obfuscator",
+      "family": "cheap-obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Polymeth/cheap-obfuscator/tar.gz/077a15c26f5cfb89bc4f717ed09ea20a2f845787",
+        "archive_sha256": "4b3a44df7b3c313077bfbada91e5e1e155741454a13ebaf3845bdaba3ca6e811",
+        "archive_bytes": 4040063,
+        "producer_code_file_count": 14
+      },
+      "build_frameworks": [
+        "v4.6.1"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "mira-ta/cil-examining",
+      "aliases": [],
+      "github_url": "https://github.com/mira-ta/cil-examining",
+      "commit": "46f6c79b85532ba3d5882699dc9f13e1ecf23ed0",
+      "source_url": "https://github.com/mira-ta/cil-examining/tree/46f6c79b85532ba3d5882699dc9f13e1ecf23ed0",
+      "kind": "managed_assembly_obfuscator",
+      "family": "cil-examining",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/mira-ta/cil-examining/tar.gz/46f6c79b85532ba3d5882699dc9f13e1ecf23ed0",
+        "archive_sha256": "b363479fb1287bf94cd0a772fdcaeb60f94fd9d3d6213d55b0a9341311d8e22d",
+        "archive_bytes": 10353,
+        "producer_code_file_count": 9
+      },
+      "build_frameworks": [
+        "v4.6.1"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "WhosLogan/Cloak",
+      "aliases": [],
+      "github_url": "https://github.com/WhosLogan/Cloak",
+      "commit": "48d9b44cfa920aaf1d8a951923e8441bee23efe7",
+      "source_url": "https://github.com/WhosLogan/Cloak/tree/48d9b44cfa920aaf1d8a951923e8441bee23efe7",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Cloak",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/WhosLogan/Cloak/tar.gz/48d9b44cfa920aaf1d8a951923e8441bee23efe7",
+        "archive_sha256": "8146d27810a230b725b5b67cfb29f10fe2a0edfdc3ed021319d5d5cfe9b79499",
+        "archive_bytes": 25151,
+        "producer_code_file_count": 21
+      },
+      "build_frameworks": [
+        "net8.0",
+        "netstandard2.0"
+      ],
+      "support_status": "tested_bounded_profile",
+      "tested_profiles": [
+        "Cloak"
+      ]
+    },
+    {
+      "repository": "osekom/Code_Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/osekom/Code_Obfuscator",
+      "commit": "16aa26ffd86bad514aa37a2c7da461473170c149",
+      "source_url": "https://github.com/osekom/Code_Obfuscator/tree/16aa26ffd86bad514aa37a2c7da461473170c149",
+      "kind": "source_or_compile_time_obfuscator",
+      "family": "Code_Obfuscator",
+      "scope_note": "Source/Roslyn/compile-time tooling; no .ds assembly inverse has been validated.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "145b4a5ccff6287352c564b8fa5b602bc26095bb9ea796031c332b32c518d38c",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/osekom/Code_Obfuscator/tar.gz/16aa26ffd86bad514aa37a2c7da461473170c149",
+        "archive_sha256": "6c21feb24ed7479674f645a065274d9daa347a17ada45d1bdbc1e7afdc335596",
+        "archive_bytes": 223295,
+        "producer_code_file_count": 13
+      },
+      "build_frameworks": [
+        "$(TargetFrameworks);net8.0-tizen",
+        "$(TargetFrameworks);net8.0-windows10.0.19041.0",
+        "net8.0",
+        "net8.0-android;net8.0-ios;net8.0-maccatalyst"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Accenture/Codecepticon",
+      "aliases": [],
+      "github_url": "https://github.com/Accenture/Codecepticon",
+      "commit": "296a646eca3d5137425d80f6286c94d12f6e272b",
+      "source_url": "https://github.com/Accenture/Codecepticon/tree/296a646eca3d5137425d80f6286c94d12f6e272b",
+      "kind": "source_or_compile_time_obfuscator",
+      "family": "Codecepticon",
+      "scope_note": "Source/Roslyn/compile-time tooling; no .ds assembly inverse has been validated.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "922fcdf2643afa1faa3026863b1fc76fbae7aae6ef46749f884285bee531d617",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Accenture/Codecepticon/tar.gz/296a646eca3d5137425d80f6286c94d12f6e272b",
+        "archive_sha256": "6f3108f196f7db45e1ee9a5ef66810123d79e818f9d7e5fa1f030ab362324f10",
+        "archive_bytes": 2159311,
+        "producer_code_file_count": 102
+      },
+      "build_frameworks": [
+        "net472"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Tan90909090/CompileTimeObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Tan90909090/CompileTimeObfuscator",
+      "commit": "c00788d4722e5c41b28e7190be16402119fdc2da",
+      "source_url": "https://github.com/Tan90909090/CompileTimeObfuscator/tree/c00788d4722e5c41b28e7190be16402119fdc2da",
+      "kind": "source_or_compile_time_obfuscator",
+      "family": "CompileTimeObfuscator",
+      "scope_note": "Source/Roslyn/compile-time tooling; no .ds assembly inverse has been validated.",
+      "license": {
+        "spdx": "Unlicense",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.txt",
+            "sha256": "6b0382b16279f26ff69014300541967a356a666eb0b91b422f6862f6b7dad17e",
+            "identified_spdx": "Unlicense"
+          }
+        ],
+        "github_spdx": "Unlicense",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Tan90909090/CompileTimeObfuscator/tar.gz/c00788d4722e5c41b28e7190be16402119fdc2da",
+        "archive_sha256": "dc281b085f807fb83de32b6db0a219d3cf5936dd5307b06030ef35957cdff83f",
+        "archive_bytes": 40135,
+        "producer_code_file_count": 13
+      },
+      "build_frameworks": [
+        "net6.0",
+        "netstandard2.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "yck1509/Confuser",
+      "aliases": [],
+      "github_url": "https://github.com/yck1509/Confuser",
+      "commit": null,
+      "source_url": null,
+      "kind": "managed_assembly_obfuscator",
+      "family": "Confuser",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "repository_unavailable",
+      "source_snapshot": {
+        "status": "repository_unavailable",
+        "archive_url": null,
+        "archive_sha256": null,
+        "archive_bytes": null,
+        "producer_code_file_count": null
+      },
+      "build_frameworks": [],
+      "support_status": "repository_unavailable",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Coldblackice/ConfuserEx2",
+      "aliases": [],
+      "github_url": "https://github.com/Coldblackice/ConfuserEx2",
+      "commit": "c57525c0a7e7ce26f1e64a36f019013088c017b0",
+      "source_url": "https://github.com/Coldblackice/ConfuserEx2/tree/c57525c0a7e7ce26f1e64a36f019013088c017b0",
+      "kind": "managed_assembly_obfuscator",
+      "family": "ConfuserEx",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3b0b0f8fc3b8a8fb96ae9ea0a9e214dedaa553dec48f28956ddfebec2e6566a2",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": null,
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Coldblackice/ConfuserEx2/tar.gz/c57525c0a7e7ce26f1e64a36f019013088c017b0",
+        "archive_sha256": "f2cc46b3f72be17eee6ab13bcf138c88ded73d79ef2a5103c00d62616b6ae411",
+        "archive_bytes": 782177,
+        "producer_code_file_count": 301
+      },
+      "build_frameworks": [
+        "v2.0",
+        "v4.5",
+        "v4.8"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "kentaro2025/packer-dotnet-donfuserex",
+      "aliases": [],
+      "github_url": "https://github.com/kentaro2025/packer-dotnet-donfuserex",
+      "commit": "b2834f307d462e2421ede6bc80ff0b01c8f23cc4",
+      "source_url": "https://github.com/kentaro2025/packer-dotnet-donfuserex/tree/b2834f307d462e2421ede6bc80ff0b01c8f23cc4",
+      "kind": "managed_assembly_obfuscator",
+      "family": "ConfuserEx",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "aa1ca528933b0d776dbe09093ceaf2a301d271ade662d9224ec1d74528519e82",
+            "identified_spdx": "MIT"
+          },
+          {
+            "path": "LICENSE.md",
+            "sha256": "b11ddcc1e02dfd8bc409fbdbe190fae37469ef532f3ce4de69f4baaecf9ac716",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/kentaro2025/packer-dotnet-donfuserex/tar.gz/b2834f307d462e2421ede6bc80ff0b01c8f23cc4",
+        "archive_sha256": "c510807b5b310222c671f5b8318cbc9d99a4ffc7759b1e24eecc2ecb6b2307da",
+        "archive_bytes": 457232,
+        "producer_code_file_count": 458
+      },
+      "build_frameworks": [
+        "net20",
+        "net461",
+        "net461;netstandard2.0",
+        "net472"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "ki/ConfuserEx",
+      "aliases": [],
+      "github_url": "https://github.com/ki/ConfuserEx",
+      "commit": null,
+      "source_url": null,
+      "kind": "managed_assembly_obfuscator",
+      "family": "ConfuserEx",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "repository_unavailable",
+      "source_snapshot": {
+        "status": "repository_unavailable",
+        "archive_url": null,
+        "archive_sha256": null,
+        "archive_bytes": null,
+        "producer_code_file_count": null
+      },
+      "build_frameworks": [],
+      "support_status": "repository_unavailable",
+      "tested_profiles": []
+    },
+    {
+      "repository": "lvyitian/neo-ConfuserEx",
+      "aliases": [],
+      "github_url": "https://github.com/lvyitian/neo-ConfuserEx",
+      "commit": "abeffdfbd8ff37c4f551bfbaa5586ca88486f412",
+      "source_url": "https://github.com/lvyitian/neo-ConfuserEx/tree/abeffdfbd8ff37c4f551bfbaa5586ca88486f412",
+      "kind": "managed_assembly_obfuscator",
+      "family": "ConfuserEx",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3b0b0f8fc3b8a8fb96ae9ea0a9e214dedaa553dec48f28956ddfebec2e6566a2",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": null,
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/lvyitian/neo-ConfuserEx/tar.gz/abeffdfbd8ff37c4f551bfbaa5586ca88486f412",
+        "archive_sha256": "0758806314b49b63a55f152b01a385d358bd174e587d8ce7c373844f61848c25",
+        "archive_bytes": 781611,
+        "producer_code_file_count": 301
+      },
+      "build_frameworks": [
+        "v2.0",
+        "v4.0",
+        "v4.5",
+        "v4.6.1"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "mcpolo99/ConfuserExx",
+      "aliases": [],
+      "github_url": "https://github.com/mcpolo99/ConfuserExx",
+      "commit": "2c025f11c260262d20c956241e921ac05aef3bec",
+      "source_url": "https://github.com/mcpolo99/ConfuserExx/tree/2c025f11c260262d20c956241e921ac05aef3bec",
+      "kind": "managed_assembly_obfuscator",
+      "family": "ConfuserEx",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.md",
+            "sha256": "b11ddcc1e02dfd8bc409fbdbe190fae37469ef532f3ce4de69f4baaecf9ac716",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": null,
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/mcpolo99/ConfuserExx/tar.gz/2c025f11c260262d20c956241e921ac05aef3bec",
+        "archive_sha256": "ad53809c53fc43fd0d7db6eedd42aa135299536bba16e8655158607badec760f",
+        "archive_bytes": 527182,
+        "producer_code_file_count": 524
+      },
+      "build_frameworks": [
+        "net10.0",
+        "net10.0-windows",
+        "net20",
+        "net35",
+        "net40",
+        "net461",
+        "net462",
+        "net462;net10.0",
+        "net472",
+        "net48",
+        "net48;netstandard2.0",
+        "net6.0",
+        "net6.0-windows",
+        "net8.0",
+        "net8.0-windows",
+        "netstandard2.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "mkaring/ConfuserEx",
+      "aliases": [],
+      "github_url": "https://github.com/mkaring/ConfuserEx",
+      "commit": "657fb58dcf7c7a408c60ab496bfdf6442d751787",
+      "source_url": "https://github.com/mkaring/ConfuserEx/tree/657fb58dcf7c7a408c60ab496bfdf6442d751787",
+      "kind": "managed_assembly_obfuscator",
+      "family": "ConfuserEx",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.md",
+            "sha256": "b11ddcc1e02dfd8bc409fbdbe190fae37469ef532f3ce4de69f4baaecf9ac716",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": null,
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/mkaring/ConfuserEx/tar.gz/657fb58dcf7c7a408c60ab496bfdf6442d751787",
+        "archive_sha256": "475edae2dc938b5cd7df75f4a8c5ea66e49e4f14140e95794a768c39e666c3f2",
+        "archive_bytes": 457707,
+        "producer_code_file_count": 458
+      },
+      "build_frameworks": [
+        "net20",
+        "net461",
+        "net461;netstandard2.0",
+        "net472"
+      ],
+      "support_status": "tested_bounded_profile",
+      "tested_profiles": [
+        "ConfuserEx-mkaring"
+      ]
+    },
+    {
+      "repository": "Neo-ConfuserEx/Neo-ConfuserEx",
+      "aliases": [],
+      "github_url": "https://github.com/Neo-ConfuserEx/Neo-ConfuserEx",
+      "commit": null,
+      "source_url": null,
+      "kind": "managed_assembly_obfuscator",
+      "family": "ConfuserEx",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "repository_unavailable",
+      "source_snapshot": {
+        "status": "repository_unavailable",
+        "archive_url": null,
+        "archive_sha256": null,
+        "archive_bytes": null,
+        "producer_code_file_count": null
+      },
+      "build_frameworks": [],
+      "support_status": "repository_unavailable",
+      "tested_profiles": []
+    },
+    {
+      "repository": "XenocodeRCE/neo-ConfuserEx",
+      "aliases": [],
+      "github_url": "https://github.com/XenocodeRCE/neo-ConfuserEx",
+      "commit": "d3ecbe33a3ada87b85d0fb2651bf7f51c5e91674",
+      "source_url": "https://github.com/XenocodeRCE/neo-ConfuserEx/tree/d3ecbe33a3ada87b85d0fb2651bf7f51c5e91674",
+      "kind": "managed_assembly_obfuscator",
+      "family": "ConfuserEx",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3b0b0f8fc3b8a8fb96ae9ea0a9e214dedaa553dec48f28956ddfebec2e6566a2",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": null,
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/XenocodeRCE/neo-ConfuserEx/tar.gz/d3ecbe33a3ada87b85d0fb2651bf7f51c5e91674",
+        "archive_sha256": "2c5847f41a3ef151df87cc4735a5260ec014b5b741be5e371750df30171c74aa",
+        "archive_bytes": 2115992,
+        "producer_code_file_count": 334
+      },
+      "build_frameworks": [
+        "v2.0",
+        "v4.0",
+        "v4.5",
+        "v4.6.1"
+      ],
+      "support_status": "tested_bounded_profile",
+      "tested_profiles": [
+        "NeoConfuserEx"
+      ]
+    },
+    {
+      "repository": "yck1509/ConfuserEx",
+      "aliases": [],
+      "github_url": "https://github.com/yck1509/ConfuserEx",
+      "commit": "3e3e4ae8ef01e3a169591e9b7803408e38cce7ca",
+      "source_url": "https://github.com/yck1509/ConfuserEx/tree/3e3e4ae8ef01e3a169591e9b7803408e38cce7ca",
+      "kind": "managed_assembly_obfuscator",
+      "family": "ConfuserEx",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3b0b0f8fc3b8a8fb96ae9ea0a9e214dedaa553dec48f28956ddfebec2e6566a2",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": null,
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/yck1509/ConfuserEx/tar.gz/3e3e4ae8ef01e3a169591e9b7803408e38cce7ca",
+        "archive_sha256": "7b7695d960f7814703cc290cbc365ac563c8ef150d868a819c1d1c4093a48ad5",
+        "archive_bytes": 769390,
+        "producer_code_file_count": 274
+      },
+      "build_frameworks": [
+        "v2.0",
+        "v4.0",
+        "v4.5"
+      ],
+      "support_status": "tested_bounded_profile",
+      "tested_profiles": [
+        "ConfuserEx-yck"
+      ]
+    },
+    {
+      "repository": "liyuanlin/DecompileMe",
+      "aliases": [],
+      "github_url": "https://github.com/liyuanlin/DecompileMe",
+      "commit": "5a8c1a757344a4575bd5d28872f1a363bcef08ba",
+      "source_url": "https://github.com/liyuanlin/DecompileMe/tree/5a8c1a757344a4575bd5d28872f1a363bcef08ba",
+      "kind": "managed_assembly_obfuscator",
+      "family": "DecompileMe",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "Apache-2.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "cb5e8e7e5f4a3988e1063c142c60dc2df75605f4c46515e776e3aca6df976e14",
+            "identified_spdx": "Apache-2.0"
+          }
+        ],
+        "github_spdx": "Apache-2.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/liyuanlin/DecompileMe/tar.gz/5a8c1a757344a4575bd5d28872f1a363bcef08ba",
+        "archive_sha256": "02c6fcc0f4f7efc84c25eba07d26cea4c5a4350a251a34339c1ae741dfb3f440",
+        "archive_bytes": 708667,
+        "producer_code_file_count": 334
+      },
+      "build_frameworks": [
+        "v4.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "TWVyY3VyaW8K/Denvelope",
+      "aliases": [],
+      "github_url": "https://github.com/TWVyY3VyaW8K/Denvelope",
+      "commit": "301265473de9a18bdc81c6882b54790d032cd050",
+      "source_url": "https://github.com/TWVyY3VyaW8K/Denvelope/tree/301265473de9a18bdc81c6882b54790d032cd050",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Denvelope",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "f5edc981fd2c186b4ce2d9bf3d4be73ab9434fb7620f5fd1d63dcfd01426827a",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/TWVyY3VyaW8K/Denvelope/tar.gz/301265473de9a18bdc81c6882b54790d032cd050",
+        "archive_sha256": "21dcc3b9c5eb71fdb5c7863008d22cae9d4c77ca4eddcf0fc3e8235cc9d2ba02",
+        "archive_bytes": 16567,
+        "producer_code_file_count": 22
+      },
+      "build_frameworks": [
+        "v4.5"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "M3rcurio/denvlib",
+      "aliases": [],
+      "github_url": "https://github.com/M3rcurio/denvlib",
+      "commit": "cffd3cebba0c5cbf9da5ed36a681bb41a27baeb9",
+      "source_url": "https://github.com/M3rcurio/denvlib/tree/cffd3cebba0c5cbf9da5ed36a681bb41a27baeb9",
+      "kind": "managed_assembly_obfuscator",
+      "family": "denvlib",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3ca33b016bc2eef9a4bd788679e0897ee59736309d948e9e427cb25c23f4ba00",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/M3rcurio/denvlib/tar.gz/cffd3cebba0c5cbf9da5ed36a681bb41a27baeb9",
+        "archive_sha256": "80657ef83d9c566efc303f6fe33f7020f6fc9bea4c218ccc1c9fb7bd665d582f",
+        "archive_bytes": 16437,
+        "producer_code_file_count": 22
+      },
+      "build_frameworks": [
+        "v4.5"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "baskfx/dotNetObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/baskfx/dotNetObfuscator",
+      "commit": "15bd4fac5ccb72df1d50b63e8e870ac062781b31",
+      "source_url": "https://github.com/baskfx/dotNetObfuscator/tree/15bd4fac5ccb72df1d50b63e8e870ac062781b31",
+      "kind": "managed_assembly_obfuscator",
+      "family": "dotNetObfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/baskfx/dotNetObfuscator/tar.gz/15bd4fac5ccb72df1d50b63e8e870ac062781b31",
+        "archive_sha256": "db0688f037af1818211c0f9f659d42813f31bb1ac235fe6ec6fcdecd66584dc3",
+        "archive_bytes": 169027,
+        "producer_code_file_count": 12
+      },
+      "build_frameworks": [
+        "Client",
+        "v3.5",
+        "v4.0"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "mwsrc/DotNetObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/mwsrc/DotNetObfuscator",
+      "commit": "d692b407774f91b1b65ae5131f196102d8e885c0",
+      "source_url": "https://github.com/mwsrc/DotNetObfuscator/tree/d692b407774f91b1b65ae5131f196102d8e885c0",
+      "kind": "managed_assembly_obfuscator",
+      "family": "DotNetPatcher",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "487433e44acba409e3317feea7464f9982f013df2297fcf18073e3b962645186",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/mwsrc/DotNetObfuscator/tar.gz/d692b407774f91b1b65ae5131f196102d8e885c0",
+        "archive_sha256": "843f7e4dcf186b9a8d87a353019a218b87c204362a47e0c297a779cc5f78e61e",
+        "archive_bytes": 605764,
+        "producer_code_file_count": 182
+      },
+      "build_frameworks": [
+        "v4.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Ess-Ka/EsskaAV3Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Ess-Ka/EsskaAV3Obfuscator",
+      "commit": "7ff835b98e9e1f0f6203ce64f964b7a361fc593a",
+      "source_url": "https://github.com/Ess-Ka/EsskaAV3Obfuscator/tree/7ff835b98e9e1f0f6203ce64f964b7a361fc593a",
+      "kind": "unity_asset_tool",
+      "family": "EsskaAV3Obfuscator",
+      "scope_note": "VRChat avatar/asset obfuscation, not the owned managed-assembly pipeline.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "bd103a3266dafe40a013abfe0ef516121e08fe998b0047d3d149ed684f05c6b0",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "excluded_not_managed_assembly_producer",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Ess-Ka/EsskaAV3Obfuscator/tar.gz/7ff835b98e9e1f0f6203ce64f964b7a361fc593a",
+        "archive_sha256": "d4c87509fd099021b3c2ee75fd046b05a7e4847201cac3d004d77ddca9fb5d95",
+        "archive_bytes": 16839,
+        "producer_code_file_count": 4
+      },
+      "build_frameworks": [],
+      "support_status": "excluded_not_managed_assembly_producer",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Ether2023/Ether-Uprotector",
+      "aliases": [],
+      "github_url": "https://github.com/Ether2023/Ether-Uprotector",
+      "commit": "f53c8ace644d01e750566b470fd0cd82e5f0c7c9",
+      "source_url": "https://github.com/Ether2023/Ether-Uprotector/tree/f53c8ace644d01e750566b470fd0cd82e5f0c7c9",
+      "kind": "unity_managed_obfuscator",
+      "family": "Ether-Uprotector",
+      "scope_note": "Unity-oriented code/assembly obfuscation; requires a suitable Unity-specific producer profile.",
+      "license": {
+        "spdx": "AGPL-3.0",
+        "verified": true,
+        "root_files": [],
+        "github_spdx": "AGPL-3.0",
+        "evidence": "github_repository_license_metadata"
+      },
+      "disposition": "license_verified_snapshot_exceeds_limit",
+      "source_snapshot": {
+        "status": "archive_exceeds_limit",
+        "archive_url": "https://codeload.github.com/Ether2023/Ether-Uprotector/tar.gz/f53c8ace644d01e750566b470fd0cd82e5f0c7c9",
+        "archive_sha256": null,
+        "archive_bytes": null,
+        "producer_code_file_count": null
+      },
+      "build_frameworks": [],
+      "support_status": "license_verified_snapshot_exceeds_limit",
+      "tested_profiles": []
+    },
+    {
+      "repository": "mitoiscool/FoldingChair",
+      "aliases": [],
+      "github_url": "https://github.com/mitoiscool/FoldingChair",
+      "commit": "160b45ae27c8fb40a8ef3d673de088b9d4a0bc50",
+      "source_url": "https://github.com/mitoiscool/FoldingChair/tree/160b45ae27c8fb40a8ef3d673de088b9d4a0bc50",
+      "kind": "managed_virtualizer",
+      "family": "FoldingChair",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "6f958dbf8c0338b2fa7f3e766a67c20118393c180fc50889691c6f82a7da65fe",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/mitoiscool/FoldingChair/tar.gz/160b45ae27c8fb40a8ef3d673de088b9d4a0bc50",
+        "archive_sha256": "8c7c7d16baedbb205d59e539e9f691e9ba9be2b3594598eb652a7b67789c9d6a",
+        "archive_bytes": 206266,
+        "producer_code_file_count": 10
+      },
+      "build_frameworks": [
+        "net6.0",
+        "netstandard2.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Endarionn/Freya-Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Endarionn/Freya-Obfuscator",
+      "commit": "25d0017049086b8b280d61d4566242a4498cddee",
+      "source_url": "https://github.com/Endarionn/Freya-Obfuscator/tree/25d0017049086b8b280d61d4566242a4498cddee",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Freya-Obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "c99cf35d8abbf2720e08f6ee663ca594b1ab456d5871a88c9f766f25f2ac316e",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Endarionn/Freya-Obfuscator/tar.gz/25d0017049086b8b280d61d4566242a4498cddee",
+        "archive_sha256": "c326d6cb08a57535cf566bd438d18d985684ebe6d199d94f30783a84a2ded1d9",
+        "archive_bytes": 4129415,
+        "producer_code_file_count": 4
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "AnErrupTion/Goldfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/AnErrupTion/Goldfuscator",
+      "commit": "262c31b8f3bb66ad80da31aa47eadffd78ed4cf9",
+      "source_url": "https://github.com/AnErrupTion/Goldfuscator/tree/262c31b8f3bb66ad80da31aa47eadffd78ed4cf9",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Goldfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/AnErrupTion/Goldfuscator/tar.gz/262c31b8f3bb66ad80da31aa47eadffd78ed4cf9",
+        "archive_sha256": "cb5d1d50fe673179e81c5a456835c3681848587ffe64bc2f7b25933676feae37",
+        "archive_bytes": 10348,
+        "producer_code_file_count": 14
+      },
+      "build_frameworks": [
+        "v4.6.1"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "DestroyerDarkNess/Hydra",
+      "aliases": [],
+      "github_url": "https://github.com/DestroyerDarkNess/Hydra",
+      "commit": "da79358f7a6ab772888f031227801e622aa1b2d2",
+      "source_url": "https://github.com/DestroyerDarkNess/Hydra/tree/da79358f7a6ab772888f031227801e622aa1b2d2",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Hydra",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "ab3403f09038f9c2c6b05a9db237808daf2ca9a50f4d26316802149e70bdb63a",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/DestroyerDarkNess/Hydra/tar.gz/da79358f7a6ab772888f031227801e622aa1b2d2",
+        "archive_sha256": "f77236ff1481f32c3dc9edf388c8293342c4283ec2d16162fe153113e35fbad8",
+        "archive_bytes": 24222977,
+        "producer_code_file_count": 729
+      },
+      "build_frameworks": [
+        "netstandard2.0",
+        "v2.0",
+        "v4.6",
+        "v4.8"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "wojciech-kulik/ILTools",
+      "aliases": [],
+      "github_url": "https://github.com/wojciech-kulik/ILTools",
+      "commit": "97113d920d277a55b9f0e09dd9790f0abba844ce",
+      "source_url": "https://github.com/wojciech-kulik/ILTools/tree/97113d920d277a55b9f0e09dd9790f0abba844ce",
+      "kind": "managed_assembly_obfuscator",
+      "family": "ILTools",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "5db391c944ddfeb6b939283b1b13f00aef47baa0fc8f78174439010ef5943898",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/wojciech-kulik/ILTools/tar.gz/97113d920d277a55b9f0e09dd9790f0abba844ce",
+        "archive_sha256": "ab7527185324687775c95371ef5b30f2b95893d67301041b95bdff390399a900",
+        "archive_bytes": 64809,
+        "producer_code_file_count": 18
+      },
+      "build_frameworks": [
+        "v4.5.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "dcsoft-yyf/JIEJIE.NET",
+      "aliases": [],
+      "github_url": "https://github.com/dcsoft-yyf/JIEJIE.NET",
+      "commit": "6446d7f3f30c2027139ae11518943655b2a492c8",
+      "source_url": "https://github.com/dcsoft-yyf/JIEJIE.NET/tree/6446d7f3f30c2027139ae11518943655b2a492c8",
+      "kind": "managed_assembly_obfuscator",
+      "family": "JIEJIE.NET",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "GPL-2.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+            "identified_spdx": "GPL-2.0"
+          }
+        ],
+        "github_spdx": "GPL-2.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/dcsoft-yyf/JIEJIE.NET/tar.gz/6446d7f3f30c2027139ae11518943655b2a492c8",
+        "archive_sha256": "8fa7a8f5c9bfd0a66fa8311733ad30732066d3d6fb5c99397d9d1b6b7275a266",
+        "archive_bytes": 13230654,
+        "producer_code_file_count": 79
+      },
+      "build_frameworks": [
+        "netcoreapp3.1",
+        "v2.0",
+        "v4.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "rebexnet/jumble",
+      "aliases": [],
+      "github_url": "https://github.com/rebexnet/jumble",
+      "commit": "95f5a746caccc3c049b486f568329d639fa1fa1d",
+      "source_url": "https://github.com/rebexnet/jumble/tree/95f5a746caccc3c049b486f568329d639fa1fa1d",
+      "kind": "managed_assembly_obfuscator",
+      "family": "jumble",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.txt",
+            "sha256": "4f195cacb9f8696bc408386d45d124b0c12589fb6c2cdb46b5fa92e50ed4f4f8",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/rebexnet/jumble/tar.gz/95f5a746caccc3c049b486f568329d639fa1fa1d",
+        "archive_sha256": "6838fb01a9baeb515d8e421aad06f188aea185f9498156e73f569d7b7f3bbcc6",
+        "archive_bytes": 106001,
+        "producer_code_file_count": 81
+      },
+      "build_frameworks": [
+        "net8.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "0x25bit/KoiVM-modded",
+      "aliases": [],
+      "github_url": "https://github.com/0x25bit/KoiVM-modded",
+      "commit": "a2ac337e40699bbccbc68d02ad234e6b18ef182d",
+      "source_url": "https://github.com/0x25bit/KoiVM-modded/tree/a2ac337e40699bbccbc68d02ad234e6b18ef182d",
+      "kind": "managed_virtualizer",
+      "family": "KoiVM",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/0x25bit/KoiVM-modded/tar.gz/a2ac337e40699bbccbc68d02ad234e6b18ef182d",
+        "archive_sha256": "76ee33d17ac10da31d9f43f3fffb5dd681cd91dfd4c7cc1c145a3ddb27837137",
+        "archive_bytes": 1415048,
+        "producer_code_file_count": 265
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Loksie/KoiVM-Virtualization",
+      "aliases": [],
+      "github_url": "https://github.com/Loksie/KoiVM-Virtualization",
+      "commit": null,
+      "source_url": null,
+      "kind": "managed_virtualizer",
+      "family": "KoiVM",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "repository_unavailable",
+      "source_snapshot": {
+        "status": "repository_unavailable",
+        "archive_url": null,
+        "archive_sha256": null,
+        "archive_bytes": null,
+        "producer_code_file_count": null
+      },
+      "build_frameworks": [],
+      "support_status": "repository_unavailable",
+      "tested_profiles": []
+    },
+    {
+      "repository": "TheProxyRE/KoiVM",
+      "aliases": [],
+      "github_url": "https://github.com/TheProxyRE/KoiVM",
+      "commit": "fbaa71da6d74a7d2258ce6b3827cd7affe2d8ff0",
+      "source_url": "https://github.com/TheProxyRE/KoiVM/tree/fbaa71da6d74a7d2258ce6b3827cd7affe2d8ff0",
+      "kind": "managed_virtualizer",
+      "family": "KoiVM",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "c3bc1fd94148c28485e8bab1d5a28edbc8e3870f2bd9be7127c68c8b7a0ea5df",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/TheProxyRE/KoiVM/tar.gz/fbaa71da6d74a7d2258ce6b3827cd7affe2d8ff0",
+        "archive_sha256": "4b16cad2e22ac1fa6511f1b6cad19830b60313a87f1dd33319fcbaebae4e5cb7",
+        "archive_bytes": 3791959,
+        "producer_code_file_count": 167
+      },
+      "build_frameworks": [
+        "v4.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "xHeaven/Krawk-Protector",
+      "aliases": [],
+      "github_url": "https://github.com/xHeaven/Krawk-Protector",
+      "commit": null,
+      "source_url": null,
+      "kind": "managed_assembly_obfuscator",
+      "family": "Krawk-Protector",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "repository_unavailable",
+      "source_snapshot": {
+        "status": "repository_unavailable",
+        "archive_url": null,
+        "archive_sha256": null,
+        "archive_bytes": null,
+        "producer_code_file_count": null
+      },
+      "build_frameworks": [],
+      "support_status": "repository_unavailable",
+      "tested_profiles": []
+    },
+    {
+      "repository": "AnErrupTion/LoGiC.NET",
+      "aliases": [],
+      "github_url": "https://github.com/AnErrupTion/LoGiC.NET",
+      "commit": "31ea3312c43630a48fbcec556c1b99cb0f1f3ad4",
+      "source_url": "https://github.com/AnErrupTion/LoGiC.NET/tree/31ea3312c43630a48fbcec556c1b99cb0f1f3ad4",
+      "kind": "managed_assembly_obfuscator",
+      "family": "LoGiC.NET",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "44c523b27d9f250fbf5ab7a7913df167631ac31d79bfc0ac300c983b86f4c9f1",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/AnErrupTion/LoGiC.NET/tar.gz/31ea3312c43630a48fbcec556c1b99cb0f1f3ad4",
+        "archive_sha256": "e294ce40735e0820ebdb344694c3f9a21b657fa9487dd7016f47be0a3285443c",
+        "archive_bytes": 173712,
+        "producer_code_file_count": 40
+      },
+      "build_frameworks": [
+        "net7.0",
+        "v4.7.2"
+      ],
+      "support_status": "tested_bounded_profile",
+      "tested_profiles": [
+        "LoGiC.NET"
+      ]
+    },
+    {
+      "repository": "pjc0247/lookatme",
+      "aliases": [],
+      "github_url": "https://github.com/pjc0247/lookatme",
+      "commit": "7e49319fe04dca8fa6b803eeb7cb686d39b80172",
+      "source_url": "https://github.com/pjc0247/lookatme/tree/7e49319fe04dca8fa6b803eeb7cb686d39b80172",
+      "kind": "managed_assembly_obfuscator",
+      "family": "lookatme",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/pjc0247/lookatme/tar.gz/7e49319fe04dca8fa6b803eeb7cb686d39b80172",
+        "archive_sha256": "07b6bb9b658249b26a597d25b3bf01a04fb450216f8135bce0a37e7333a11ebf",
+        "archive_bytes": 13271,
+        "producer_code_file_count": 21
+      },
+      "build_frameworks": [
+        "v4.6.1"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Ykizakyi-Zukio/mappix",
+      "aliases": [],
+      "github_url": "https://github.com/Ykizakyi-Zukio/mappix",
+      "commit": "5722046b4ed8cc09dc28919b9b38e13f724d2c9a",
+      "source_url": "https://github.com/Ykizakyi-Zukio/mappix/tree/5722046b4ed8cc09dc28919b9b38e13f724d2c9a",
+      "kind": "managed_assembly_obfuscator",
+      "family": "mappix",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.md",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Ykizakyi-Zukio/mappix/tar.gz/5722046b4ed8cc09dc28919b9b38e13f724d2c9a",
+        "archive_sha256": "2610026d67231ec81ddf05d1abb99bea04742ce4755b23e2aa6fed2d7628aa3f",
+        "archive_bytes": 6452324,
+        "producer_code_file_count": 42
+      },
+      "build_frameworks": [
+        "net8.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "wwh1004/Mdcrypt",
+      "aliases": [],
+      "github_url": "https://github.com/wwh1004/Mdcrypt",
+      "commit": "f1af51e7fdb9a35274b7f824047bccf1de3d43ad",
+      "source_url": "https://github.com/wwh1004/Mdcrypt/tree/f1af51e7fdb9a35274b7f824047bccf1de3d43ad",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Mdcrypt",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/wwh1004/Mdcrypt/tar.gz/f1af51e7fdb9a35274b7f824047bccf1de3d43ad",
+        "archive_sha256": "e7bdbab20833b0dfa0cf641f3556b98405c185c21af7e58be0dfc5a621069f32",
+        "archive_bytes": 10765,
+        "producer_code_file_count": 9
+      },
+      "build_frameworks": [
+        "netstandard2.1"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "TobitoFatitoRE/MemeVM",
+      "aliases": [
+        "TobitoFatitoNulled/MemeVM"
+      ],
+      "github_url": "https://github.com/TobitoFatitoRE/MemeVM",
+      "commit": "882f7e0d9fbee9acc6349c263b18b8003ffb093e",
+      "source_url": "https://github.com/TobitoFatitoNulled/MemeVM/tree/882f7e0d9fbee9acc6349c263b18b8003ffb093e",
+      "kind": "managed_virtualizer",
+      "family": "MemeVM",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/TobitoFatitoNulled/MemeVM/tar.gz/882f7e0d9fbee9acc6349c263b18b8003ffb093e",
+        "archive_sha256": "aadd035f47f03c5e4f2d93c772743f79a1e587ee67dc1a843431789fa6bd3342",
+        "archive_bytes": 465810,
+        "producer_code_file_count": 70
+      },
+      "build_frameworks": [
+        "v4.0",
+        "v4.7.2"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Sato-Isolated/MindLated",
+      "aliases": [],
+      "github_url": "https://github.com/Sato-Isolated/MindLated",
+      "commit": "118fc868c2e93cebef42fd57beda38552d2586a0",
+      "source_url": "https://github.com/Sato-Isolated/MindLated/tree/118fc868c2e93cebef42fd57beda38552d2586a0",
+      "kind": "managed_assembly_obfuscator",
+      "family": "MindLated",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "ea3d31c31cfdb4d29fbdc275a06e19462a8f74a391922244817e3d94368a7ae3",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Sato-Isolated/MindLated/tar.gz/118fc868c2e93cebef42fd57beda38552d2586a0",
+        "archive_sha256": "fcc381f79bd4a654bf132fec8ce57a3c9294a111f4838ebbf9839cbc01d32bf9",
+        "archive_bytes": 1137319,
+        "producer_code_file_count": 62
+      },
+      "build_frameworks": [
+        "net7.0-windows7.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "minisbett/minifuscator",
+      "aliases": [],
+      "github_url": "https://github.com/minisbett/minifuscator",
+      "commit": "afbfa62e13a3b4ab8db4818e31ac2131df5100a4",
+      "source_url": "https://github.com/minisbett/minifuscator/tree/afbfa62e13a3b4ab8db4818e31ac2131df5100a4",
+      "kind": "managed_assembly_obfuscator",
+      "family": "minifuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.txt",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/minisbett/minifuscator/tar.gz/afbfa62e13a3b4ab8db4818e31ac2131df5100a4",
+        "archive_sha256": "07be73213afb5334ea9232ab17e3e1ca42fcaa8d41ef1282b13c84742cd4d22c",
+        "archive_bytes": 92435,
+        "producer_code_file_count": 18
+      },
+      "build_frameworks": [
+        "net7.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "WilleLX1/MultiObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/WilleLX1/MultiObfuscator",
+      "commit": "9e64b613ff3a10f6b390f02ea1493fc51b8c179e",
+      "source_url": "https://github.com/WilleLX1/MultiObfuscator/tree/9e64b613ff3a10f6b390f02ea1493fc51b8c179e",
+      "kind": "managed_assembly_obfuscator",
+      "family": "MultiObfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.md",
+            "sha256": "08ecdb2d02e5b3f03491da7425ba607f73e2a71fa9e563158d7efffbcbcb8efe",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/WilleLX1/MultiObfuscator/tar.gz/9e64b613ff3a10f6b390f02ea1493fc51b8c179e",
+        "archive_sha256": "477bd8f490f4ade4696c87bd468c23cb2ac031d61ca249bd66094a4dcc9e01d8",
+        "archive_bytes": 7977873,
+        "producer_code_file_count": 14
+      },
+      "build_frameworks": [
+        "net8.0",
+        "net8.0-windows"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "dr4k0nia/MurkyStrings",
+      "aliases": [],
+      "github_url": "https://github.com/dr4k0nia/MurkyStrings",
+      "commit": "b8134667db8dd5aa54b306466592e6e3f914cf0e",
+      "source_url": "https://github.com/dr4k0nia/MurkyStrings/tree/b8134667db8dd5aa54b306466592e6e3f914cf0e",
+      "kind": "managed_assembly_obfuscator",
+      "family": "MurkyStrings",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.md",
+            "sha256": "f3030ec420c2d6d370fb264b2eb867d7ecf63e8eda0be7fdf070b8a9f3c86bcb",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/dr4k0nia/MurkyStrings/tar.gz/b8134667db8dd5aa54b306466592e6e3f914cf0e",
+        "archive_sha256": "600b2babfcaf7859477c5d1fcf02a50d114e45178fd7a02175debddabf109710",
+        "archive_bytes": 6757,
+        "producer_code_file_count": 5
+      },
+      "build_frameworks": [
+        "v4.8"
+      ],
+      "support_status": "tested_bounded_profile",
+      "tested_profiles": [
+        "MurkyStrings"
+      ]
+    },
+    {
+      "repository": "Mrakovic-ORG/NashaVM",
+      "aliases": [],
+      "github_url": "https://github.com/Mrakovic-ORG/NashaVM",
+      "commit": "b03911d1ab579918c1dad8a3325da792bc6947f9",
+      "source_url": "https://github.com/Mrakovic-ORG/NashaVM/tree/b03911d1ab579918c1dad8a3325da792bc6947f9",
+      "kind": "managed_virtualizer",
+      "family": "NashaVM",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Mrakovic-ORG/NashaVM/tar.gz/b03911d1ab579918c1dad8a3325da792bc6947f9",
+        "archive_sha256": "73b0f75e65130aae8693455bc80951f4103bf4b9fa441edad8065d41dbcf0993",
+        "archive_bytes": 41704,
+        "producer_code_file_count": 82
+      },
+      "build_frameworks": [
+        "v4.8"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "BinaryScary/NET-Obfuscate",
+      "aliases": [],
+      "github_url": "https://github.com/BinaryScary/NET-Obfuscate",
+      "commit": "b53e42258405aae1f29cdc2a08a8c5e2e43d5146",
+      "source_url": "https://github.com/BinaryScary/NET-Obfuscate/tree/b53e42258405aae1f29cdc2a08a8c5e2e43d5146",
+      "kind": "managed_assembly_obfuscator",
+      "family": "NET-Obfuscate",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/BinaryScary/NET-Obfuscate/tar.gz/b53e42258405aae1f29cdc2a08a8c5e2e43d5146",
+        "archive_sha256": "8caaabb4593adb4da03143303b9a20b3df801295bc09d6bf846479b1575abb3d",
+        "archive_bytes": 10096,
+        "producer_code_file_count": 2
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "dhq-boiler/netbfsctn",
+      "aliases": [],
+      "github_url": "https://github.com/dhq-boiler/netbfsctn",
+      "commit": "92208ad7253fe0e38a42bbea26fb264390f04fc9",
+      "source_url": "https://github.com/dhq-boiler/netbfsctn/tree/92208ad7253fe0e38a42bbea26fb264390f04fc9",
+      "kind": "managed_assembly_obfuscator",
+      "family": "netbfsctn",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "a5474a44dde41fb72d40ffaa132f28cc8638c18f0ff1cbbdaf74410485894fe5",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/dhq-boiler/netbfsctn/tar.gz/92208ad7253fe0e38a42bbea26fb264390f04fc9",
+        "archive_sha256": "61fac0418e3d28b8b2bc367376d80da8ebb27ef3d90d14b2be5e979c3fc9b678",
+        "archive_bytes": 117859,
+        "producer_code_file_count": 68
+      },
+      "build_frameworks": [
+        "net10.0",
+        "net10.0-windows"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "friedkiwi/netcrypt",
+      "aliases": [],
+      "github_url": "https://github.com/friedkiwi/netcrypt",
+      "commit": "1f6adde13c8c19850a94e23247dd645f41b45151",
+      "source_url": "https://github.com/friedkiwi/netcrypt/tree/1f6adde13c8c19850a94e23247dd645f41b45151",
+      "kind": "managed_packer",
+      "family": "netcrypt",
+      "scope_note": "Managed packer adjacent to obfuscators; no producer/output test in this inventory.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": null,
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/friedkiwi/netcrypt/tar.gz/1f6adde13c8c19850a94e23247dd645f41b45151",
+        "archive_sha256": "0438697b8fa2fef2b9efda50bdb28e63528c9b60aeb38fe65f6157e8d0bd41f3",
+        "archive_bytes": 180780,
+        "producer_code_file_count": 9
+      },
+      "build_frameworks": [
+        "v4.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "H1p3ri0n/NetEnigma",
+      "aliases": [],
+      "github_url": "https://github.com/H1p3ri0n/NetEnigma",
+      "commit": "d1bb78af3d31e54f3189997fc4fc08416e238d35",
+      "source_url": "https://github.com/H1p3ri0n/NetEnigma/tree/d1bb78af3d31e54f3189997fc4fc08416e238d35",
+      "kind": "managed_assembly_obfuscator",
+      "family": "NetEnigma",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/H1p3ri0n/NetEnigma/tar.gz/d1bb78af3d31e54f3189997fc4fc08416e238d35",
+        "archive_sha256": "84605a1bec94081c64eea7638ddcd47c5c4756bdda85ea80b264bb8c6e4b2cf5",
+        "archive_bytes": 1147943,
+        "producer_code_file_count": 29
+      },
+      "build_frameworks": [
+        "v4.8"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Zenixas/NetRenamer",
+      "aliases": [],
+      "github_url": "https://github.com/Zenixas/NetRenamer",
+      "commit": "aec1e052a28cc0b56b94a0e66cf9b82192a55e55",
+      "source_url": "https://github.com/Zenixas/NetRenamer/tree/aec1e052a28cc0b56b94a0e66cf9b82192a55e55",
+      "kind": "managed_assembly_obfuscator",
+      "family": "NetRenamer",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Zenixas/NetRenamer/tar.gz/aec1e052a28cc0b56b94a0e66cf9b82192a55e55",
+        "archive_sha256": "97b257afc71f50a255e079b9eda487f006c86ebcc34e43246500ef928765d9e4",
+        "archive_bytes": 34190,
+        "producer_code_file_count": 7
+      },
+      "build_frameworks": [
+        "net6.0-windows"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "AdvDebug/NetShield_Protector",
+      "aliases": [],
+      "github_url": "https://github.com/AdvDebug/NetShield_Protector",
+      "commit": "6c21c2e4aed7d614e94d8d25bf2c6e5b74344de9",
+      "source_url": "https://github.com/AdvDebug/NetShield_Protector/tree/6c21c2e4aed7d614e94d8d25bf2c6e5b74344de9",
+      "kind": "managed_assembly_obfuscator",
+      "family": "NetShield_Protector",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "430163efc7568cf6642d972867da59f0598fbaa8916c06c49132dadcf2360d60",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/AdvDebug/NetShield_Protector/tar.gz/6c21c2e4aed7d614e94d8d25bf2c6e5b74344de9",
+        "archive_sha256": "93a5a22dbd379600fae87d4ee433be34929027427c4f92d3f9aef04a13f9c2f8",
+        "archive_bytes": 489645,
+        "producer_code_file_count": 14
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "XenocodeRCE/Noisette-Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/XenocodeRCE/Noisette-Obfuscator",
+      "commit": "bd31c9bcb324fcaf84eb5341525d676417cc3752",
+      "source_url": "https://github.com/XenocodeRCE/Noisette-Obfuscator/tree/bd31c9bcb324fcaf84eb5341525d676417cc3752",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Noisette-Obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENCE",
+            "sha256": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/XenocodeRCE/Noisette-Obfuscator/tar.gz/bd31c9bcb324fcaf84eb5341525d676417cc3752",
+        "archive_sha256": "836c66a06d4042beec609cf898c135430aa49ccab0093b7866f4a73c85936d52",
+        "archive_bytes": 6153726,
+        "producer_code_file_count": 378
+      },
+      "build_frameworks": [
+        "v2.0",
+        "v4.0",
+        "v4.5",
+        "v4.5.2"
+      ],
+      "support_status": "tested_bounded_profile",
+      "tested_profiles": [
+        "Noisette"
+      ]
+    },
+    {
+      "repository": "obfuscar/obfuscar",
+      "aliases": [],
+      "github_url": "https://github.com/obfuscar/obfuscar",
+      "commit": "7bc2c77d91b6227b26366b209faff10db0f9a884",
+      "source_url": "https://github.com/obfuscar/obfuscar/tree/7bc2c77d91b6227b26366b209faff10db0f9a884",
+      "kind": "managed_assembly_obfuscator",
+      "family": "obfuscar",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "5ea236899324b27dd03d9a04ae0a1b7df2179065b4458916c0f8519ad67f1404",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/obfuscar/obfuscar/tar.gz/7bc2c77d91b6227b26366b209faff10db0f9a884",
+        "archive_sha256": "2640625c6abf212c52e549290535eedef7ed673d13e953e256774feca22b03fb",
+        "archive_bytes": 6059697,
+        "producer_code_file_count": 215
+      },
+      "build_frameworks": [
+        "$(TargetFrameworks);net10.0",
+        "$(TargetFrameworks);net11.0",
+        "$(TargetFrameworks);net462",
+        "$(TargetFrameworks);net472",
+        "$(TargetFrameworks);net8.0",
+        "$(TargetFrameworks);net9.0",
+        "net462",
+        "netstandard2.0;net462"
+      ],
+      "support_status": "tested_bounded_profile",
+      "tested_profiles": [
+        "Obfuscar"
+      ]
+    },
+    {
+      "repository": "encine-carlos/Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/encine-carlos/Obfuscator",
+      "commit": "c7221ac8aaf538c64d6a5ce8370d44a0b3ff3fdf",
+      "source_url": "https://github.com/encine-carlos/Obfuscator/tree/c7221ac8aaf538c64d6a5ce8370d44a0b3ff3fdf",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "74d71c7b99405024aab3f97ef82cb7cbdf3511a4488a5eae264ec6d05cf4220b",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/encine-carlos/Obfuscator/tar.gz/c7221ac8aaf538c64d6a5ce8370d44a0b3ff3fdf",
+        "archive_sha256": "4ba9a9550762d53c8eb1f74e8ca06660347908c572659afb27dceb7234f869f1",
+        "archive_bytes": 49484,
+        "producer_code_file_count": 8
+      },
+      "build_frameworks": [
+        "net10.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "msynk/obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/msynk/obfuscator",
+      "commit": "77d784975a2ea69cae5c38bff36af385dd8fbd55",
+      "source_url": "https://github.com/msynk/obfuscator/tree/77d784975a2ea69cae5c38bff36af385dd8fbd55",
+      "kind": "managed_assembly_obfuscator",
+      "family": "obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "4aaec92ceaaac63f98958975d0fff4f9059a520bb4fe67b12e3963d30a2a0cf1",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/msynk/obfuscator/tar.gz/77d784975a2ea69cae5c38bff36af385dd8fbd55",
+        "archive_sha256": "5ae737820699828e670d047449a747ba4de73f2e1964332f689ad9b12236b666",
+        "archive_bytes": 346891,
+        "producer_code_file_count": 20
+      },
+      "build_frameworks": [
+        "v4.5"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "NikitaUlianov123/Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/NikitaUlianov123/Obfuscator",
+      "commit": "4ff0b3e409e726e0d0c097ae2e90d185af7ac320",
+      "source_url": "https://github.com/NikitaUlianov123/Obfuscator/tree/4ff0b3e409e726e0d0c097ae2e90d185af7ac320",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [],
+        "github_spdx": "MIT",
+        "evidence": "github_repository_license_metadata"
+      },
+      "disposition": "license_verified_snapshot_exceeds_limit",
+      "source_snapshot": {
+        "status": "archive_exceeds_limit",
+        "archive_url": "https://codeload.github.com/NikitaUlianov123/Obfuscator/tar.gz/4ff0b3e409e726e0d0c097ae2e90d185af7ac320",
+        "archive_sha256": null,
+        "archive_bytes": null,
+        "producer_code_file_count": null
+      },
+      "build_frameworks": [],
+      "support_status": "license_verified_snapshot_exceeds_limit",
+      "tested_profiles": []
+    },
+    {
+      "repository": "injekt666/Obfuscator-Demonstration",
+      "aliases": [
+        "gigajew/Obfuscator-Demonstration",
+        "injekt666/Obfuscator-Demonstration"
+      ],
+      "github_url": "https://github.com/injekt666/Obfuscator-Demonstration",
+      "commit": "8764b10e0a53f0986265e594382eed2d2d3e6298",
+      "source_url": "https://github.com/injekt666/Obfuscator-Demonstration/tree/8764b10e0a53f0986265e594382eed2d2d3e6298",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Obfuscator-Demonstration",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "40ca38544a64981484f24c79d77ad6898b7e7830bdd453b44e7d2b7c29ca0069",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/injekt666/Obfuscator-Demonstration/tar.gz/8764b10e0a53f0986265e594382eed2d2d3e6298",
+        "archive_sha256": "8255cd8c7413edd3af57380e0616ad08aaef77b931e98f134d9ee8274472a997",
+        "archive_bytes": 5935,
+        "producer_code_file_count": 9
+      },
+      "build_frameworks": [
+        "v4.6"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "leinlin/Obfuscator-Tool-For-Unity",
+      "aliases": [],
+      "github_url": "https://github.com/leinlin/Obfuscator-Tool-For-Unity",
+      "commit": "0867da7e9d548560098c8d9b703f95e37e9d081f",
+      "source_url": "https://github.com/leinlin/Obfuscator-Tool-For-Unity/tree/0867da7e9d548560098c8d9b703f95e37e9d081f",
+      "kind": "unity_managed_obfuscator",
+      "family": "Obfuscator-Tool-For-Unity",
+      "scope_note": "Unity-oriented code/assembly obfuscation; requires a suitable Unity-specific producer profile.",
+      "license": {
+        "spdx": "Apache-2.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "e70785c8a3c78593f88a142d254d17dcbf00ded0a7c67e17dc5d9d0fe4d49f7a",
+            "identified_spdx": "Apache-2.0"
+          }
+        ],
+        "github_spdx": "Apache-2.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/leinlin/Obfuscator-Tool-For-Unity/tar.gz/0867da7e9d548560098c8d9b703f95e37e9d081f",
+        "archive_sha256": "a3a5720a4de0f4107d87c86cc0b617c67c86b3be24bd158886b9d51578780811",
+        "archive_bytes": 191001,
+        "producer_code_file_count": 307
+      },
+      "build_frameworks": [],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "stschake/obfuscatus",
+      "aliases": [],
+      "github_url": "https://github.com/stschake/obfuscatus",
+      "commit": "29ee7774b0ab1df18c8a3158e0b7dfe7911679f3",
+      "source_url": "https://github.com/stschake/obfuscatus/tree/29ee7774b0ab1df18c8a3158e0b7dfe7911679f3",
+      "kind": "managed_assembly_obfuscator",
+      "family": "obfuscatus",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/stschake/obfuscatus/tar.gz/29ee7774b0ab1df18c8a3158e0b7dfe7911679f3",
+        "archive_sha256": "c72f23c7045593a2dc64c5270972d540271a830f3e1af9f5fa35e26cfdde3128",
+        "archive_bytes": 204446,
+        "producer_code_file_count": 19
+      },
+      "build_frameworks": [
+        "Client",
+        "v4.0"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "JReverse/Obfuscord",
+      "aliases": [],
+      "github_url": "https://github.com/JReverse/Obfuscord",
+      "commit": null,
+      "source_url": null,
+      "kind": "managed_assembly_obfuscator",
+      "family": "Obfuscord",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "repository_unavailable",
+      "source_snapshot": {
+        "status": "repository_unavailable",
+        "archive_url": null,
+        "archive_sha256": null,
+        "archive_bytes": null,
+        "producer_code_file_count": null
+      },
+      "build_frameworks": [],
+      "support_status": "repository_unavailable",
+      "tested_profiles": []
+    },
+    {
+      "repository": "focus-creative-games/obfuz",
+      "aliases": [],
+      "github_url": "https://github.com/focus-creative-games/obfuz",
+      "commit": "c0b9d001a937ee56331ae96266b1a79e16313aa5",
+      "source_url": "https://github.com/focus-creative-games/obfuz/tree/c0b9d001a937ee56331ae96266b1a79e16313aa5",
+      "kind": "unity_managed_obfuscator",
+      "family": "obfuz",
+      "scope_note": "Unity-oriented code/assembly obfuscation; requires a suitable Unity-specific producer profile.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "ac31cd4f685c10616451722c1964b09cad15155f56233f7500f6cde41c16c3e4",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/focus-creative-games/obfuz/tar.gz/c0b9d001a937ee56331ae96266b1a79e16313aa5",
+        "archive_sha256": "0bfd8a90f6a646d648a13f3ab194f7cc6b81a51d2b96dc911f4bb82cd3b71f56",
+        "archive_bytes": 580679,
+        "producer_code_file_count": 178
+      },
+      "build_frameworks": [],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "mortenbrudvik/Obfy",
+      "aliases": [],
+      "github_url": "https://github.com/mortenbrudvik/Obfy",
+      "commit": "985c15515de1e6bdb5b22572755461595dbcf587",
+      "source_url": "https://github.com/mortenbrudvik/Obfy/tree/985c15515de1e6bdb5b22572755461595dbcf587",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Obfy",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3786ff5f5f43059ede9f0c4072a8cdcea3330d3e6c5ff8336cbe3cf975090a7d",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/mortenbrudvik/Obfy/tar.gz/985c15515de1e6bdb5b22572755461595dbcf587",
+        "archive_sha256": "4439f9576906ab35f4a5d2673294f4e8f1af62f4033b70a07dffd24068841d03",
+        "archive_bytes": 1365591,
+        "producer_code_file_count": 298
+      },
+      "build_frameworks": [
+        "net10.0",
+        "net10.0-windows",
+        "net10.0-windows10.0.26100",
+        "net48",
+        "net8.0",
+        "netstandard2.0"
+      ],
+      "support_status": "tested_bounded_profile",
+      "tested_profiles": [
+        "Obfy"
+      ]
+    },
+    {
+      "repository": "ethanm2502/obscure.net",
+      "aliases": [],
+      "github_url": "https://github.com/ethanm2502/obscure.net",
+      "commit": "615cac6ecdc014f72f01fdfb6659055766fed13e",
+      "source_url": "https://github.com/ethanm2502/obscure.net/tree/615cac6ecdc014f72f01fdfb6659055766fed13e",
+      "kind": "managed_assembly_obfuscator",
+      "family": "obscure.net",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "51f9dbed026a90ac3ca99e6085ba5ac3b1be8b3680017bcf38c2cc74b8579598",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/ethanm2502/obscure.net/tar.gz/615cac6ecdc014f72f01fdfb6659055766fed13e",
+        "archive_sha256": "62f11a06f8204498f776a5cdb7c41203901a45120ddfc657b9331f83fb6fe512",
+        "archive_bytes": 15426,
+        "producer_code_file_count": 17
+      },
+      "build_frameworks": [
+        "v4.8"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Alxs009/OctopusObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Alxs009/OctopusObfuscator",
+      "commit": "a8648aecdf33cb36b906a440c984c7252f0abfb3",
+      "source_url": "https://github.com/Alxs009/OctopusObfuscator/tree/a8648aecdf33cb36b906a440c984c7252f0abfb3",
+      "kind": "managed_assembly_obfuscator",
+      "family": "OctopusObfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Alxs009/OctopusObfuscator/tar.gz/a8648aecdf33cb36b906a440c984c7252f0abfb3",
+        "archive_sha256": "00a887d8ff5baefef8d8db6e2775afe9d5ad64f9fee7ad051a726d8829ee15e6",
+        "archive_bytes": 412782,
+        "producer_code_file_count": 12
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Sato-Isolated/Online-String-Encrypt",
+      "aliases": [],
+      "github_url": "https://github.com/Sato-Isolated/Online-String-Encrypt",
+      "commit": "9c6c5f86307684041cfdc39bd3d7d8b879b547c2",
+      "source_url": "https://github.com/Sato-Isolated/Online-String-Encrypt/tree/9c6c5f86307684041cfdc39bd3d7d8b879b547c2",
+      "kind": "service_backed_string_obfuscator",
+      "family": "Online-String-Encrypt",
+      "scope_note": "Protection stores strings in a database; additional service dependencies are untested.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "605e9047a563c5c8396ffb18232aa4304ec56586aee537c45064c6fb425e44ad",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Sato-Isolated/Online-String-Encrypt/tar.gz/9c6c5f86307684041cfdc39bd3d7d8b879b547c2",
+        "archive_sha256": "d8580096a6e58a2e962a26bb1b695123d284e7d2dcf69d942159a220d69e52ba",
+        "archive_bytes": 26814,
+        "producer_code_file_count": 4
+      },
+      "build_frameworks": [
+        "v4.8.1"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "SteelFlips/OxidePluginObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/SteelFlips/OxidePluginObfuscator",
+      "commit": "d27c5419e0f5efc0125a0b09170e96926588c0d6",
+      "source_url": "https://github.com/SteelFlips/OxidePluginObfuscator/tree/d27c5419e0f5efc0125a0b09170e96926588c0d6",
+      "kind": "source_or_compile_time_obfuscator",
+      "family": "OxidePluginObfuscator",
+      "scope_note": "Source/Roslyn/compile-time tooling; no .ds assembly inverse has been validated.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "2985b849acb2e273c2cc26e2849104b16fb1d5074278cae2da9f9018116fe6b8",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/SteelFlips/OxidePluginObfuscator/tar.gz/d27c5419e0f5efc0125a0b09170e96926588c0d6",
+        "archive_sha256": "56b57f00d70f3ec66c4b8f6d7ebcbb0713f3acaebf9fa7f24f170d13163e0528",
+        "archive_bytes": 2991,
+        "producer_code_file_count": 1
+      },
+      "build_frameworks": [],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "barotyson/Panda-Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/barotyson/Panda-Obfuscator",
+      "commit": "6f244a6977d05df5b9682efa9f89523331ca3372",
+      "source_url": "https://github.com/barotyson/Panda-Obfuscator/tree/6f244a6977d05df5b9682efa9f89523331ca3372",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Panda-Obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/barotyson/Panda-Obfuscator/tar.gz/6f244a6977d05df5b9682efa9f89523331ca3372",
+        "archive_sha256": "126ba5a033b33368c1e04471eca4c74deb052bd8dcb74c12eefd2d54c5410bd4",
+        "archive_bytes": 158488,
+        "producer_code_file_count": 116
+      },
+      "build_frameworks": [
+        "Client",
+        "v4.0",
+        "v4.5"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Schaboom/PAOfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Schaboom/PAOfuscator",
+      "commit": "2beca21e1c0f8c067aef17206a65d48aa957596e",
+      "source_url": "https://github.com/Schaboom/PAOfuscator/tree/2beca21e1c0f8c067aef17206a65d48aa957596e",
+      "kind": "managed_assembly_obfuscator",
+      "family": "PAOfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Schaboom/PAOfuscator/tar.gz/2beca21e1c0f8c067aef17206a65d48aa957596e",
+        "archive_sha256": "a763f777f95e40bc63c33b389215cf20cc48886c06f517203ad82b82a73d4698",
+        "archive_bytes": 158875,
+        "producer_code_file_count": 12
+      },
+      "build_frameworks": [
+        "v4.6"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "nak0823/Petals",
+      "aliases": [],
+      "github_url": "https://github.com/nak0823/Petals",
+      "commit": "de7f656602f620dfbf398d161d373c0d5fcca9e8",
+      "source_url": "https://github.com/nak0823/Petals/tree/de7f656602f620dfbf398d161d373c0d5fcca9e8",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Petals",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.txt",
+            "sha256": "002c2696d92b5c8cf956c11072baa58eaf9f6ade995c031ea635c6a1ee342ad1",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/nak0823/Petals/tar.gz/de7f656602f620dfbf398d161d373c0d5fcca9e8",
+        "archive_sha256": "5858866ca2206fc9f99ec815a51e5b39f890fb51b3561963fdb5e519ff84ad62",
+        "archive_bytes": 86115,
+        "producer_code_file_count": 31
+      },
+      "build_frameworks": [
+        "v4.8"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "mika-f/plana",
+      "aliases": [],
+      "github_url": "https://github.com/mika-f/plana",
+      "commit": "6e14ffb8487536d4abd19cb5a864122f149bb72d",
+      "source_url": "https://github.com/mika-f/plana/tree/6e14ffb8487536d4abd19cb5a864122f149bb72d",
+      "kind": "unity_managed_obfuscator",
+      "family": "plana",
+      "scope_note": "Unity-oriented code/assembly obfuscation; requires a suitable Unity-specific producer profile.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "72a791a2f5918ad639f385f13e781fe33c99f319d2e16c8b77d5da4278686157",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/mika-f/plana/tar.gz/6e14ffb8487536d4abd19cb5a864122f149bb72d",
+        "archive_sha256": "a79de2096e3e6de5011420b27b693c4efa7777c316eb1b68882f252f5e75244a",
+        "archive_bytes": 96133,
+        "producer_code_file_count": 131
+      },
+      "build_frameworks": [
+        "net8.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Marwix/PP-Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Marwix/PP-Obfuscator",
+      "commit": "171759cb1962c686157851ec39d2b5c5f6544bf2",
+      "source_url": "https://github.com/Marwix/PP-Obfuscator/tree/171759cb1962c686157851ec39d2b5c5f6544bf2",
+      "kind": "managed_assembly_obfuscator",
+      "family": "PP-Obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "e1cc9fc27f11abb085bd5709f73a18b6ec1a877769e92bcfc453a3660892e2ec",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Marwix/PP-Obfuscator/tar.gz/171759cb1962c686157851ec39d2b5c5f6544bf2",
+        "archive_sha256": "6d1372d222b7a29fb7ddf60af1537e6c629482f3396e4204e288cad75c5ad1ec",
+        "archive_bytes": 2924783,
+        "producer_code_file_count": 271
+      },
+      "build_frameworks": [
+        "Silverlight",
+        "WindowsPhone",
+        "v2.0",
+        "v3.5",
+        "v4.0",
+        "v4.5"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Marwix/PP-RegaliaObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Marwix/PP-RegaliaObfuscator",
+      "commit": "77895bf08a2a15c61bf94d70b9b76cbd6bf5b49b",
+      "source_url": "https://github.com/Marwix/PP-RegaliaObfuscator/tree/77895bf08a2a15c61bf94d70b9b76cbd6bf5b49b",
+      "kind": "managed_assembly_obfuscator",
+      "family": "PP-RegaliaObfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "806a763063591daf0c17179ca60d7cacfa4f213cc395bbe0a8371a8d3aee6e93",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Marwix/PP-RegaliaObfuscator/tar.gz/77895bf08a2a15c61bf94d70b9b76cbd6bf5b49b",
+        "archive_sha256": "025c940572b2cca04fb1747f5e749ded06bd6be18bda0ab09584d13f209bb85d",
+        "archive_bytes": 646857,
+        "producer_code_file_count": 12
+      },
+      "build_frameworks": [
+        "netcoreapp3.1",
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "RUB-SysSec/Probfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/RUB-SysSec/Probfuscator",
+      "commit": "a21ec50ab38d7c7a3e614d6fc695d75c104214fd",
+      "source_url": "https://github.com/RUB-SysSec/Probfuscator/tree/a21ec50ab38d7c7a3e614d6fc695d75c104214fd",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Probfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "54cfaf7d896c3b1441ddeb21704e2a6c86358ad3639a8999a2c99a10b4984f12",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/RUB-SysSec/Probfuscator/tar.gz/a21ec50ab38d7c7a3e614d6fc695d75c104214fd",
+        "archive_sha256": "34d7c7a80df66d509c552995a8f487f16c636b0ff2805094f2e5a749bc25f6ed",
+        "archive_bytes": 23772582,
+        "producer_code_file_count": 218
+      },
+      "build_frameworks": [
+        "Client",
+        "v3.5",
+        "v4.0",
+        "v4.5"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "ToshiroZ/ProjectPlugin",
+      "aliases": [],
+      "github_url": "https://github.com/ToshiroZ/ProjectPlugin",
+      "commit": "8279eefffa5032b405fabfc5babc1e68ace24c36",
+      "source_url": "https://github.com/ToshiroZ/ProjectPlugin/tree/8279eefffa5032b405fabfc5babc1e68ace24c36",
+      "kind": "managed_assembly_obfuscator",
+      "family": "ProjectPlugin",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "License.txt",
+            "sha256": "bf3dae32d884883ee2dfb66854b4fa279952cb123e133a33f362122c627dba71",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/ToshiroZ/ProjectPlugin/tar.gz/8279eefffa5032b405fabfc5babc1e68ace24c36",
+        "archive_sha256": "91102833b3557cce05882988a092fc5979df96b48cd81b9f85f1bd88df6a1cfb",
+        "archive_bytes": 16402,
+        "producer_code_file_count": 14
+      },
+      "build_frameworks": [
+        "v4.8"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "gubed/Protect.NET",
+      "aliases": [],
+      "github_url": "https://github.com/gubed/Protect.NET",
+      "commit": "ff10f9e7b526ca7df46e8b437b97f5f2e6e9f4f7",
+      "source_url": "https://github.com/gubed/Protect.NET/tree/ff10f9e7b526ca7df46e8b437b97f5f2e6e9f4f7",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Protect.NET",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/gubed/Protect.NET/tar.gz/ff10f9e7b526ca7df46e8b437b97f5f2e6e9f4f7",
+        "archive_sha256": "a393f3bad835f0d15683540a6be301345b262a8cc5a29eef66424af87e6608c2",
+        "archive_bytes": 436642,
+        "producer_code_file_count": 321
+      },
+      "build_frameworks": [
+        "v2.0",
+        "v4.0"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "prowlynx/ProwlynxNET",
+      "aliases": [],
+      "github_url": "https://github.com/prowlynx/ProwlynxNET",
+      "commit": "b3556a1dd502de3922c35d66d067d7b2ff3637d2",
+      "source_url": "https://github.com/prowlynx/ProwlynxNET/tree/b3556a1dd502de3922c35d66d067d7b2ff3637d2",
+      "kind": "obfuscation_engine",
+      "family": "ProwlynxNET",
+      "scope_note": "Extensible .NET engine/examples, not an independently validated protection profile.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.md",
+            "sha256": "9484199f859787219d45151bd483e421f3408650eeb842867bbe8c12f6bfe406",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/prowlynx/ProwlynxNET/tar.gz/b3556a1dd502de3922c35d66d067d7b2ff3637d2",
+        "archive_sha256": "ad3585ff863059160db563ff73dbab4d003239b22bc9e339783166f63143e167",
+        "archive_bytes": 46755,
+        "producer_code_file_count": 50
+      },
+      "build_frameworks": [
+        "net8.0",
+        "v4.8"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Washi1337/ProxyObjects",
+      "aliases": [],
+      "github_url": "https://github.com/Washi1337/ProxyObjects",
+      "commit": "683e3acc1fde6d392e3f51738e15e7625899f4c1",
+      "source_url": "https://github.com/Washi1337/ProxyObjects/tree/683e3acc1fde6d392e3f51738e15e7625899f4c1",
+      "kind": "managed_assembly_obfuscator",
+      "family": "ProxyObjects",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.md",
+            "sha256": "9bac16f8c9e53e02ada96feb384dc2ae096fbe2b1fb12d377455779ad6747623",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Washi1337/ProxyObjects/tar.gz/683e3acc1fde6d392e3f51738e15e7625899f4c1",
+        "archive_sha256": "f3fd66249db2a43a5d670602b2ca95b4df629fee72357a0d6bc8299bdbedddc2",
+        "archive_bytes": 286544,
+        "producer_code_file_count": 13
+      },
+      "build_frameworks": [
+        "net472",
+        "net6.0",
+        "netstandard2.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "developervariety/pshield",
+      "aliases": [],
+      "github_url": "https://github.com/developervariety/pshield",
+      "commit": "f0f34b3d51eb165f3e3afadb70e706098f0a1ca6",
+      "source_url": "https://github.com/developervariety/pshield/tree/f0f34b3d51eb165f3e3afadb70e706098f0a1ca6",
+      "kind": "managed_assembly_obfuscator",
+      "family": "pshield",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "20170f0663bec32ff308e3665797c9b4487f055b132866484dc4b72437c12ce3",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/developervariety/pshield/tar.gz/f0f34b3d51eb165f3e3afadb70e706098f0a1ca6",
+        "archive_sha256": "8b674094e6007b00daa2e70f39bd75cb596c3048c76a98ab048ddc2c7030d81a",
+        "archive_bytes": 177427,
+        "producer_code_file_count": 16
+      },
+      "build_frameworks": [
+        "v4.6.1"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "nullvaluez/pxtcher",
+      "aliases": [],
+      "github_url": "https://github.com/nullvaluez/pxtcher",
+      "commit": "1f94e92e9dd1a90b0ec2a6f666a16a499b9307bc",
+      "source_url": "https://github.com/nullvaluez/pxtcher/tree/1f94e92e9dd1a90b0ec2a6f666a16a499b9307bc",
+      "kind": "managed_assembly_obfuscator",
+      "family": "pxtcher",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "9370bcaaa382da881f58086c06d1477bf5e7633c768e725e1472c87fdb24d6eb",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/nullvaluez/pxtcher/tar.gz/1f94e92e9dd1a90b0ec2a6f666a16a499b9307bc",
+        "archive_sha256": "cf1b9fc46aaa752d3e08780af328f897af7ff826ef35cf1902528da4ad294135",
+        "archive_bytes": 8461,
+        "producer_code_file_count": 3
+      },
+      "build_frameworks": [
+        "net8.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Elliesaur/RegiVM",
+      "aliases": [],
+      "github_url": "https://github.com/Elliesaur/RegiVM",
+      "commit": "d50ba11855c1dd036f1f620dff1ab327421ddda2",
+      "source_url": "https://github.com/Elliesaur/RegiVM/tree/d50ba11855c1dd036f1f620dff1ab327421ddda2",
+      "kind": "managed_virtualizer",
+      "family": "RegiVM",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": "AGPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef",
+            "identified_spdx": "AGPL-3.0"
+          }
+        ],
+        "github_spdx": "AGPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Elliesaur/RegiVM/tar.gz/d50ba11855c1dd036f1f620dff1ab327421ddda2",
+        "archive_sha256": "a90a26169a6109886afd6370b898a7053c9f4212d3fe2dff7d5f201d233d35c4",
+        "archive_bytes": 69513,
+        "producer_code_file_count": 51
+      },
+      "build_frameworks": [
+        "net8.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Neotoxic-off/Requinning",
+      "aliases": [],
+      "github_url": "https://github.com/Neotoxic-off/Requinning",
+      "commit": "1ff864b70e68fa0ac3deef26074ed452361d5f71",
+      "source_url": "https://github.com/Neotoxic-off/Requinning/tree/1ff864b70e68fa0ac3deef26074ed452361d5f71",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Requinning",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Neotoxic-off/Requinning/tar.gz/1ff864b70e68fa0ac3deef26074ed452361d5f71",
+        "archive_sha256": "273a1d5934047a05646e5e2279b35779027fcfd10609c96ba2a3db00367d0a2c",
+        "archive_bytes": 412763,
+        "producer_code_file_count": 31
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Urbangfzero/Resource-Encoder",
+      "aliases": [],
+      "github_url": "https://github.com/Urbangfzero/Resource-Encoder",
+      "commit": "9d6674567862f22a518f3ed6f4ec51eca45fd67f",
+      "source_url": "https://github.com/Urbangfzero/Resource-Encoder/tree/9d6674567862f22a518f3ed6f4ec51eca45fd67f",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Resource-Encoder",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "c691bac0dda5052f447136f4500460d46ebe4703abaae12932923fb9be29098c",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Urbangfzero/Resource-Encoder/tar.gz/9d6674567862f22a518f3ed6f4ec51eca45fd67f",
+        "archive_sha256": "0b77d9cee990f3355ac32cdd9393095f6ebc2f45a0c3fb948ad2fcf2804d0e23",
+        "archive_bytes": 4754814,
+        "producer_code_file_count": 15
+      },
+      "build_frameworks": [
+        "v4.8"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "antonioCoco/SharPyShell",
+      "aliases": [],
+      "github_url": "https://github.com/antonioCoco/SharPyShell",
+      "commit": "29718225791f11fd3d66dd03df4c05c414256630",
+      "source_url": "https://github.com/antonioCoco/SharPyShell/tree/29718225791f11fd3d66dd03df4c05c414256630",
+      "kind": "application_not_general_obfuscator",
+      "family": "SharPyShell",
+      "scope_note": "ASP.NET webshell project, not a general managed-assembly producer.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "excluded_not_managed_assembly_producer",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/antonioCoco/SharPyShell/tar.gz/29718225791f11fd3d66dd03df4c05c414256630",
+        "archive_sha256": "89ac2e62f414374a4cedc176d3015c410d43addb4377b36c94f455cb2763762f",
+        "archive_bytes": 3692262,
+        "producer_code_file_count": 42
+      },
+      "build_frameworks": [],
+      "support_status": "excluded_not_managed_assembly_producer",
+      "tested_profiles": []
+    },
+    {
+      "repository": "retratools/simple-obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/retratools/simple-obfuscator",
+      "commit": "66fe002cd8b68f7376cb57c78ab28e38e616ae22",
+      "source_url": "https://github.com/retratools/simple-obfuscator/tree/66fe002cd8b68f7376cb57c78ab28e38e616ae22",
+      "kind": "source_or_compile_time_obfuscator",
+      "family": "simple-obfuscator",
+      "scope_note": "Source/Roslyn/compile-time tooling; no .ds assembly inverse has been validated.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "9e863b85775764a3c182e1ac19d7198a4ae9f411e47fa1e82841761c1de6d979",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/retratools/simple-obfuscator/tar.gz/66fe002cd8b68f7376cb57c78ab28e38e616ae22",
+        "archive_sha256": "7417210fae8eb68c78763030cc461b42188d666e4bc4bd2767c009bad11bffac",
+        "archive_bytes": 5227560,
+        "producer_code_file_count": 6
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Yousha/SimpleDotNetObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Yousha/SimpleDotNetObfuscator",
+      "commit": "2b53118d2de6a5229331cc79cdd5ce0a46750d20",
+      "source_url": "https://github.com/Yousha/SimpleDotNetObfuscator/tree/2b53118d2de6a5229331cc79cdd5ce0a46750d20",
+      "kind": "managed_assembly_obfuscator",
+      "family": "SimpleDotNetObfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Yousha/SimpleDotNetObfuscator/tar.gz/2b53118d2de6a5229331cc79cdd5ce0a46750d20",
+        "archive_sha256": "a60d7a11c7a88e2bdae04cd8b73386178b90dd423b8c3ba3d7c0665017f5db09",
+        "archive_bytes": 24308,
+        "producer_code_file_count": 8
+      },
+      "build_frameworks": [
+        "v4.8"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "GabrieleAsaro/SimpleObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/GabrieleAsaro/SimpleObfuscator",
+      "commit": "5c4a924738fee612b709ad96608b47d7da8e2139",
+      "source_url": "https://github.com/GabrieleAsaro/SimpleObfuscator/tree/5c4a924738fee612b709ad96608b47d7da8e2139",
+      "kind": "managed_assembly_obfuscator",
+      "family": "SimpleObfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/GabrieleAsaro/SimpleObfuscator/tar.gz/5c4a924738fee612b709ad96608b47d7da8e2139",
+        "archive_sha256": "f6c664fe4b10a4e4d279fc037dbf55cc36a6ed9cd0dd92d68aeb211831a20e2f",
+        "archive_bytes": 7415,
+        "producer_code_file_count": 10
+      },
+      "build_frameworks": [
+        "v4.6.1"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Xariman/SimpleSourceProtector",
+      "aliases": [],
+      "github_url": "https://github.com/Xariman/SimpleSourceProtector",
+      "commit": "8a08083505f925b546311b6970fb7e9eda99336e",
+      "source_url": "https://github.com/Xariman/SimpleSourceProtector/tree/8a08083505f925b546311b6970fb7e9eda99336e",
+      "kind": "source_or_compile_time_obfuscator",
+      "family": "SimpleSourceProtector",
+      "scope_note": "Source/Roslyn/compile-time tooling; no .ds assembly inverse has been validated.",
+      "license": {
+        "spdx": "Apache-2.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a",
+            "identified_spdx": "Apache-2.0"
+          }
+        ],
+        "github_spdx": "Apache-2.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Xariman/SimpleSourceProtector/tar.gz/8a08083505f925b546311b6970fb7e9eda99336e",
+        "archive_sha256": "77ec9c871e0345a122a1fa50c7a5ed8999d54387c6514ce93f084cadc0f32ba2",
+        "archive_bytes": 16348,
+        "producer_code_file_count": 7
+      },
+      "build_frameworks": [
+        "v4.6.1"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Ricespoon-y/SiroccoNET",
+      "aliases": [],
+      "github_url": "https://github.com/Ricespoon-y/SiroccoNET",
+      "commit": "58ba4ef5819749f708c0601bc7824ba25abcb30f",
+      "source_url": "https://github.com/Ricespoon-y/SiroccoNET/tree/58ba4ef5819749f708c0601bc7824ba25abcb30f",
+      "kind": "managed_assembly_obfuscator",
+      "family": "SiroccoNET",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "a33d6c0f27336c9abba2ee8a444a04e0c2aa1064292547dc39ca179fb0dff35f",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Ricespoon-y/SiroccoNET/tar.gz/58ba4ef5819749f708c0601bc7824ba25abcb30f",
+        "archive_sha256": "ee77a6406b1b8362dcb8438bc1b411e365be1b2f074fc9cf2762f07555ab7dc9",
+        "archive_bytes": 151096,
+        "producer_code_file_count": 18
+      },
+      "build_frameworks": [
+        "net6.0-windows",
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "gerbsec/SmokeyObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/gerbsec/SmokeyObfuscator",
+      "commit": "16a9078cd8b7b60153f151e4c96cc4c239fa6ff7",
+      "source_url": "https://github.com/gerbsec/SmokeyObfuscator/tree/16a9078cd8b7b60153f151e4c96cc4c239fa6ff7",
+      "kind": "source_or_compile_time_obfuscator",
+      "family": "SmokeyObfuscator",
+      "scope_note": "Source/Roslyn/compile-time tooling; no .ds assembly inverse has been validated.",
+      "license": {
+        "spdx": "Apache-2.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "50e6751797c50dedd75ef1b8a0d9e42f5f8472e9fbce91f34718e9f97b0c780a",
+            "identified_spdx": "Apache-2.0"
+          }
+        ],
+        "github_spdx": "Apache-2.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/gerbsec/SmokeyObfuscator/tar.gz/16a9078cd8b7b60153f151e4c96cc4c239fa6ff7",
+        "archive_sha256": "53828d07f30547181cffe92b6fd3936ec7e556c6eca39bc9453cabed1603f642",
+        "archive_bytes": 449069,
+        "producer_code_file_count": 11
+      },
+      "build_frameworks": [
+        "v4.8"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "0x000N3X4N/SourceCodeObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/0x000N3X4N/SourceCodeObfuscator",
+      "commit": "03d68ecbf08e7d3a9bb3d95316a7a4499cdda181",
+      "source_url": "https://github.com/0x000N3X4N/SourceCodeObfuscator/tree/03d68ecbf08e7d3a9bb3d95316a7a4499cdda181",
+      "kind": "source_or_compile_time_obfuscator",
+      "family": "SourceCodeObfuscator",
+      "scope_note": "Source/Roslyn/compile-time tooling; no .ds assembly inverse has been validated.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "archive_exceeds_limit",
+        "archive_url": "https://codeload.github.com/0x000N3X4N/SourceCodeObfuscator/tar.gz/03d68ecbf08e7d3a9bb3d95316a7a4499cdda181",
+        "archive_sha256": null,
+        "archive_bytes": null,
+        "producer_code_file_count": null
+      },
+      "build_frameworks": [],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "xXeptioN/SpecterObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/xXeptioN/SpecterObfuscator",
+      "commit": "83337088db56f1330d962fdf8ac71f86bdbbe397",
+      "source_url": "https://github.com/xXeptioN/SpecterObfuscator/tree/83337088db56f1330d962fdf8ac71f86bdbbe397",
+      "kind": "managed_assembly_obfuscator",
+      "family": "SpecterObfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/xXeptioN/SpecterObfuscator/tar.gz/83337088db56f1330d962fdf8ac71f86bdbbe397",
+        "archive_sha256": "36d94037703abf37cf25f991f3e94e4e24b88b755db83a1e0339bb5bd935ce68",
+        "archive_bytes": 682945,
+        "producer_code_file_count": 24
+      },
+      "build_frameworks": [
+        "v4.6.1"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "leexey/Sugar-Guard",
+      "aliases": [],
+      "github_url": "https://github.com/leexey/Sugar-Guard",
+      "commit": "8c38ccda39256d69a826219067afb71994839144",
+      "source_url": "https://github.com/leexey/Sugar-Guard/tree/8c38ccda39256d69a826219067afb71994839144",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Sugar-Guard",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/leexey/Sugar-Guard/tar.gz/8c38ccda39256d69a826219067afb71994839144",
+        "archive_sha256": "d12a788924098be3d92481e0730f14cd7cfcbe31ca7d42c5ad889fa69d69dce7",
+        "archive_bytes": 1481673,
+        "producer_code_file_count": 57
+      },
+      "build_frameworks": [
+        "v4.6.1"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "gbrandtio/trickster-obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/gbrandtio/trickster-obfuscator",
+      "commit": "12c77a160449a69b5c13afa68dd50ae914af89c1",
+      "source_url": "https://github.com/gbrandtio/trickster-obfuscator/tree/12c77a160449a69b5c13afa68dd50ae914af89c1",
+      "kind": "managed_assembly_obfuscator",
+      "family": "trickster-obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "8b84522bcb0fc7976b7247e2b084d85eb231f36fe4b626cba9804d4780118826",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/gbrandtio/trickster-obfuscator/tar.gz/12c77a160449a69b5c13afa68dd50ae914af89c1",
+        "archive_sha256": "553ccfe03333edfa257a3c008fd9f28ef9e0f2fb3771cada4444ab4f189572fb",
+        "archive_bytes": 42715,
+        "producer_code_file_count": 31
+      },
+      "build_frameworks": [
+        "net9.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "NotWaterScriptNhttp/Troilet-Obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/NotWaterScriptNhttp/Troilet-Obfuscator",
+      "commit": "c451ded763f5040e19763d017dd057be63a05adc",
+      "source_url": "https://github.com/NotWaterScriptNhttp/Troilet-Obfuscator/tree/c451ded763f5040e19763d017dd057be63a05adc",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Troilet-Obfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "fb42d7d547a6743e4162a31810be9bcecd6978abc4da0d3c16b1bad2eda7471b",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/NotWaterScriptNhttp/Troilet-Obfuscator/tar.gz/c451ded763f5040e19763d017dd057be63a05adc",
+        "archive_sha256": "299e164a808f89f49b5264f65c71eae25f41bebc9459a8509bd938768270000f",
+        "archive_bytes": 2556713,
+        "producer_code_file_count": 55
+      },
+      "build_frameworks": [
+        "net8.0",
+        "net8.0-windows"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "SDSkyKlouD/Unikod",
+      "aliases": [],
+      "github_url": "https://github.com/SDSkyKlouD/Unikod",
+      "commit": "1b6b5c0cefe5fdbd8cf2b66b6ba941878ad74ec9",
+      "source_url": "https://github.com/SDSkyKlouD/Unikod/tree/1b6b5c0cefe5fdbd8cf2b66b6ba941878ad74ec9",
+      "kind": "text_styling_library",
+      "family": "Unikod",
+      "scope_note": "Text styling/Unicode obfuscation, not a managed-assembly transformer.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "bb200d49e1e6df30a19ae0a4846980d39ad5740164d2ff7e9a4d10e291c5f5e0",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "excluded_not_managed_assembly_producer",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/SDSkyKlouD/Unikod/tar.gz/1b6b5c0cefe5fdbd8cf2b66b6ba941878ad74ec9",
+        "archive_sha256": "e6741503c4e209ec17531f47c1df95145ea003d3603bb264d096061e471ddd3e",
+        "archive_bytes": 25993,
+        "producer_code_file_count": 10
+      },
+      "build_frameworks": [
+        "netcoreapp2.2",
+        "netstandard2.0;net46"
+      ],
+      "support_status": "excluded_not_managed_assembly_producer",
+      "tested_profiles": []
+    },
+    {
+      "repository": "ayan29gojo/unity-code-obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/ayan29gojo/unity-code-obfuscator",
+      "commit": "cc8ebc6b916cc13751d192df706f1274a77659bc",
+      "source_url": "https://github.com/ayan29gojo/unity-code-obfuscator/tree/cc8ebc6b916cc13751d192df706f1274a77659bc",
+      "kind": "unity_managed_obfuscator",
+      "family": "unity-code-obfuscator",
+      "scope_note": "Unity-oriented code/assembly obfuscation; requires a suitable Unity-specific producer profile.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "75fdf2b04ae18b6af18a0e635daa395b5501105845bd5cecbb1bb813d79f0c7a",
+            "identified_spdx": "MIT"
+          },
+          {
+            "path": "LICENSE.md",
+            "sha256": "75fdf2b04ae18b6af18a0e635daa395b5501105845bd5cecbb1bb813d79f0c7a",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/ayan29gojo/unity-code-obfuscator/tar.gz/cc8ebc6b916cc13751d192df706f1274a77659bc",
+        "archive_sha256": "a2b52049097f075fbbf9ef49c994d18c250a0335ead9b5ed6e7bb3a15f11b1b0",
+        "archive_bytes": 94368,
+        "producer_code_file_count": 18
+      },
+      "build_frameworks": [],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "orcun9988/unity-safe-dotnet-obfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/orcun9988/unity-safe-dotnet-obfuscator",
+      "commit": "24ddc236c5b1ea97bb77a8ca9eb60742f776af4d",
+      "source_url": "https://github.com/orcun9988/unity-safe-dotnet-obfuscator/tree/24ddc236c5b1ea97bb77a8ca9eb60742f776af4d",
+      "kind": "unity_managed_obfuscator",
+      "family": "unity-safe-dotnet-obfuscator",
+      "scope_note": "Unity-oriented code/assembly obfuscation; requires a suitable Unity-specific producer profile.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "093dcd88c239290dd1c61f493cff7270ea40166892a89eaff875f7f9744136ef",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/orcun9988/unity-safe-dotnet-obfuscator/tar.gz/24ddc236c5b1ea97bb77a8ca9eb60742f776af4d",
+        "archive_sha256": "51c9edea8e250e80d03f2f8864b8cf4d8bd0f13fc4959d3de27d161eeadc67c3",
+        "archive_bytes": 38492,
+        "producer_code_file_count": 7
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "86K/UnityObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/86K/UnityObfuscator",
+      "commit": "fbdca418ee78b6f9abf1fcd16de302cb22a099e3",
+      "source_url": "https://github.com/86K/UnityObfuscator/tree/fbdca418ee78b6f9abf1fcd16de302cb22a099e3",
+      "kind": "unity_managed_obfuscator",
+      "family": "UnityObfuscator",
+      "scope_note": "Unity-oriented code/assembly obfuscation; requires a suitable Unity-specific producer profile.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "977915a2f588929658f04bc5e3a7367120fbc8e19d25a5ab28aafd8db53f4f49",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/86K/UnityObfuscator/tar.gz/fbdca418ee78b6f9abf1fcd16de302cb22a099e3",
+        "archive_sha256": "982a56c73045a97ad9ad474295af3a92d41fee108451ad3f62d0ae711b5c1540",
+        "archive_bytes": 2739823,
+        "producer_code_file_count": 20
+      },
+      "build_frameworks": [],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Cloud-W/UnityObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Cloud-W/UnityObfuscator",
+      "commit": "26023f8cd7f83cfabef9c03c61d39fd717f6d4c1",
+      "source_url": "https://github.com/Cloud-W/UnityObfuscator/tree/26023f8cd7f83cfabef9c03c61d39fd717f6d4c1",
+      "kind": "unity_managed_obfuscator",
+      "family": "UnityObfuscator",
+      "scope_note": "Unity-oriented code/assembly obfuscation; requires a suitable Unity-specific producer profile.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "13254af5a87843cf150e05e2b852c254c7ed1205a32f34ee2482c92c218ffcbb",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Cloud-W/UnityObfuscator/tar.gz/26023f8cd7f83cfabef9c03c61d39fd717f6d4c1",
+        "archive_sha256": "85587d32c11664df18f0085a87e3c2c6aec6e4f2256cc80d9bfdfd1da6c48ddd",
+        "archive_bytes": 209234,
+        "producer_code_file_count": 13
+      },
+      "build_frameworks": [],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "MrakDev/UnmanagedString",
+      "aliases": [],
+      "github_url": "https://github.com/MrakDev/UnmanagedString",
+      "commit": "765fff87e2daacd31e5d8ff333794b6b9a970ebf",
+      "source_url": "https://github.com/MrakDev/UnmanagedString/tree/765fff87e2daacd31e5d8ff333794b6b9a970ebf",
+      "kind": "managed_assembly_obfuscator",
+      "family": "UnmanagedString",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "73381f772c2ade94a7ccb7387702ccd37dedc0ce7010932e5f03cbd56477eb73",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/MrakDev/UnmanagedString/tar.gz/765fff87e2daacd31e5d8ff333794b6b9a970ebf",
+        "archive_sha256": "0688ab42c97c931fdc25a8323a2041e4c7b2c52eaa99a980cc1a1dac803cec3a",
+        "archive_bytes": 100788,
+        "producer_code_file_count": 2
+      },
+      "build_frameworks": [
+        "net7.0-windows"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "coders-vechai/UnseeSharp",
+      "aliases": [],
+      "github_url": "https://github.com/coders-vechai/UnseeSharp",
+      "commit": "ae5a992d255aed81a04cd1c80ce479d5893cc128",
+      "source_url": "https://github.com/coders-vechai/UnseeSharp/tree/ae5a992d255aed81a04cd1c80ce479d5893cc128",
+      "kind": "managed_assembly_obfuscator",
+      "family": "UnseeSharp",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/coders-vechai/UnseeSharp/tar.gz/ae5a992d255aed81a04cd1c80ce479d5893cc128",
+        "archive_sha256": "8043972c3e75af4c83a7e4b54b35c5737c76d6b71c7d73bfe63190b2b4628f35",
+        "archive_bytes": 14081605,
+        "producer_code_file_count": 35
+      },
+      "build_frameworks": [
+        "v4.8.1"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "ZygoteCode/UnseeSharp",
+      "aliases": [],
+      "github_url": "https://github.com/ZygoteCode/UnseeSharp",
+      "commit": "ae5a992d255aed81a04cd1c80ce479d5893cc128",
+      "source_url": "https://github.com/ZygoteCode/UnseeSharp/tree/ae5a992d255aed81a04cd1c80ce479d5893cc128",
+      "kind": "managed_assembly_obfuscator",
+      "family": "UnseeSharp",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/ZygoteCode/UnseeSharp/tar.gz/ae5a992d255aed81a04cd1c80ce479d5893cc128",
+        "archive_sha256": "8043972c3e75af4c83a7e4b54b35c5737c76d6b71c7d73bfe63190b2b4628f35",
+        "archive_bytes": 14081605,
+        "producer_code_file_count": 35
+      },
+      "build_frameworks": [
+        "v4.8.1"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "call-042PE/VaporObfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/call-042PE/VaporObfuscator",
+      "commit": "404f09c553fb833c28648492281e27042e0350a5",
+      "source_url": "https://github.com/call-042PE/VaporObfuscator/tree/404f09c553fb833c28648492281e27042e0350a5",
+      "kind": "managed_assembly_obfuscator",
+      "family": "VaporObfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/call-042PE/VaporObfuscator/tar.gz/404f09c553fb833c28648492281e27042e0350a5",
+        "archive_sha256": "aaaf31a28fcb42b2fdd4156ed7e2ab81f58882c41c8bd53d65f79ce55a584d27",
+        "archive_bytes": 273939,
+        "producer_code_file_count": 12
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "PhilippNaused/Vilens",
+      "aliases": [],
+      "github_url": "https://github.com/PhilippNaused/Vilens",
+      "commit": "4884dab147720d339dd0ab2a664d0b5b07d63317",
+      "source_url": "https://github.com/PhilippNaused/Vilens/tree/4884dab147720d339dd0ab2a664d0b5b07d63317",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Vilens",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "5bdd6762bb1fa5efb25039bf3c485cc96a2bae0de541c76bae0d6202423504d3",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/PhilippNaused/Vilens/tar.gz/4884dab147720d339dd0ab2a664d0b5b07d63317",
+        "archive_sha256": "7374001c98e0ed73aa797d984277ebf9e6db6c40b1d5b3ea6a76a8727c098798",
+        "archive_bytes": 93504,
+        "producer_code_file_count": 143
+      },
+      "build_frameworks": [
+        "net10.0",
+        "net462;net472;net48;net8.0;net9.0;net10.0",
+        "net462;net472;net48;net8.0;net9.0;net10.0;netstandard2.0",
+        "net472;net10.0",
+        "net472;net48;net10.0",
+        "net8.0;net462",
+        "net8.0;net9.0;net10.0",
+        "net8.0;net9.0;net10.0;netstandard2.0",
+        "netstandard2.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "void-stack/VMAttack",
+      "aliases": [],
+      "github_url": "https://github.com/void-stack/VMAttack",
+      "commit": "61ff67c85a5bd0d1ab359ee5c0d1e7d1f2e558db",
+      "source_url": "https://github.com/void-stack/VMAttack/tree/61ff67c85a5bd0d1ab359ee5c0d1e7d1f2e558db",
+      "kind": "managed_virtualizer",
+      "family": "VMAttack",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": "GPL-3.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "605e9047a563c5c8396ffb18232aa4304ec56586aee537c45064c6fb425e44ad",
+            "identified_spdx": "GPL-3.0"
+          }
+        ],
+        "github_spdx": "GPL-3.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/void-stack/VMAttack/tar.gz/61ff67c85a5bd0d1ab359ee5c0d1e7d1f2e558db",
+        "archive_sha256": "0b200086ab314f995ba52fb40b3bcb5e2af7c7f08701ef96c77b54794ef616d7",
+        "archive_bytes": 5198064,
+        "producer_code_file_count": 48
+      },
+      "build_frameworks": [
+        "netcoreapp3.1",
+        "netstandard2.1"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "jianghupt/VME",
+      "aliases": [],
+      "github_url": "https://github.com/jianghupt/VME",
+      "commit": "14b506998ee090084f078bdfd5c68d202dcf85f3",
+      "source_url": "https://github.com/jianghupt/VME/tree/14b506998ee090084f078bdfd5c68d202dcf85f3",
+      "kind": "managed_virtualizer",
+      "family": "VME",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "075288b55a8fc9fe1f6b49fb46d900bc18195af8fe2227340f6d6d8067641d33",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/jianghupt/VME/tar.gz/14b506998ee090084f078bdfd5c68d202dcf85f3",
+        "archive_sha256": "5a84e7a63839930965a0643772d060caacd4b132427f2e29d874f0278b40d3c2",
+        "archive_bytes": 305413,
+        "producer_code_file_count": 8
+      },
+      "build_frameworks": [
+        "net8.0",
+        "v4.8.1"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "tum-i4/vot4cs",
+      "aliases": [
+        "tum-i22/vot4cs",
+        "tum-i4/vot4cs"
+      ],
+      "github_url": "https://github.com/tum-i4/vot4cs",
+      "commit": "a48029782f62af7844f65ec67b5eadf188bf7057",
+      "source_url": "https://github.com/tum-i22/vot4cs/tree/a48029782f62af7844f65ec67b5eadf188bf7057",
+      "kind": "managed_virtualizer",
+      "family": "vot4cs",
+      "scope_note": "Virtualization engine/plugin; no devirtualization profile has been validated.",
+      "license": {
+        "spdx": "Apache-2.0",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+            "identified_spdx": "Apache-2.0"
+          }
+        ],
+        "github_spdx": "Apache-2.0",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/tum-i22/vot4cs/tar.gz/a48029782f62af7844f65ec67b5eadf188bf7057",
+        "archive_sha256": "d3b1cf2ed43d2bbfe28548c40130ee1a6f7352c59c712cac3ad8439317abb7bb",
+        "archive_bytes": 810002,
+        "producer_code_file_count": 106
+      },
+      "build_frameworks": [
+        "v4.5"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "drakelam/WHBoxProtector",
+      "aliases": [],
+      "github_url": "https://github.com/drakelam/WHBoxProtector",
+      "commit": "d15642b9175959d02e370e6a67c5dee2774bf8ad",
+      "source_url": "https://github.com/drakelam/WHBoxProtector/tree/d15642b9175959d02e370e6a67c5dee2774bf8ad",
+      "kind": "managed_assembly_obfuscator",
+      "family": "WHBoxProtector",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "a9d91261f939fafe6a44833d02192c2ccda6242d76aacf720523771b4ed57899",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/drakelam/WHBoxProtector/tar.gz/d15642b9175959d02e370e6a67c5dee2774bf8ad",
+        "archive_sha256": "c6ba3b56792c74aa3f589981170f3bf42f05733791221095c49c2a5945ec1004",
+        "archive_bytes": 12962568,
+        "producer_code_file_count": 6
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "dr4k0nia/XorStringsNET",
+      "aliases": [],
+      "github_url": "https://github.com/dr4k0nia/XorStringsNET",
+      "commit": "d4e44392cd362fc0be5ebb0e7512bc3ee8dc9d6e",
+      "source_url": "https://github.com/dr4k0nia/XorStringsNET/tree/d4e44392cd362fc0be5ebb0e7512bc3ee8dc9d6e",
+      "kind": "managed_assembly_obfuscator",
+      "family": "XorStringsNET",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE.md",
+            "sha256": "f3030ec420c2d6d370fb264b2eb867d7ecf63e8eda0be7fdf070b8a9f3c86bcb",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/dr4k0nia/XorStringsNET/tar.gz/d4e44392cd362fc0be5ebb0e7512bc3ee8dc9d6e",
+        "archive_sha256": "00f909a44a415df51fde7a981561042e3c58602db0b1424b53a84079d5e20b5c",
+        "archive_bytes": 5923,
+        "producer_code_file_count": 4
+      },
+      "build_frameworks": [
+        "net6.0",
+        "netstandard2.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Dentrax/Z00bfuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Dentrax/Z00bfuscator",
+      "commit": "36e5f00feef48a29b55ea4e029d68dd301582449",
+      "source_url": "https://github.com/Dentrax/Z00bfuscator/tree/36e5f00feef48a29b55ea4e029d68dd301582449",
+      "kind": "managed_assembly_obfuscator",
+      "family": "Z00bfuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": "MIT",
+        "verified": true,
+        "root_files": [
+          {
+            "path": "LICENSE",
+            "sha256": "903b8f81b84f46e0e6a8eb73fa98c2889af2c2d28af57ea106c9b450aa43551d",
+            "identified_spdx": "MIT"
+          }
+        ],
+        "github_spdx": "MIT",
+        "evidence": "root_license_snapshot"
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Dentrax/Z00bfuscator/tar.gz/36e5f00feef48a29b55ea4e029d68dd301582449",
+        "archive_sha256": "0a5a335410e198112944074ae7d53925c795b635ea08c03f23118a23edfd708a",
+        "archive_bytes": 132178,
+        "producer_code_file_count": 22
+      },
+      "build_frameworks": [
+        "net6.0"
+      ],
+      "support_status": "catalogued_not_implemented",
+      "tested_profiles": []
+    },
+    {
+      "repository": "Zenixas/ZenFuscator",
+      "aliases": [],
+      "github_url": "https://github.com/Zenixas/ZenFuscator",
+      "commit": "38ca7214944ba319e93417a997d886a7f3ed2ae2",
+      "source_url": "https://github.com/Zenixas/ZenFuscator/tree/38ca7214944ba319e93417a997d886a7f3ed2ae2",
+      "kind": "managed_assembly_obfuscator",
+      "family": "ZenFuscator",
+      "scope_note": "Managed-assembly candidate; source inventory only until actual producer/recovery tests pass.",
+      "license": {
+        "spdx": null,
+        "verified": false,
+        "root_files": [],
+        "github_spdx": null,
+        "evidence": "no_recognized_root_license"
+      },
+      "disposition": "source_available_license_not_verified",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://codeload.github.com/Zenixas/ZenFuscator/tar.gz/38ca7214944ba319e93417a997d886a7f3ed2ae2",
+        "archive_sha256": "d2df0b3185e20102c1c949551ead6ad492480fc53e9e6d125007de5a4a12a6b7",
+        "archive_bytes": 5426141,
+        "producer_code_file_count": 6
+      },
+      "build_frameworks": [
+        "v4.7.2"
+      ],
+      "support_status": "source_available_license_not_verified",
+      "tested_profiles": []
+    },
+    {
+      "repository": "letiemble/confuser",
+      "aliases": [],
+      "github_url": "https://github.com/letiemble/confuser",
+      "commit": "b67048ccfab19458e6e5d14ce86cd7ddaa7a573b",
+      "source_url": "https://github.com/letiemble/confuser/tree/b67048ccfab19458e6e5d14ce86cd7ddaa7a573b",
+      "kind": "managed_assembly_obfuscator",
+      "family": "classic Confuser",
+      "scope_note": "Follow-up source mirror assessment after the main inventory freeze.",
+      "license": {
+        "spdx": "GPL-2.0-or-later",
+        "verified": true,
+        "exception": "generated-output exception",
+        "root_files": [
+          {
+            "path": "license.txt",
+            "sha256": "15266df02643bc1854b05c4a1e3ec786a96276aa86ef4c7b18756e49061a67b9"
+          }
+        ]
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://api.github.com/repos/letiemble/confuser/tarball/b67048ccfab19458e6e5d14ce86cd7ddaa7a573b",
+        "archive_sha256": "b47ec2725c47ba4a2b3ff45d852110181b55c6a1496ff1c42cd24f314f816c0b",
+        "archive_bytes": 534225
+      },
+      "build_frameworks": [
+        ".NET Framework 3.5"
+      ],
+      "support_status": "producer_validated_inverse_not_implemented",
+      "tested_profiles": [],
+      "producer_assessment": {
+        "build": "passed six original projects without source changes",
+        "runtime": "passed owned default and alternate cases after genuine constants obfuscation",
+        "inverse": "not implemented"
+      }
+    },
+    {
+      "repository": "KenMacD/Confuser",
+      "aliases": [],
+      "github_url": "https://github.com/KenMacD/Confuser",
+      "commit": "e7557276b7871916f3093ece2d925aa16f5b294e",
+      "source_url": "https://github.com/KenMacD/Confuser/tree/e7557276b7871916f3093ece2d925aa16f5b294e",
+      "kind": "managed_assembly_obfuscator",
+      "family": "classic Confuser",
+      "scope_note": "Follow-up source mirror assessment after the main inventory freeze.",
+      "license": {
+        "spdx": "GPL-2.0-or-later",
+        "verified": true,
+        "exception": "generated-output exception",
+        "root_files": [
+          {
+            "path": "license.txt",
+            "sha256": "15266df02643bc1854b05c4a1e3ec786a96276aa86ef4c7b18756e49061a67b9"
+          }
+        ]
+      },
+      "disposition": "open_source_candidate",
+      "source_snapshot": {
+        "status": "source_snapshot_acquired",
+        "archive_url": "https://api.github.com/repos/KenMacD/Confuser/tarball/e7557276b7871916f3093ece2d925aa16f5b294e",
+        "archive_sha256": "aac0bc49e037bcb43204fc592f2b8b9656c592e70cae15f408d7fb18bd566aaf",
+        "archive_bytes": 519975
+      },
+      "build_frameworks": [
+        ".NET Framework 3.5"
+      ],
+      "support_status": "source_snapshot_incomplete",
+      "tested_profiles": [],
+      "producer_assessment": {
+        "build": "failed: five bundled Cecil MDB source files absent",
+        "runtime": "not reached for this snapshot",
+        "inverse": "not implemented"
+      }
+    }
+  ]
+}

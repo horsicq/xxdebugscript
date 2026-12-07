@@ -1,0 +1,69 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "CreateInstall", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Follows the classic CreateInstall self-extractor in the Windows guest.";
+}
+
+function getDefaultOptions() {
+    return 'SAVE_REGISTRY=true; TIMEOUT_MS=180000;';
+}
+
+// Start the target-specific workflow.
+function init() {
+    var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof saveRegistry !== "boolean") throw "SAVE_REGISTRY must be true or false";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+    if (!saveRegistry) WINDOWS.useMemoryRegistry();
+
+    var destination = "", sawProgress = false;
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (exitCode !== 0) throw "CreateInstall exited with status " + exitCode;
+            if (!sawProgress) throw "CreateInstall exited before extraction was observed";
+            if (saveRegistry) WINDOWS.exportRegistry(destination);
+            return true;
+        }
+
+        var visible = objects.filter(function (object) { return object.active && object.visible; });
+        var dialogs = visible.filter(function (object) { return object.role === "dialog"; });
+        for (var i = 0; i < dialogs.length; i++) {
+            var dialog = dialogs[i];
+            var controls = visible.filter(function (object) { return object.parentUuid === dialog.uuid; });
+            function findControl(id, role) {
+                return controls.filter(function (object) {
+                    return object.controlId === id && object.role === role;
+                })[0];
+            }
+
+            var path = findControl(1010, "edit");
+            var ok = findControl(1, "button");
+            if (path && ok && findControl(1000, "group") && findControl(1007, "button")) {
+                if (destination || !ok.enabled || !path.title) continue;
+                if (!/^[Cc]:[\\/]/.test(path.title) || /[:*?"<>|\x00-\x1f]/.test(path.title.slice(2)) ||
+                    path.title.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; }))
+                    throw "CreateInstall requires a destination inside guest drive C";
+                destination = path.title;
+                return ok.uuid;
+            }
+
+            if (destination && findControl(1011, "button") && controls.some(function (object) {
+                return object.controlId === 1028 && /^Diagr$/i.test(object.className);
+            })) {
+                sawProgress = true;
+                continue;
+            }
+            if (controls.some(function (object) {
+                return object.role === "button" && object.enabled && object.controlId !== 61536 && object.title.trim();
+            })) throw "CreateInstall requires manual input in dialog '" + dialog.title + "'";
+        }
+        return undefined;
+    }, timeout);
+}

@@ -1,0 +1,52 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+function selectionStatus() {
+    return GUEST.resourceDialog().controls.filter(function (c) { return c.id === 112; })[0].text;
+}
+
+// Start the target-specific workflow.
+function init() {
+    if (GUEST.run() !== "waiting" || GUEST.dialog() !== undefined)
+        throw "Expected a resource dialog wait";
+    var dialog = GUEST.resourceDialog();
+    if (!dialog || dialog.resourceId !== 100 || dialog.caption !== "Win16 destination fixture")
+        throw "Unexpected resource dialog";
+    var destination = dialog.controls.filter(function (c) { return c.id === 100; })[0];
+    var forward = dialog.controls.filter(function (c) { return c.id === 10; })[0];
+    if (!destination || destination.classAtom !== 0x81 || destination.text !== "" ||
+        !destination.visible || !destination.enabled || destination.width <= 0 ||
+        !forward || forward.classAtom !== 0x80 || forward.text !== "Continue" ||
+        !forward.visible || !forward.enabled)
+        throw "Resource controls have wrong identity, state, or geometry";
+    if (GUEST.click(99) || GUEST.click(100) || GUEST.setText(10, "unexpected"))
+        throw "An invalid resource action was accepted";
+    if (!GUEST.key(27) || GUEST.run() !== "waiting")
+        throw "Escape dismissed a resource dialog without a Cancel button";
+    if (GUEST.select(100, "Second") || GUEST.select(110, "Missing") || GUEST.select(110, "Ambiguous"))
+        throw "An invalid listbox selection was accepted";
+    if (!GUEST.select(110, "Second") || GUEST.click(10) || GUEST.run() !== "waiting" ||
+        selectionStatus() !== "Single selected")
+        throw "The single listbox did not report the selected row to the guest";
+    if (!GUEST.select(110, "Second") || GUEST.run() !== "waiting" || selectionStatus() !== "Single selected")
+        throw "The selected row generated a second change notification";
+    if (!GUEST.select(111, "Optional") || GUEST.run() !== "waiting" || selectionStatus() !== "Multiple selected")
+        throw "The multiple listbox did not keep its original selection";
+    if (!GUEST.setText(100, "C:\\GUEST"))
+        throw "Cannot change the guest destination";
+    dialog = GUEST.resourceDialog();
+    destination = dialog.controls.filter(function (c) { return c.id === 100; })[0];
+    if (!destination || destination.text !== "C:\\GUEST" || !GUEST.click(10))
+        throw "Cannot read the changed destination or activate Continue";
+    if (GUEST.run() !== "waiting" || GUEST.dialog() !== undefined)
+        throw "Expected a dialog made from a guest global-memory template";
+    dialog = GUEST.resourceDialog();
+    if (!dialog || dialog.caption !== "Win16 indirect fixture")
+        throw "Unexpected guest global-memory dialog";
+    var label = dialog.controls.filter(function (c) { return c.id === 101; })[0];
+    var okay = dialog.controls.filter(function (c) { return c.id === 1; })[0];
+    if (!label || label.classAtom !== 0x82 || label.text !== "Guest-owned template text." || !label.visible ||
+        !okay || okay.classAtom !== 0x80 || okay.text !== "OK" || !okay.visible || !okay.enabled || !GUEST.click(1))
+        throw "Cannot read or dismiss the guest global-memory dialog";
+    if (GUEST.run() !== "exited" || GUEST.exitCode() !== 0)
+        throw "Guest did not confirm both modal callbacks and return values";
+}

@@ -1,0 +1,57 @@
+// Author: hors <horsicq@gmail.com>
+// Optional FindWindow observation / override. Disabled unless explicitly enabled.
+function getScriptInfo() {
+    return { name:  "FindWindow anti-debug hooks", version:  "1.0.0" };
+}
+function getDescription() {
+    return "Observe FindWindowA/W calls or return no matching window for a selected debugger class.";
+}
+function getDefaultOptions() {
+    return "ENABLED=false; ACTION=observe; WINDOW_CLASS=OLLYDBG; ONCE=false;";
+}
+function windowClass(address, wide) {
+    if (typeof address !== "number" || !address || address < 0x10000) return "";
+    var text = "", i, value;
+    for (i = 0; i < 0x100; ++i) {
+        value = wide ? DEBUGGER.readU16(address + i * 2) : DEBUGGER.readU8(address + i);
+        if (!value) return text;
+        text += String.fromCharCode(value);
+    }
+    return "";
+}
+function installWindowHook(api, wide) {
+    if (DEBUGGER.resolveApi(api) === null) return 0;
+    var id = DEBUGGER.hookApi(api, 2, function (call) {
+        var name = windowClass(call.args[0], wide);
+        var title = typeof call.args[1] === "number" ? hex(call.args[1]) : call.args[1];
+        DEBUGGER.log(call.name + " class=" + name + " title=" + title);
+        if (DEBUGGER.getOption("ONCE")) DEBUGGER.removeApiHook(id);
+        if (DEBUGGER.getOption("ACTION") === "hide" &&
+            name.toUpperCase() === DEBUGGER.getOption("WINDOW_CLASS").toUpperCase() && !call.args[1]) {
+            return 0;
+        }
+        // undefined: execute the original API with its original arguments.
+    });
+    return id;
+}
+// Start the target-specific workflow.
+function init() {
+    var action = DEBUGGER.getOption("ACTION");
+    var name = DEBUGGER.getOption("WINDOW_CLASS");
+    if (typeof DEBUGGER.getOption("ENABLED") !== "boolean" || typeof DEBUGGER.getOption("ONCE") !== "boolean")
+        throw "ENABLED and ONCE must be boolean";
+    if (typeof name !== "string" || !name.length || name.length > 0x100) throw "WINDOW_CLASS must be a nonempty bounded string";
+    if (action !== "observe" && action !== "hide") throw "ACTION must be observe or hide";
+    DEBUGGER.create(function () {
+        if (!DEBUGGER.getOption("ENABLED")) return;
+        var ansi = 0, wide = 0;
+        function installLoaded() {
+            if (!ansi) ansi = installWindowHook("user32.dll!FindWindowA", false);
+            if (!wide) wide = installWindowHook("user32.dll!FindWindowW", true);
+        }
+        installLoaded();
+        // Native process creation can precede import-DLL loading. Retry once
+        // at the main entry; DLLs loaded later still require explicit retry.
+        if (!ansi || !wide) DEBUGGER.setEntryPointBreakpoint(installLoaded);
+    });
+}

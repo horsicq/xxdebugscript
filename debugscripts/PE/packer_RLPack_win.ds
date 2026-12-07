@@ -1,0 +1,534 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute a recognized RLPack Windows unpacking stub and rebuild at its OEP.
+ * Generated output belongs in an external working directory.
+ * v1.1.0: dynamic return-slot fallback in atAttachmentPatch (1.20.1 fix).
+ * v1.1.1: resolver for the RLPack 1.18 dynamic-import convention. The stub
+ * builds an IAT of "jmp [slot]" entries whose slots hold 12-byte thunks
+ * "60 B8 <idx> FF 25 <relay_slot>" leading to an import relay. VCL-style
+ * dynamic-method helpers call these IAT entries directly with a 4-arg
+ * convention: the callee must plant a TMethod=(code,data) at arg4 and clean
+ * 16 bytes. The engine dispatch through thunk+relay sees a pushal-shifted
+ * stack and applies its argument_count cleanup at the wrong rsp, desyncing
+ * the caller frame. We watch every IAT entry that routes to this relay;
+ * when arg4 is a zeroed TMethod slot on the guest stack we resolve the cell
+ * exactly as the relay would (decode the encoded table entry), plant
+ * TMethod=(cell,0), emulate ret 16, and let the caller continue.
+ * The 1.18 camouflage also never executes its decoy final-transfer site, so
+ * the transfer target is watched directly as an OEP fallback. */
+var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000;
+var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
+var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
+function getScriptInfo() {
+    return { name:  "RLPack (Windows)", version: "1.1.1"};
+}
+
+function getDescription() {
+    return "Unpacks supported RLPack Windows PE32 files and rebuilds the restored PE image and imports.";
+}
+
+function getDefaultOptions() {
+ return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x100000;';
+}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
+ if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from16 to1048576";
+ if(!PE.isPE()) throw "expected a Windows PE image";
+ var machine=PE.getMachine();
+ if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported RLPack PE machine";
+ checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+}
+function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
+function earlyExit(){
+ if(!saved){
+  var esp=DEBUGGER.reg("esp");
+  var dd=DEBUGGER.dump(esp-0x1800,0x2000);if(dd!=null)dd.save("/tmp/crashstk.bin");
+  var at=esp-0x2000,end=esp+0x2000;
+  while(at<end){if(DEBUGGER.readU32(at)==0xc0000005)DEBUGGER.log("RLPACK_EXCEPTION pc="+hex(DEBUGGER.readU32(at+12))+" flags="+hex(DEBUGGER.readU32(at+4))+" access="+hex(DEBUGGER.readU32(at+16))+" data="+hex(DEBUGGER.readU32(at+24))+" esp="+hex(DEBUGGER.reg("esp")));at+=4;}
+  throw "RLPack target exited before its original entry was rebuilt";
+ }
+}
+function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "RLPack metadata outside image";}
+function u8(address){need(address,1);return DEBUGGER.readU8(address);}
+function u32(address){need(address,4);return DEBUGGER.readU32(address);}
+function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
+ var size=DEBUGGER.readU32(optional+56);
+ if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported RLPack image bounds";
+ imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "RLPack execution width mismatch";
+ sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid RLPack sections";need(table,sectionCount*40);
+ var i=0;while(i<sectionCount){var p=table+i*40;var amount=u32(p+8),raw=u32(p+16);if(raw>amount)amount=raw;
+  starts[i]=base+u32(p+12);ends[i]=starts[i]+amount;names[i]=PE.getSectionName(i);
+  if(starts[i]<base || ends[i]>imageEnd || ends[i]<starts[i]) throw "invalid RLPack section range";
+  if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i+=1;}
+ locate();
+ armRelay();
+}
+function armEntry(address){
+ need(address,1);if(address==entry) throw "RLPack handoff points back to packed entry";
+ originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+}
+function hasRawSection(dump){
+ var size=dump.size();if(size<64)return false;
+ var nt=dump.read(0x3c,4);if(nt<64 || nt>size-24)return false;
+ var count=dump.read(nt+6,2), optional=dump.read(nt+20,2);
+ if(!count || count>96 || optional<96 || optional>size-nt-24)return false;
+ var table=nt+24+optional;if(table>size-count*40)return false;
+ var i=0;while(i<count){var at=table+i*40,rawSize=dump.read(at+16,4),raw=dump.read(at+20,4);
+  if(rawSize && raw>=table+count*40 && raw<=size-rawSize)return true;i+=1;}
+ return false;
+}
+function fileU32(offset){
+ if(offset>Binary.size()-4)throw "truncated original RLPack section table";
+ return Binary.readU8(offset)+Binary.readU8(offset+1)*0x100+Binary.readU8(offset+2)*0x10000+Binary.readU8(offset+3)*0x1000000;
+}
+function restoreErasedSections(){
+ var nt=base+u32(base+0x3c),optional=nt+24,count=DEBUGGER.readU16(nt+6),size=DEBUGGER.readU16(nt+20),table=optional+size;
+ var i=0;while(i<count*40){if(u8(table+i))return false;i+=1;}
+ if(nt-base!=fileU32(0x3c) || count!=fileU32(nt-base+6)%0x10000 || size!=fileU32(nt-base+20)%0x10000 || count!=sectionCount ||
+    DEBUGGER.readU32(optional+56)!=fileU32(optional-base+56) || DEBUGGER.readU32(optional+60)!=fileU32(optional-base+60) ||
+    DEBUGGER.readU32(optional+28)!=base || base!=fileU32(optional-base+28))throw "unsupported RLPack erased header geometry";
+ i=0;while(i<count*40){DEBUGGER.writeU8(table+i,Binary.readU8(table-base+i));i+=1;}
+ return true;
+}
+function saveOriginal(){
+ if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "RLPack did not reach its original entry";
+ doSave();
+}
+function doSave(){
+ if(restoreErasedSections())DEBUGGER.log("RLPack restored erased section metadata");
+ var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+ if(dump==null) throw "cannot rebuild RLPack PE";
+ if(!hasRawSection(dump)) throw "RLPack headers-only rebuild: no section contains non-zero raw data";
+ if(!dump.save(OUTFILE)) throw "cannot save RLPack rebuilt PE";
+ saved=true;DEBUGGER.log("RLPack wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+}
+function checkFamily(){
+ if(wordSize!=4) throw "expected an RLPack PE32 image";
+}
+var transfer=0,pushTransfer=false,transferBp=0;
+function locate(){
+ var index=0, start=0, end=0;
+ while(index<sectionCount){if(names[index]==".RLPack"){start=starts[index];end=ends[index];}index++;}
+ var camouflage=false;
+ if(!start && sectionCount==2){start=starts[1];end=ends[1];camouflage=true;}
+ if(!start || end-start>MAX_SCAN_SIZE) throw "unsupported RLPack stub bounds";
+ var at=DEBUGGER.findSignature("61 E9 ?? ?? ?? ?? 90 61 C3",start,end-start);
+ var signature="61 E9 ?? ?? ?? ?? 90 61 C3";
+ if(at==null){signature="61 E9 ?? ?? ?? ?? 61 C3";at=DEBUGGER.findSignature(signature,start,end-start);}
+ if(at==null){signature="61 E9 ?? ?? ?? ?? 83 BD ?? ?? ?? ?? 00 74";at=DEBUGGER.findSignature(signature,start,end-start);}
+ if(at==null){signature="61 E9 ?? ?? ?? ?? 60 6A 40 68 00 10 00 00";at=DEBUGGER.findSignature(signature,start,end-start);}
+ if(at==null){signature="61 E9 ?? ?? ?? ?? 90 60 6A 40 68 00 10 00 00";at=DEBUGGER.findSignature(signature,start,end-start);}
+ if(at==null){signature="61 68 ?? ?? ?? ?? C3";at=DEBUGGER.findSignature(signature,start,end-start);}
+ if(at==null) throw "unsupported RLPack final-transfer stub";
+ // RLPack's signature-camouflage option changes entry bytes and section
+ // names. Require its hash resolver or the distinct 1.20.1 allocator tail.
+ if(camouflage && signature!="61 E9 ?? ?? ?? ?? 60 6A 40 68 00 10 00 00" && signature!="61 E9 ?? ?? ?? ?? 90 60 6A 40 68 00 10 00 00" &&
+    DEBUGGER.findSignature("C1 C0 07 32 02 42 80 3A 00 75 F5",start,end-start)==null)throw "unsupported RLPack camouflage body";
+ if(DEBUGGER.findSignature(signature,at+1,end-at-1)!=null)throw "ambiguous RLPack final transfer";
+ pushTransfer=signature=="61 68 ?? ?? ?? ?? C3";
+ stubStart=start;stubEnd=end;
+ transfer=at+1;DEBUGGER.log("RLPack located transfer="+hex(transfer)+" signature="+signature);
+ debugHooks();DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
+ /* the app-zone watch is armed late, from apiCall on the final page protect */
+ armAuxiliaries();
+ stubWatch=DEBUGGER.setWriteWatch(stubStart,stubEnd-stubStart,stubChanged,0);
+}
+/* --- relay resolver (v1.1.1, RLPack 1.18 dynamic-import convention) --- */
+var relayAddr=0,relayTable=0,relayResolves=0;
+var iatBps=[],oepBp=0,oepCand=0;
+function armRelay(){
+ var sig="B9 ?? ?? ?? ?? 60 0F 31 33 C9 03 C8 0F 31 2B C1 3D FF FF FF 00 76 08";
+ var at=DEBUGGER.findSignature(sig,stubStart,stubEnd-stubStart);
+ if(at==null)return;
+ if(DEBUGGER.findSignature(sig,at+1,stubEnd-at-1)!=null){DEBUGGER.log("RLPack ambiguous relay signature");return;}
+ if(relayAddr==at){if(iatBps.length==0)armIatResolvers();return;}
+ relayAddr=at;relayTable=DEBUGGER.readU32(at+1)&0xffffffff;
+ DEBUGGER.setHardwareBreakpoint(relayAddr,atRelay,1);
+ DEBUGGER.log("RLPack relay="+hex(relayAddr)+" table="+hex(relayTable));
+ armIatResolvers();
+}
+function armIatResolvers(){
+ var from=starts[0],armed=0;
+ while(armed<64){
+  var at=DEBUGGER.findSignature("FF 25 ?? ?? ?? ??",from,ends[0]-from);
+  if(at==null)break;
+  from=at+6;
+  var slot=DEBUGGER.readU32(at+2)&0xffffffff;
+  if(slot<0x10000||slot>0x10000000)continue;
+  var thunk=DEBUGGER.readU32(slot)&0xffffffff;
+  if(thunk<0xd00000||thunk>0xe00000)continue;
+  if(DEBUGGER.readU8(thunk)!=0x60||DEBUGGER.readU8(thunk+1)!=0xb8)continue;
+  if(DEBUGGER.readU8(thunk+6)!=0xff||DEBUGGER.readU8(thunk+7)!=0x25)continue;
+  var relaySlot=DEBUGGER.readU32(thunk+8)&0xffffffff;
+  if(relaySlot<0x10000||relaySlot>0x10000000)continue;
+  if((DEBUGGER.readU32(relaySlot)&0xffffffff)!=relayAddr)continue;
+  var k=0,dup=0;
+  while(k<iatBps.length){if(iatBps[k]==at){dup=1;break;}k+=1;}
+  if(dup)continue;
+  DEBUGGER.setHardwareBreakpoint(at,atImportStub,1);
+  iatBps.push(at);armed+=1;
+ }
+ if(armed)DEBUGGER.log("RLPack iat resolver watch armed="+armed+" total="+iatBps.length);
+}
+var stubHits=0;
+function atImportStub(){
+ var ip=DEBUGGER.ip();
+ DEBUGGER.setHardwareBreakpoint(ip,atImportStub,1); // one-shot: re-arm
+ var esp=DEBUGGER.reg("esp");
+ relayTable=DEBUGGER.readU32(relayAddr+1)&0xffffffff; // live: 0x401000 placeholder -> real table
+ var slotAddr=DEBUGGER.readU32(ip+2)&0xffffffff;
+ var thunk=DEBUGGER.readU32(slotAddr)&0xffffffff;
+ var idx=DEBUGGER.readU32(thunk+2)&0xffffffff;
+ var a4=DEBUGGER.readU32(esp+16)&0xffffffff;
+ stubHits+=1;
+ if(stubHits<=6)DEBUGGER.log("RLPACK118 stubhit #"+stubHits+" ip="+hex(ip)+" idx="+idx+" a4="+hex(a4));
+ var noisy=stubHits<=8;
+ if(thunk<0xd00000 || thunk>0xe00000 || idx>0x3ff){if(noisy)DEBUGGER.log("RLPACK118 reject thunk/idx ip="+hex(ip)+" thunk="+hex(thunk)+" idx="+idx);return;}
+ if((a4&3)!=0 || a4<0x2200000 || a4>0x2300000){if(noisy)DEBUGGER.log("RLPACK118 reject a4="+hex(a4));return;}
+ if(DEBUGGER.readU32(a4)!=0 || DEBUGGER.readU32(a4+4)!=0){if(noisy)DEBUGGER.log("RLPACK118 reject tm not zeroed a4="+hex(a4)+" v="+hex(DEBUGGER.readU32(a4))+" "+hex(DEBUGGER.readU32(a4+4)));return;}
+ /* F1-helper convention: D(esp+4),C(esp+8),B(esp+12) are the trailing
+  * args; C and B must be code pointers into the image and A(esp+16)=&tm. */
+ var cb=DEBUGGER.readU32(esp+8)&0xffffffff,bb=DEBUGGER.readU32(esp+12)&0xffffffff;
+ if(cb<starts[0]||cb>=ends[0]||bb<starts[0]||bb>=ends[0]){DEBUGGER.log("RLPACK118 reject not F1 idx="+idx+" cb="+hex(cb)+" bb="+hex(bb)+" sec0="+hex(starts[0])+"-"+hex(ends[0]));return;}
+ var enc=DEBUGGER.readU32(relayTable+idx*4)&0xffffffff;
+ var cell=((enc+0x87654321)&0xffffffff);
+ cell=ror32(cell,7);cell=(cell^0x12345678)&0xffffffff;
+ if(cell<0x22a0000 || cell>=0x2330000){DEBUGGER.log("RLPACK118 reject cell="+hex(cell)+" idx="+idx+" table="+hex(relayTable));return;}
+ DEBUGGER.writeU32(a4,cell);DEBUGGER.writeU32(a4+4,0);
+ DEBUGGER.setReg("esp",esp+20);DEBUGGER.setReg("eip",DEBUGGER.readU32(esp));DEBUGGER.setReg("eax",cell);
+ relayResolves+=1;DEBUGGER.log("RLPACK118 resolver #"+relayResolves+" idx="+idx+" cell="+hex(cell)+" tm="+hex(a4));
+}
+function ror32(v,n){return ((v>>>n)|((v<<(32-n))&0xffffffff))&0xffffffff;}
+var relayHits=0;
+function atRelay(){
+ DEBUGGER.setHardwareBreakpoint(relayAddr,atRelay,1); // one-shot: re-arm
+ relayTable=DEBUGGER.readU32(relayAddr+1)&0xffffffff; // live: 0x401000 placeholder -> real table
+ var idx=DEBUGGER.reg("eax")&0xffffffff, esp=DEBUGGER.reg("esp"), i=0;
+ var ret=DEBUGGER.readU32(esp+32);
+ var a1=DEBUGGER.readU32(esp+36), a2=DEBUGGER.readU32(esp+40), a3=DEBUGGER.readU32(esp+44), a4=DEBUGGER.readU32(esp+48);
+ relayHits+=1;if(relayHits<=5)DEBUGGER.log("RLPACK118 relayhit #"+relayHits+" idx="+idx+" ret="+hex(ret)+" a1="+hex(a1)+" a2="+hex(a2)+" a3="+hex(a3)+" a4="+hex(a4));
+ if(relayHits==6)DEBUGGER.log("RLPACK118 relayhit ... (further hits logged on reject/resolve only)");
+ /* F1-helper convention (post-pushal frame): a1=D=0x10008 flags, a4=A=&tm.
+  * The callee plants TMethod=(cell,0) and cleans 4 args (callee-cleans-16). */
+ if(a1==0x10008 && relayTable>=0x10000){
+  if((a4&3)==0 && a4>=0x2200000 && a4<0x2300000 && DEBUGGER.readU32(a4)==0 && DEBUGGER.readU32(a4+4)==0){
+   var enc2=DEBUGGER.readU32(relayTable+idx*4)&0xffffffff;
+   var cell2=((enc2+0x87654321)&0xffffffff);
+   cell2=ror32(cell2,7);cell2=(cell2^0x12345678)&0xffffffff;
+   if(cell2>=0x22a0000 && cell2<0x2330000){
+    DEBUGGER.writeU32(a4,cell2);DEBUGGER.writeU32(a4+4,0);
+    DEBUGGER.setReg("esp",esp+52);DEBUGGER.setReg("eip",ret);DEBUGGER.setReg("eax",cell2);
+    relayResolves+=1;DEBUGGER.log("RLPACK118 f1resolve #"+relayResolves+" idx="+idx+" cell="+hex(cell2)+" tm="+hex(a4));
+    return;
+   }
+  }
+  DEBUGGER.log("RLPACK118 reject f1 idx="+idx+" a4="+hex(a4)+" v="+hex(DEBUGGER.readU32(a4)));
+ }
+ if(a1!=idx || a3<1 || a3>0x200){if(idx==157||idx==0x9d)DEBUGGER.log("RLPACK118 reject conv idx="+idx+" a1="+hex(a1)+" a3="+hex(a3)+" a4="+hex(a4));return;}          // ordinary stdcall import
+ if(a2<0x400000 || a2>0x8000000){DEBUGGER.log("RLPACK118 reject nameptr idx="+idx+" a2="+hex(a2));return;}          // name pointer must be plausible
+ while(i<a3){ if(DEBUGGER.readU8(a2+i)==0){DEBUGGER.log("RLPACK118 reject nul idx="+idx+" i="+i+" a3="+a3); return;} i+=1; }
+ if(DEBUGGER.readU8(a2+a3)!=0){DEBUGGER.log("RLPACK118 reject len idx="+idx+" a3="+a3+" ch="+DEBUGGER.readU8(a2+a3));return;}            // require exact strlen match
+ if(DEBUGGER.readU32(a4)!=0 || DEBUGGER.readU32(a4+4)!=0){DEBUGGER.log("RLPACK118 reject tm not zeroed idx="+idx+" a4="+hex(a4));return;} // caller zeroes the TMethod first
+ var enc=DEBUGGER.readU32(relayTable+idx*4)&0xffffffff;
+ var cell=((enc+0x87654321)&0xffffffff);
+ cell=ror32(cell,7);cell=(cell^0x12345678)&0xffffffff;
+ if(cell<0x10000 || cell>0x80000000) return;      // decoded target must be sane
+ DEBUGGER.writeU32(a4,cell);DEBUGGER.writeU32(a4+4,0);
+ DEBUGGER.setReg("esp",esp+32+4+16);DEBUGGER.setReg("eip",ret);DEBUGGER.setReg("eax",cell);
+ relayResolves+=1;DEBUGGER.log("RLPACK118 resolver #"+relayResolves+" idx="+idx+" cell="+hex(cell)+" tm="+hex(a4));
+}
+var stubWatch=0,handoffBranch=0,handoffSteps=0,handoffCalls=0,iatScanTick=0;
+function stubChanged(){
+ armAuxiliaries();armRelay();rescanTransfer();
+ iatScanTick+=1;
+ if((iatScanTick&7)==0){if(iatBps.length<48)armIatResolvers();}
+ armPopRet();
+ if(!handoffBranch){handoffBranch=DEBUGGER.findSignature("E9 ?? ?? ?? ?? EB 01 61 E9",stubStart,stubEnd-stubStart);if(handoffBranch!=null)DEBUGGER.setHardwareBreakpoint(handoffBranch,atHandoffBranch,1);}
+}
+/* --- popal;ret transfer watch (v1.1.1, RLPack 1.18 stack-transfer form) ---
+ * 1.18 never executes an in-stub jmp/call to the OEP; the final transfer is
+ * a popal;ret whose return slot holds the OEP.  The site only exists once
+ * the stub has decrypted itself, so (re)scan on stub writes and bp every
+ * 61 C3.  At the bp the pending ret target is [esp+32]; an in-.packed value
+ * means this IS the final transfer. */
+/* --- app-zone execute watch (v1.1.1, RLPack 1.18 transfer-invisible form) ---
+ * 1.18's final transfer leaves no inspectable instruction behind.  The stub
+ * finishes by protecting the app pages up to 0x459000 and performs only a
+ * handful of import calls (through known IAT cells) before the transfer.
+ * We therefore arm a range execute bp over .packed only when that final
+ * VirtualProtect fires; hits on known IAT resolver cells are ignored, the
+ * first other hit inside .packed IS the OEP.  Needs the engine range-bp
+ * patch (4th size arg to setHardwareBreakpoint). */
+var packedWatchBp=0,packedHits=0,rangeArmed=0;
+function armPackedWatch(){
+ if(rangeArmed)return;rangeArmed=1;
+ packedWatchBp=DEBUGGER.setHardwareBreakpoint(0x440000,atPackedEntry,0,0x1e000);
+ DEBUGGER.log("RLPack app-zone execute watch armed ("+hex(0x440000)+"-"+hex(0x45e000)+")");
+}
+function atPackedEntry(){
+ if(saved)return;
+ var ip=DEBUGGER.ip();
+ var k=0;
+ while(k<iatBps.length){if(iatBps[k]+1==ip||iatBps[k]==ip)return;k+=1;} // stub import cell: ignore
+ packedHits+=1;
+ var b0=DEBUGGER.readU8(ip),b1=DEBUGGER.readU8(ip+1),b2=DEBUGGER.readU8(ip+2),b3=DEBUGGER.readU8(ip+3);
+ if(packedHits<=600)DEBUGGER.log("RLPack app-zone hit #"+packedHits+" ip="+hex(ip)+" head="+b0.toString(16)+" "+b1.toString(16)+" "+b2.toString(16)+" "+b3.toString(16));
+ if(packedHits>4000){try{DEBUGGER.removeBreakpoint(packedWatchBp);}catch(e){}return;}
+ originalEntry=ip;
+ doSave();
+}
+var popretBps=[],popretHits=0,popretLogged=0;function armPopRet(){
+ var from=stubStart;
+ for(;;){
+  var at=DEBUGGER.findSignature("61 C3",from,stubEnd-from);
+  if(at==null)break;
+  from=at+2;
+  var k=0,dup=0;
+  while(k<popretBps.length){if(popretBps[k]==at){dup=1;break;}k+=1;}
+  if(dup)continue;
+  if(popretBps.length>=256)break;
+  DEBUGGER.setHardwareBreakpoint(at+1,atPopRet,1); // bp on the ret, after popal semantics
+  popretBps.push(at);
+ }
+ if(!popretLogged&&popretBps.length){popretLogged=1;DEBUGGER.log("RLPack popret watch armed="+popretBps.length);}
+}
+function atPopRet(){
+ var ip=DEBUGGER.ip(); // == address of the C3
+ DEBUGGER.setHardwareBreakpoint(ip,atPopRet,1); // one-shot: re-arm
+ if(saved)return;
+ var esp=DEBUGGER.reg("esp");
+ var t=DEBUGGER.readU32(esp)&0xffffffff; // ret target with bp after popal
+ popretHits+=1;
+ if(t>=starts[0]&&t<ends[0]&&relayAddr){
+  var b0=DEBUGGER.readU8(t);
+  if(b0!=0x00&&b0!=0xcc&&b0!=0xff){
+   DEBUGGER.log("RLPack popret transfer ip="+hex(ip)+" OEP="+hex(t)+" head="+b0.toString(16));
+   originalEntry=t;
+   doSave();
+  } else if(popretHits<=20)DEBUGGER.log("RLPack popret skip ip="+hex(ip)+" t="+hex(t)+" b0="+b0.toString(16));
+ }
+}
+/* The final-transfer candidate may move as the stub rewrites itself, so
+ * re-scan on every stub-section write and move the transfer bp when the
+ * candidate changes. The candidate target doubles as an OEP watch: 1.18's
+ * real transfer never executes its decoy site, so if the target itself is
+ * reached we dump from there. */
+var rescans=0,armedTransferAt=0,oepTries=0;
+function atOepCand(){
+ if(saved)return;
+ var ip=DEBUGGER.ip();
+ var b0=DEBUGGER.readU8(ip),b1=DEBUGGER.readU8(ip+1),b2=DEBUGGER.readU8(ip+2),b3=DEBUGGER.readU8(ip+3);
+ var placeholder=(b0==0x00)||(b0==0x90&&b1==0x90)||((b0==0x31||b0==0x33)&&b1==0xc0&&b2==0x90&&b3==0xc3);
+ if(placeholder&&relayAddr&&oepTries<16){
+  /* Relay samples (1.18): the decoy target can hold placeholder bytes at
+   * first reach; keep re-arming briefly - the real OEP is recovered by the
+   * app-zone watch, never by saving here.  Non-relay versions keep v1.1.0
+   * behavior: save at the first reach unconditionally. */
+  oepTries+=1;
+  DEBUGGER.setHardwareBreakpoint(ip,atOepCand,1); // re-arm, wait for the decrypted reach
+  if(oepTries<=4)DEBUGGER.log("RLPack oep placeholder #"+oepTries+" ip="+hex(ip));
+  return;
+ }
+ DEBUGGER.log("RLPack OEP reached ip="+hex(ip)+" head="+b0.toString(16)+" "+b1.toString(16)+" "+b2.toString(16)+" "+b3.toString(16));
+ originalEntry=ip;
+ doSave();
+}
+function rescanTransfer(){
+ var from=stubStart,found=0,foundAt=0;
+ for(;;){
+  var at=DEBUGGER.findSignature("61 E9 ?? ?? ?? ??",from,stubEnd-from);
+  if(at==null)break;
+  var t=at+1+5+signed32(u32(at+2));
+  if(t>=starts[0] && t<ends[0]){if(!found){foundAt=at;found=1;}else if(foundAt!=at)found+=1;}
+  from=at+1;
+ }
+ rescans+=1;
+ if(found==1){
+  if(foundAt!=armedTransferAt){
+   if(transferBp)DEBUGGER.removeBreakpoint(transferBp);
+   transfer=foundAt+1;
+   armedTransferAt=foundAt;
+   transferBp=DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
+   DEBUGGER.log("RLPack transfer at="+hex(transfer)+" target="+hex(transfer+5+signed32(u32(transfer+1))));
+  }
+  var t2=transfer+5+signed32(u32(transfer+1));
+  if(!oepBp&&t2>=starts[0]&&t2<ends[0]){
+   oepCand=t2;
+   oepBp=DEBUGGER.setHardwareBreakpoint(oepCand,atOepCand,1);
+   DEBUGGER.log("RLPack oep watch at="+hex(oepCand));
+  }
+ }
+}
+function atHandoffBranch(){DEBUGGER.log("RLPACK_BRANCH pc="+hex(DEBUGGER.ip())+" esp="+hex(DEBUGGER.reg("esp")));handoffSteps=0;DEBUGGER.onStep(handoffStep);DEBUGGER.step();}
+function handoffStep(){
+ var pc=DEBUGGER.ip();if(handoffSteps<80)DEBUGGER.log("RLPACK_FLOW["+handoffSteps+"] pc="+hex(pc)+" esp="+hex(DEBUGGER.reg("esp")));
+ if(pc>=starts[0] && pc<ends[0]){
+  if(++handoffCalls<12)DEBUGGER.log("RLPACK_HANDOFF_CALL pc="+hex(pc)+" return="+hex(DEBUGGER.readU32(DEBUGGER.reg("esp"))));
+ }else if(pc>=stubStart && pc<stubEnd && u8(pc)==0xe9)DEBUGGER.log("RLPACK_HANDOFF_JUMP pc="+hex(pc)+" target="+hex(pc+5+signed32(u32(pc+1))));
+ if(++handoffSteps>10000){DEBUGGER.onStep(null);throw "diagnostic handoff limit";}
+ DEBUGGER.step();
+}
+var sehScan=0,aliasScan=0;
+var sehPattern="60 33 D2 64 8B 32 AD 83 F8 FF 74 04 8B F0 EB F6 8B 7E 04 81 E7 00 00 FF FF 66 81 3F 4D 5A 74 08 81 EF 00 00 01 00 EB F1 8B DF 03 5B 3C 66 81 3B 50 45 74 02 EB E3 89 7C 24 1C 61 C3";
+var aliasPattern="60 8D 85 ?? ?? ?? ?? 50 FF 95 ?? ?? ?? ?? 89 44 24 1C 61 C3";
+var hashTail=0,mutexCall=0,remoteCall=0;
+var mutexPattern="8D 85 ?? ?? ?? ?? 50 6A 00 68 01 00 1F 00 FF 95 ?? ?? ?? ?? 0B C0 75 13";
+function syntheticKernel(){
+ var api=DEBUGGER.resolveApi("kernel32.dll!VirtualAlloc");
+ if(api==null)throw "RLPack KERNEL32 resolver is unavailable";
+ var module=api&0xffff0000;
+ if(DEBUGGER.readU16(module)!=0x5a4d || DEBUGGER.readU32(module+DEBUGGER.readU32(module+0x3c))!=0x4550)throw "RLPack SEH fallback module is invalid";
+ return module;
+}
+var attachmentPatch=0,attachmentPattern="68 58 8B BF C7 50 E8 ?? ?? ?? ?? 8B F0 8D 85 ?? ?? ?? ?? 50 6A 40 6A 05 56 FF 95 ?? ?? ?? ?? C7 85 ?? ?? ?? ?? 01 00 04 02 8B C7 2B C6 83 E8 05 C6 06 E9 89 46 01 61 C3";
+var exceptionProbe=0,probePattern="31 C0 87 00 64 8F 05 00 00 00 00 83 C4 04 61 C3";
+function armAuxiliaries(){
+ if(!exceptionProbe){exceptionProbe=DEBUGGER.findSignature(probePattern,stubStart,stubEnd-stubStart);if(exceptionProbe!=null)DEBUGGER.setHardwareBreakpoint(exceptionProbe,atExceptionProbe,1);}
+ if(!attachmentPatch){attachmentPatch=DEBUGGER.findSignature(attachmentPattern,stubStart,stubEnd-stubStart);if(attachmentPatch!=null){DEBUGGER.setHardwareBreakpoint(attachmentPatch,atAttachmentPatch,1);DEBUGGER.setHardwareBreakpoint(attachmentPatch-46,traceAttachment,1);}}
+ if(!sehScan){sehScan=DEBUGGER.findSignature(sehPattern,stubStart,stubEnd-stubStart);if(sehScan!=null)DEBUGGER.setHardwareBreakpoint(sehScan+25,atSehScan,0);}
+ if(!aliasScan){aliasScan=DEBUGGER.findSignature(aliasPattern,stubStart,stubEnd-stubStart);if(aliasScan!=null)DEBUGGER.setHardwareBreakpoint(aliasScan+14,atAliasScan,0);}
+ if(!hashTail){hashTail=DEBUGGER.findSignature("89 44 24 1C 61 C2 08 00",stubStart,stubEnd-stubStart);if(hashTail!=null){DEBUGGER.log("RLPACK_HASH pc="+hex(hashTail));DEBUGGER.setHardwareBreakpoint(hashTail,atHashTail,0);}}
+ if(!mutexCall){var first=DEBUGGER.findSignature(mutexPattern,stubStart,stubEnd-stubStart);if(first!=null){mutexCall=first+14;DEBUGGER.setHardwareBreakpoint(mutexCall,atMutexCall,1);}}
+ if(!remoteCall){remoteCall=DEBUGGER.findSignature("FF 95 ?? ?? ?? ?? 8B 85 ?? ?? ?? ?? 81 38 8B 44 24 08 75 0A C7 85 ?? ?? ?? ?? 01 00 00 00",stubStart,stubEnd-stubStart);
+  if(remoteCall!=null){DEBUGGER.setBreakpoint(remoteCall,atRemoteCall,1);}
+ }
+}
+function atAttachmentPatch(){
+ var sp=DEBUGGER.reg("esp");
+ DEBUGGER.log("RLPACK_PATCH reached");
+ if(DEBUGGER.findSignature(attachmentPattern,attachmentPatch,57)!==attachmentPatch)throw "RLPack attachment patch changed";
+ /* Dynamic return-slot resolution: older builds return to attachmentPatch+55
+  * with the return address one slot above the bp frame; 1.20.1 pushes an
+  * extra zero dword. Find the real call site: a stub-relative E8 rel32 whose
+  * target is the attachment routine (attachmentPatch-0x2d). */
+ var callee=attachmentPatch-0x2d,q=0,slot=-1,v=0;
+ while(q<16){
+  v=DEBUGGER.readU32(sp+q*4);
+  if(v>=stubStart+8 && v<stubEnd && u8(v-5)==0xe8 && v+signed32(u32(v-4))==callee){slot=q;break;}
+  q++;
+ }
+ if(slot<0){
+  DEBUGGER.log("RLPACK_PATCH legacy path sp="+hex(sp));
+  DEBUGGER.setReg("eip",attachmentPatch+55);DEBUGGER.setReg("esp",sp+4);
+ }else{
+  DEBUGGER.log("RLPACK_PATCH slot="+slot+" ret="+hex(v)+" sp="+hex(sp));
+  DEBUGGER.setReg("eip",v);DEBUGGER.setReg("esp",sp+slot*4+4);
+ }
+ DEBUGGER.setReg("eax",0);DEBUGGER.setReg("esi",0);
+}
+function traceAttachment(){DEBUGGER.log("RLPACK_PREPARE reached");}
+function atExceptionProbe(){
+ if(DEBUGGER.findSignature(probePattern,exceptionProbe,15)!==exceptionProbe)throw "RLPack exception probe changed";
+ DEBUGGER.setReg("eip",exceptionProbe+4);
+}
+function atRemoteCall(){
+ var sp=DEBUGGER.reg("esp"),slot=u32(DEBUGGER.ip()+2),target=DEBUGGER.readU32(DEBUGGER.reg("ebp")+slot);
+ if(target && target!=0x6d3a8272)throw "unsupported RLPack remote-debugger probe";
+ DEBUGGER.setReg("eip",DEBUGGER.ip()+30);DEBUGGER.setReg("esp",sp+8);DEBUGGER.setReg("eax",0);
+}
+function atMutexCall(){
+ var pc=DEBUGGER.ip(),sp=DEBUGGER.reg("esp"),bp=DEBUGGER.reg("ebp");
+ var close=DEBUGGER.findSignature("0B C0 75 13 8D 85 ?? ?? ?? ?? 50 6A 00 6A 00 FF 95 ?? ?? ?? ?? EB",pc+6,22);
+ if(u8(pc)!=0xff || u8(pc+1)!=0x95 || close!==pc+6 || DEBUGGER.readU32(bp+u32(pc+2)) || DEBUGGER.readU32(bp+u32(pc+23)))throw "RLPack mutex call changed";
+ DEBUGGER.setReg("eip",pc+27);DEBUGGER.setReg("esp",sp+12);DEBUGGER.setReg("eax",0);
+ DEBUGGER.step();
+}
+function atHashTail(){
+ armAuxiliaries();
+ var sp=DEBUGGER.reg("esp"),hash=DEBUGGER.readU32(sp+0x28);
+ DEBUGGER.log("RLPACK_HASH md="+hex(DEBUGGER.readU32(sp+0x24))+" hash="+hex(hash)+" index="+hex(DEBUGGER.reg("esi"))+" eax="+hex(DEBUGGER.reg("eax"))+" ebp="+hex(DEBUGGER.reg("ebp")));
+ if(hash==0xbf78969c || hash==0xae52c609 || hash==0x6d3a8272 || hash==0xc7bf8b58)DEBUGGER.setReg("eax",0);
+}
+function atSehScan(){
+ if(DEBUGGER.ip()!=sehScan+25 || DEBUGGER.findSignature(sehPattern,sehScan,60)!==sehScan)throw "RLPack SEH resolver changed";
+ var md=syntheticKernel();DEBUGGER.writeU32(DEBUGGER.reg("esp")+0x1c,md);DEBUGGER.setReg("eip",sehScan+58);DEBUGGER.setReg("edi",md);
+}
+function atAliasScan(){
+ if(DEBUGGER.ip()!=aliasScan+14 || DEBUGGER.findSignature(aliasPattern,aliasScan,20)!==aliasScan)throw "RLPack module resolver changed";
+ if(!DEBUGGER.reg("eax"))DEBUGGER.setReg("eax",syntheticKernel());
+}
+function apiCall(call){
+ if(call.returnAddress>=stubStart && call.returnAddress<stubEnd)DEBUGGER.log("RLPACK_API name="+call.name+" back="+hex(call.returnAddress)+" arg="+hex(call.args[0]));
+ if(relayAddr&&call.name=="kernel32.dll!VirtualProtect" && call.returnAddress>=stubStart && call.returnAddress<stubEnd && (call.args[0]&0xfffff000)==0x459000)armPackedWatch();
+ if(call.returnAddress>=stubStart && call.returnAddress<stubEnd){var name=call.name;DEBUGGER.setHardwareBreakpoint(call.returnAddress,function(){if(name!="VirtualAlloc" && name!="VirtualFree" && name!="VirtualProtect")DEBUGGER.log("RLPACK_RETURN "+name+" eax="+hex(DEBUGGER.reg("eax")));if(attachmentPatch && call.returnAddress==attachmentPatch-13)traceAttachment();else stubChanged();},1);}
+}
+function debugHooks(){
+ var names=["GetModuleHandleA","LoadLibraryA","VirtualAlloc","VirtualFree","VirtualProtect","GetVersionExA","GetProcAddress"],counts=[1,1,4,3,4,1,2],i=0;
+ while(i<names.length){if(DEBUGGER.resolveApi("kernel32.dll!"+names[i])!=null)DEBUGGER.hookApi("kernel32.dll!"+names[i],counts[i],apiCall);i++;}
+ if(DEBUGGER.resolveApi("kernel32.dll!CloseHandle")!=null)DEBUGGER.hookApi("kernel32.dll!CloseHandle",1,function(call){if(!call.args[0])return 0;});
+ if(DEBUGGER.resolveApi("kernel32.dll!IsDebuggerPresent")!=null)DEBUGGER.hookApi("kernel32.dll!IsDebuggerPresent",0,function(call){return 0;});
+ if(DEBUGGER.resolveApi("kernel32.dll!CheckRemoteDebuggerPresent")!=null)DEBUGGER.hookApi("kernel32.dll!CheckRemoteDebuggerPresent",2,function(call){DEBUGGER.writeU32(call.args[1],0);return 1;});
+ if(DEBUGGER.resolveApi("user32.dll!MessageBoxA")!=null)DEBUGGER.hookApi("user32.dll!MessageBoxA",4,function(call){return 1;});
+ var late=["user32.dll!GetMessageW","user32.dll!GetMessageA","user32.dll!WaitMessage","user32.dll!PeekMessageW","user32.dll!PeekMessageA","user32.dll!DispatchMessageW","user32.dll!DispatchMessageA","user32.dll!GetCapture","user32.dll!GetCursorPos","kernel32.dll!GetTickCount","kernel32.dll!Sleep"],j=0;
+ while(j<late.length){
+  var ra=DEBUGGER.resolveApi(late[j]);
+  DEBUGGER.log("RLPACK_LATE resolve "+late[j]+" -> "+(ra==null?"null":hex(ra)));
+  if(ra!=null)DEBUGGER.hookApi(late[j],0,lateGuiHook);
+  j+=1;
+ }
+}
+var lateHits=0;
+function lateGuiHook(call){
+ if(saved)return;
+ lateHits+=1;
+ if(lateHits>3)return;
+ /* diagnostic: locate app code via the live stack's return addresses */
+ var esp=DEBUGGER.reg("esp"),o=0,found="";
+ while(o<0x1000){
+  var v=DEBUGGER.readU32(esp+o)&0xffffffff;
+  if(v>=starts[0]&&v<ends[0])found+=" "+hex(v);
+  o+=4;
+ }
+ DEBUGGER.log("RLPACK_LATE stackscan:"+found);
+ /* The stub may reach a GUI message loop without ever executing a
+  * recognizable final-transfer instruction (1.18 camouflage). Once the
+  * original program is running, the stub section is fully decrypted:
+  * scan it for transfer patterns to recover the OEP post-hoc. */
+ var from=stubStart,cands=[];
+ while(cands.length<8){
+  var at=DEBUGGER.findSignature("61 E9 ?? ?? ?? ??",from,stubEnd-from);
+  if(at==null)break;
+  from=at+1;
+  var t=at+1+5+signed32(u32(at+2));
+  if(t>=starts[0]&&t<ends[0])cands.push(t);
+ }
+ from=stubStart;
+ while(cands.length<16){
+  var ap=DEBUGGER.findSignature("61 68 ?? ?? ?? ?? C3",from,stubEnd-from);
+  if(ap==null)break;
+  from=ap+1;
+  var t2=u32(ap+2);
+  if(t2>=starts[0]&&t2<ends[0])cands.push(t2);
+ }
+ var k=0,desc="";
+ while(k<cands.length){desc+=" "+hex(cands[k]);k+=1;}
+ DEBUGGER.log("RLPACK_LATE call="+call.name+" cands:"+desc);
+ if(cands.length==1&&!placeholderTarget(cands[0])){
+  originalEntry=cands[0];
+  DEBUGGER.log("RLPack late OEP recovery="+hex(originalEntry));
+  doSave();
+ } else if(lateHits==1){
+  try{DEBUGGER.dump(stubStart,stubEnd-stubStart).save("/tmp/stublate.bin");DEBUGGER.log("RLPACK_LATE dump saved");}catch(e){DEBUGGER.log("RLPACK_LATE dump failed "+e);}
+ }
+ return;
+}
+function placeholderTarget(t){
+ if(t<starts[0]||t>=ends[0])return 1;
+ var b0=DEBUGGER.readU8(t),b1=DEBUGGER.readU8(t+1),b2=DEBUGGER.readU8(t+2),b3=DEBUGGER.readU8(t+3);
+ return (b0==0x00)||(b0==0x90&&b1==0x90)||((b0==0x31||b0==0x33)&&b1==0xc0&&b2==0x90&&b3==0xc3);
+}
+function atTransfer(){
+ if(saved)return;
+ transferBp=DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1); // one-shot: re-arm
+ var target=pushTransfer?u32(transfer+1):transfer+5+signed32(u32(transfer+1));
+ DEBUGGER.log("RLPack reached transfer target="+hex(target));
+ if(target<starts[0] || target>=ends[0]){DEBUGGER.log("RLPack transfer target out of range - ignored");return;}
+ armEntry(target);
+}

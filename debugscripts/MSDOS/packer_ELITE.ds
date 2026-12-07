@@ -1,0 +1,116 @@
+// Author: hors <horsicq@gmail.com>
+/* ELITE2.00S MZ: the DLV output retains the original first32 header bytes
+ * and one high byte per fixup; the no-fixup template keeps the full header.
+ * Capture every executed ADD SEG16 and require its complete count and the
+ * restored entry/stack before rebuilding. */
+var OUTFILE="unpacked.exe",MAX_IMAGE_SIZE=0x90000,MAX_RELOCATIONS=0xffff,MAX_HEADER_SIZE=0x10000;
+var header=0,extent=0,copyParagraphs=0,copyDelta=0,handoff=0,decoderIP=0,decoderRelative=0;
+var psp=0,loadSegment=0,loadBase=0,decoderSegment=0,decoderBase=0,copyBase=0,copySize=0,post=0,loop=0,finish=0,count=0;
+var imageSize=0,originalCS=0,originalIP=0,originalSS=0,originalSP=0,originalEntry=0,minAlloc=0,maxAlloc=0;
+var snapshot=null,sites=[],seen={},fixed={},ready=false,saved=false,relocBreakpoint=0,highSegment=0,highOffset=0,lowSegment=0,lowOffset=0,outputEnd=0,hasRelocationLoop=true;
+function getScriptInfo() {
+    return { name: "ELITE (MS-DOS MZ)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Executes the supported ELITE2.00S MZ DLV decoder, verifies its retained original header and every applied SEG16 fixup, and rebuilds the complete module at the restored entry.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";MAX_IMAGE_SIZE=0x90000;MAX_RELOCATIONS=0xffff;MAX_HEADER_SIZE=0x10000;';
+}
+function integer(v,lo,hi,n){if(typeof v!="number" || v%1 || v<lo || v>hi)throw n+" is outside its integer bounds";}
+function value(at,n){if(at<0 || at>Binary.size()-n)throw "ELITE MZ metadata exceeds file";var v=0,m=1,i=0;while(i<n){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
+function unique(pattern,base,size){var at=DEBUGGER.findSignature(pattern,base,size);if(at==null)throw "unsupported ELITE MZ decoder";if(at+1<base+size && DEBUGGER.findSignature(pattern,at+1,base+size-at-1)!=null)throw "ambiguous ELITE MZ decoder";return at;}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");MAX_HEADER_SIZE=DEBUGGER.getOption("MAX_HEADER_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");integer(MAX_RELOCATIONS,0,65535,"MAX_RELOCATIONS");integer(MAX_HEADER_SIZE,32,0x10000,"MAX_HEADER_SIZE");
+ if(Binary.size()<512 || value(0,2)!=0x5a4d || value(6,2) || value(20,4) || value(26,2)!=0x4c45 || value(28,4)!=0x00455449)throw "expected an ELITE2.00S MZ wrapper";
+ var pages=value(4,2),last=value(2,2);header=value(8,2)*16;extent=(pages-1)*512+(last?last:512);
+ if(!pages || last>512 || header!=32 || extent!=Binary.size() || value(10,2)>value(12,2))throw "unsupported ELITE MZ extent/overlay";
+ copyParagraphs=value(header+8,2);copyDelta=value(header+15,2);handoff=0x32+value(header+0x30,2);
+ if(!copyParagraphs || copyParagraphs<Math.floor((extent-header)/16) || copyParagraphs>Math.ceil((extent-header)/16) || handoff<0x32 || handoff>extent-header-12 || value(header+handoff,1)!=0xbe || value(header+handoff+7,1)!=0xea || value(header+5,2)!=handoff+0x10a || value(header+handoff+1,2)!=handoff+12)throw "invalid ELITE MZ copy/handoff metadata";
+ decoderIP=value(header+handoff+8,2);decoderRelative=value(header+handoff+10,2);
+ var source=(decoderRelative-copyDelta)*16+decoderIP;
+ if(source<16 || source>extent-header-16 || decoderRelative<copyDelta)throw "invalid ELITE MZ copied entry bounds";
+ DEBUGGER.onExit(function(){if(!saved)throw "ELITE MZ exited before original capture";});DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(entry);});
+}
+function entry(){
+ psp=DEBUGGER.reg("ds");loadSegment=psp+16;loadBase=loadSegment*16;decoderSegment=loadSegment+decoderRelative;decoderBase=decoderSegment*16;
+ copyBase=(loadSegment+copyDelta+1)*16;copySize=copyParagraphs*16;
+ if(DEBUGGER.ip()!=loadBase || DEBUGGER.reg("cs")!=loadSegment || DEBUGGER.reg("es")!=psp || copyBase<=loadBase || copyBase+copySize>0xa0000 || decoderBase+decoderIP<copyBase || decoderBase+decoderIP>=copyBase+copySize)throw "unsupported ELITE MZ launch/copy mapping";
+ if(unique("FC 8C C8 01 06 ?? ?? BA ?? ?? 03 C2 8B D8 05 ?? ?? 8E DB 8E C0 33 FF 33 F6 B9 08 00 F3 A5 48 4B 4A 75 EE 0E 53 50 8C C8 2D 10 00 8E D8 90 90 E9 ?? ??",loadBase,50)!=loadBase)throw "unsupported ELITE MZ copy prelude";
+ if(unique("BE ?? ?? 33 FF 1F 07 EA ?? ?? ?? ??",loadBase+handoff,12)!=loadBase+handoff)throw "unsupported ELITE MZ handoff";
+ DEBUGGER.clearRelocations();DEBUGGER.setHardwareBreakpoint(decoderBase+decoderIP,decoder,1);
+}
+function decoder(){
+ if(DEBUGGER.reg("cs")!=decoderSegment || DEBUGGER.ip()!=decoderBase+decoderIP)throw "ELITE MZ copied decoder entry mismatch";
+ if(DEBUGGER.findSignature("5D 33 D2 8C D8 56 C1 EE 04 03 C6 8E D8 5E 83 E6 0F",copyBase,copySize)==null){
+  post=unique("5D B8 ?? ?? 03 C5 8E D0 BC ?? ?? B8 ?? ?? 03 C5 50 68 ?? ?? 83 ED 10 8E DD 8E C5 33 C0 33 DB 33 C9 33 D2 33 ED 33 F6 33 FF CB",copyBase,copySize);
+  count=0;hasRelocationLoop=false;finish=post+1;
+  DEBUGGER.setHardwareBreakpoint(post,decoded,1);DEBUGGER.setHardwareBreakpoint(finish,relocated,1);return;
+ }
+ post=unique("5D 33 D2 8C D8 56 C1 EE 04 03 C6 8E D8 5E 83 E6 0F 8C C0 0B FF 78 06 83 C7 10 48 EB F6 8E C0 81 EF ?? ?? 57 C1 EF 04 03 C7 8E C0 5F 83 E7 0F",copyBase,copySize);
+ loop=unique("B9 ?? ?? E3 2D AC 26 8A 25 47 0B C0 78 14 74 1C 06 57 8B F8 8B C2 03 C5 8E C0 26 01 2D 49 5F 07 EB E1 81 C2 00 08 D1 E0 D1 E8 EB E4 AD 8B D0 AD EB DE",copyBase,copySize);
+ finish=unique("B8 ?? ?? 03 C5 8E D0 BC ?? ?? B8 ?? ?? 03 C5 50 68 ?? ?? 83 ED 10 8E DD 8E C5 33 C0 33 DB 33 D2 33 ED 33 F6 33 FF CB",copyBase,copySize);
+ count=DEBUGGER.readU16(loop+1);
+ if(loop!=post+47 || finish!=loop+50 || DEBUGGER.readU16(post+33)!=count || count>MAX_RELOCATIONS)throw "ELITE MZ relocation count/flow mismatch";
+ DEBUGGER.setHardwareBreakpoint(post,decoded,1);DEBUGGER.setHardwareBreakpoint(loop,relocationStart,1);
+ relocBreakpoint=DEBUGGER.setHardwareBreakpoint(loop+26,segmentFixup);
+ DEBUGGER.setHardwareBreakpoint(finish,relocated,1);
+}
+function decoded(){
+ outputEnd=(DEBUGGER.reg("es")&65535)*16+(DEBUGGER.reg("di")&65535);
+ var old=outputEnd-count-32;
+ if(old<loadBase || outputEnd>decoderBase || DEBUGGER.readU16((DEBUGGER.reg("ss")&65535)*16+(DEBUGGER.reg("sp")&65535))!=loadSegment)throw "ELITE MZ decoded extent/load frame mismatch";
+ if(!hasRelocationLoop){
+  /* The no-fixup template retains the complete original header, not just
+   * its first32 bytes. Its exact total length equals the decoder output. */
+  var size=32,candidate=-1;
+  while(size<=MAX_HEADER_SIZE && size<outputEnd-loadBase){
+   var at=outputEnd-size,magic=DEBUGGER.readU16(at);
+   if((magic==0x5a4d || magic==0x4d5a) && DEBUGGER.readU16(at+8)*16==size && DEBUGGER.readU16(at+6)==0){
+    var pages=DEBUGGER.readU16(at+4),last=DEBUGGER.readU16(at+2);
+    if(pages && last<=512 && (pages-1)*512+(last?last:512)==outputEnd-loadBase){if(candidate>=0)throw "ambiguous ELITE no-relocation original header";candidate=at;}
+   }
+   size+=16;
+  }
+  if(candidate<0)throw "missing ELITE no-relocation original header";old=candidate;
+ }
+ var magic=DEBUGGER.readU16(old),pages=DEBUGGER.readU16(old+4),last=DEBUGGER.readU16(old+2),oldHeader=DEBUGGER.readU16(old+8)*16;
+ var fileSize=(pages-1)*512+(last?last:512),table=DEBUGGER.readU16(old+24);
+ imageSize=fileSize-oldHeader;originalSS=DEBUGGER.readU16(old+14);originalSP=DEBUGGER.readU16(old+16);originalIP=DEBUGGER.readU16(old+20);originalCS=DEBUGGER.readU16(old+22);minAlloc=DEBUGGER.readU16(old+10);maxAlloc=DEBUGGER.readU16(old+12);
+ originalEntry=(loadSegment+originalCS)*16+originalIP;
+ var stack=(loadSegment+originalSS)*16;
+ if((magic!=0x5a4d && magic!=0x4d5a) || !pages || last>512 || oldHeader<28 || oldHeader>MAX_HEADER_SIZE || oldHeader>fileSize || imageSize<1 || imageSize>MAX_IMAGE_SIZE || loadBase+imageSize!=old || DEBUGGER.readU16(old+6)!=count || DEBUGGER.readU16(old+26) || minAlloc>maxAlloc || (count && (table<28 || table>oldHeader-count*4)) || originalEntry<loadBase || originalEntry>=old || stack>=0xa0000 || stack+originalSP>0xa0000)throw "invalid ELITE MZ retained original header";
+ if(DEBUGGER.readU16(finish+1)!=originalSS || DEBUGGER.readU16(finish+8)!=originalSP || DEBUGGER.readU16(finish+11)!=originalCS || DEBUGGER.readU16(finish+17)!=originalIP)throw "ELITE MZ original header/final transfer mismatch";
+ snapshot=DEBUGGER.dump(loadBase,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot ELITE MZ original module";
+ ready=true;
+}
+function relocationStart(){
+ highSegment=DEBUGGER.reg("es")&65535;highOffset=DEBUGGER.reg("di")&65535;lowSegment=DEBUGGER.reg("ds")&65535;lowOffset=DEBUGGER.reg("si")&65535;
+ if(!ready || DEBUGGER.reg("bp")!=loadSegment || highSegment*16+highOffset!=loadBase+imageSize+32 || highOffset>65536-count || lowSegment*16+lowOffset<copyBase || lowSegment*16+lowOffset>=post)throw "ELITE MZ split relocation streams exceed their bounds";
+}
+function segmentFixup(){
+ if(!ready || DEBUGGER.reg("cs")!=decoderSegment || DEBUGGER.reg("bp")!=loadSegment || (DEBUGGER.reg("cx")&65535)!=count-sites.length || sites.length>=count)throw "ELITE MZ unexpected segment fixup";
+ var site=(DEBUGGER.reg("es")&65535)*16+(DEBUGGER.reg("di")&65535)-loadBase;
+ if(site<0 || site>imageSize-2 || seen["r"+site] || seen["r"+(site-1)] || seen["r"+(site+1)])throw "ELITE MZ fixup exceeds image or overlaps another word";
+ seen["r"+site]=true;sites.push(site);var word=(snapshot.read(site,2)+loadSegment)%65536;fixed["b"+site]=word%256;fixed["b"+(site+1)]=Math.floor(word/256);DEBUGGER.addRelocation(site,16);
+}
+function returnByte(address){var stack=(loadSegment+originalSS)*16,cs=loadSegment+originalCS;if(address==stack+(originalSP+65536-4)%65536)return originalIP%256;if(address==stack+(originalSP+65536-3)%65536)return originalIP>>8;if(address==stack+(originalSP+65536-2)%65536)return cs%256;if(address==stack+(originalSP+65536-1)%65536)return cs>>8;return -1;}
+function verify(allowFrame){
+ var live=DEBUGGER.dump(loadBase,imageSize),at=0,patches=[],values=[];if(live==null || live.size()!=imageSize)throw "cannot verify ELITE MZ original module";
+ while(at<imageSize){var expected=snapshot.read(at,1),fix=fixed["b"+at];if(typeof fix=="number")expected=fix;var actual=live.read(at,1),frame=allowFrame?returnByte(loadBase+at):-1;
+  if(frame>=0){if(actual!=frame)throw "ELITE MZ final RETF footprint mismatch";if(actual!=expected){patches.push(loadBase+at);values.push(expected);}}else if(actual!=expected)throw "ELITE MZ changed outside complete SEG16 fixups";at++;}
+ at=0;while(at<patches.length){if(!DEBUGGER.writeU8(patches[at],values[at]))throw "cannot restore ELITE MZ verified stack footprint";at++;}
+}
+function relocated(){
+ if(!ready || sites.length!=count || DEBUGGER.reg("bp")!=loadSegment)throw "ELITE MZ relocation stream did not finish completely";
+ if(hasRelocationLoop){if(DEBUGGER.reg("cx")!=0 || DEBUGGER.reg("es")!=highSegment || DEBUGGER.reg("di")!=highOffset+count || DEBUGGER.reg("ds")!=lowSegment || DEBUGGER.reg("si")<lowOffset || lowSegment*16+DEBUGGER.reg("si")>post)throw "ELITE MZ relocation stream cursor mismatch";DEBUGGER.removeBreakpoint(relocBreakpoint);}
+ verify(false);DEBUGGER.setRelocationsComplete();DEBUGGER.setHardwareBreakpoint(originalEntry,save,1);
+}
+function save(){
+ if(!ready || DEBUGGER.ip()!=originalEntry || DEBUGGER.reg("cs")!=loadSegment+originalCS || DEBUGGER.reg("ss")!=loadSegment+originalSS || DEBUGGER.reg("sp")!=originalSP || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp)throw "ELITE MZ original entry/stack/PSP mismatch";
+ verify(true);var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);if(output==null || !output.save(OUTFILE))throw "cannot save ELITE MZ original image";
+ saved=true;DEBUGGER.log("ELITE wrote "+OUTFILE+" ("+imageSize+" module bytes, "+sites.length+" SEG16)");DEBUGGER.stop();
+}

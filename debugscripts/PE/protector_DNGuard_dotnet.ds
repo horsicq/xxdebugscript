@@ -1,0 +1,221 @@
+// Author: hors <horsicq@gmail.com>
+/* DNGuard 2.6 saved metadata and XOR-string recovery.
+ * HVM 2.6.2.0 retains its original CIL; Standard 2.6's method protection
+ * requires separate recovery and is accepted only with STRINGS_ONLY=true. */
+function getScriptInfo() {
+    return { name: "DNGuard .NET recovery", version: "1.0.0" };
+}
+function getDescription() {
+    return "Restores preserved DNGuard HVM 2.6 method RVAs, the moved original static initializer, managed resources and XOR user strings; generates valid private metadata names where indices were erased. STRINGS_ONLY emits an ANALYSIS-ONLY inspection copy for Standard 2.6, whose method protection remains unsupported; that copy must not be treated as an executable recovery. Unused native protection helpers are retained; malformed removed helpers throw if called.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="deobfuscated.exe";STRINGS_ONLY=false;';
+}
+function need(ok,message) { if(!ok)throw "DNGuard: "+message; }
+function put(output,at,value,width) { need(output.write(at,value,width),"cannot write recovered data"); }
+function isMethodOpcode(op) { return op==0x27||op==0x28||op==0x6f||op==0x73||op==0xd0||op==0xfe06||op==0xfe07; }
+function guardProfile(image) {
+    var header=image.meta-0x50;
+    need(header>=0&&DotNet.read(header,4)==0x424a5342&&DotNet.read(header+0x0c,4)==1,"saved metadata header is absent");
+    var guard=0;
+    for(var i=1;i<image.types.length;i++)if(DotNet.stringIs(image.types[i].name,"ZYXDNGuarder")&&image.types[i].ns==0){need(!guard,"ambiguous protection type");guard=i;}
+    need(guard>0,"protection type is absent");
+    var token=DotNet.read(header+0x20,4),rid=token-0x06000000;
+    need(rid>0&&rid<image.methods.length,"invalid Startup token");
+    var startup=image.methods[rid];
+    need(startup.owner==guard&&DotNet.stringIs(startup.name,"Startup")&&DotNet.signature(startup.sig,[0,0,1]),"Startup identity differs");
+    startup=DotNet.getMethod(token);
+    need(startup.length==0x2e&&!startup.extra&&startup.il[0].op==0x7e&&startup.il[1].op==0x2c&&startup.il[2].op==0x2a&&startup.il[3].op==0x28,"Startup instruction profile differs");
+    var count=DotNet.read(header+0x28,4),resources=DotNet.resources();
+    need(count>0&&count<image.rows[6]&&count<0x10000&&resources.length>0&&resources.length<0x100,"saved member count exceeds bound");
+    var array=DotNet.rva(DotNet.read(header+0x24,4),count*4+resources.length*8);
+    need(array+count*4+resources.length*8==header,"saved method/resource map does not end at header");
+    need(DotNet.read(header+0x38,4)==resources.length&&DotNet.rva(DotNet.read(header+0x3c,4),resources.length*8)==array+count*4,"saved resource map identity differs");
+    need(image.usHeap!=null&&DotNet.rva(DotNet.read(header+0x2c,4),image.usHeap.size)==image.usHeap.at,"saved string heap differs");
+    need(DotNet.read(image.opt,2)==0x10b,"only the validated PE32 profile is supported");
+    need((DotNet.read(image.cli+0x10,4)&9)==1&&DotNet.read(image.cli+0x20,4)==0&&DotNet.read(image.cli+0x24,4)==0&&DotNet.read(image.opt+0x80,4)==0&&DotNet.read(image.opt+0x84,4)==0,"signed or non-IL-only input is unsupported");
+    return {header:header,guard:guard,startup:token,count:count,array:array,resources:resources};
+}
+function recoverStrings(image,profile,output) {
+    /* Observed inverse, corroborated by repeated ResourceManager basename
+     * plaintext from metadata and by both collection variants. */
+    var key=[0x8b,0xf8,0x3b,0xfb,0x0f,0x84,0xbf,0x19,0x28,0x00,0xc7,0x45,0xe8,0x01,0x00,0x00];
+    var start=image.usHeap.at,end=start+image.usHeap.size,at=start+1,entries=[],anchors=0;
+    need(image.usHeap.size<=0x1000000&&DotNet.read(start,1)==0,"invalid or oversized string heap");
+    while(at<end) {
+        var token=0x70000000+at-start,length=DotNet.compressed(at,end);at+=length.size;
+        if(!length.value)continue;
+        need((length.value&1)==1&&length.value<=end-at,"invalid string record length");
+        var units=[],text="";
+        for(var j=0;j<length.value-1;j+=2) {
+            var lo=DotNet.read(at+j,1)^key[j&0xf],hi=DotNet.read(at+j+1,1)^key[(j+1)&0xf];
+            units.push(lo|(hi<<8));text+=String.fromCharCode(units[units.length-1]);
+            put(output,at+j,lo,1);put(output,at+j+1,hi,1);
+        }
+        var flag=DotNet.read(at+length.value-1,1);need(flag==0||flag==1,"invalid string terminal flag");
+        for(j=0;j<profile.resources.length;j++) {
+            var name=profile.resources[j].name;
+            if(name.length>0x0a&&name.slice(-0x0a)==".resources"&&text==name.slice(0,-0x0a))anchors++;
+        }
+        entries.push({token:token,units:units});at+=length.value;
+        need(entries.length<=0x10000,"too many string records");
+    }
+    need(entries.length>0&&anchors>0,"XOR key is not corroborated by a ResourceManager basename");
+    return entries;
+}
+function methodBody(image,rid) { return DotNet.getMethod(0x06000000+rid); }
+function dropDummyTypeRef(image,output) {
+    need(image.rows[1]==0x32&&DotNet.rowSize(1)==6&&image.stringWidth==2,"dummy TypeRef layout differs");
+    var table=null;
+    for(var i=0;i<image.streams.length;i++)if(image.streams[i].name=="#-")table=image.streams[i];
+    need(table!=null&&(DotNet.read(table.at+8,4)&3)==3,"uncompressed tables profile differs");
+    var at=DotNet.row(1,0x32),countAt=table.at+0x1c,end=table.at+table.size;
+    need(DotNet.read(countAt,4)==0x32&&DotNet.row(2,1)==at+6&&at+6<=end,"dummy TypeRef boundary differs");
+    need(DotNet.read(at,2)==0xffff&&DotNet.read(at+2,2)==image.strHeap.size-3&&DotNet.read(at+4,2)==0,"dummy TypeRef contents differ");
+    for(i=0;i<3;i++)need(DotNet.read(image.strHeap.at+image.strHeap.size-3+i,1)==0,"dummy TypeRef name is not empty padding");
+    /* Only the last TypeRef is removed, so every real token and every index
+     * width stays unchanged. Other streams retain their physical offsets. */
+    for(i=at+6;i<end;i++)put(output,i-6,output.read(i,1),1);
+    for(i=end-6;i<end;i++)put(output,i,0,1);
+    put(output,countAt,0x31,4);put(output,table.header+4,table.size-6,4);
+}
+function hasTokenOperand(op) {
+    return isMethodOpcode(op)||op==0x29||op==0x70||op==0x71||op==0x74||op==0x75||op==0x79||
+        (op>=0x7b&&op<=0x81)||op==0x8c||op==0x8d||op==0x8f||(op>=0xa3&&op<=0xa5)||
+        op==0xc2||op==0xc6||op==0xfe15||op==0xfe16||op==0xfe1c;
+}
+function recoverPrivateNames(image,output) {
+    /* These are generated labels, not recovered original names. Reuse only
+     * bounded, otherwise unreferenced heap slots; no heap growth or aliases. */
+    var profiles=[
+        [6,1,0x91,2,"Program","Main","M001",[0,0,1]],
+        [6,6,0x81,4,"frmMain","InitializeComponent","RecoveredMethod0006",[0x20,0,1]],
+        [4,1,0x11,3,"Settings","defaultInstance","RecoveredField1",[6,0x12,0x0c]],
+        [4,2,1,4,"frmMain","components","Field00002",[6,0x12,0x11]],
+        [4,3,1,4,"frmMain","lblInfo","F000003",[6,0x12,0x15]],
+        [4,4,0x11,5,"Resources","resourceMan","Field000004",[6,0x12,0x19]],
+        [4,5,0x11,5,"Resources","resourceCulture","RecoveredField5",[6,0x12,0x1d]]
+    ],plans=[];
+    var banned=["GetMethod","GetMethods","GetField","GetFields","GetMember","GetMembers","InvokeMember","CreateDelegate","CallByName","LateCall","LateGet","LateSet"];
+    for(var i=1;i<image.memberRefs.length;i++)for(var j=0;j<banned.length;j++)
+        need(!DotNet.stringIs(image.memberRefs[i].name,banned[j]),"private-name reflection is unsupported");
+    need(image.stringWidth==2,"private-name index width differs");
+    for(i=0;i<profiles.length;i++) {
+        var p=profiles[i],member=p[0]==6?image.methods[p[1]]:image.fields[p[1]],index=0;
+        need(member.name==0xffff&&member.flags==p[2]&&member.owner==p[3]&&DotNet.stringIs(image.types[p[3]].name,p[4])&&DotNet.signature(member.sig,p[7]),"erased private name profile differs");
+        need(p[5].length==p[6].length,"generated-name width differs");
+        for(j=1;j<image.strHeap.size;j++)if(DotNet.read(image.strHeap.at+j-1,1)==0&&DotNet.stringIs(j,p[5])) {
+            need(!index,"ambiguous reusable name slot");index=j;
+        }
+        need(index>0,"reusable name slot is absent");
+        var replacement=[];for(j=0;j<p[6].length;j++)replacement.push(p[6].charCodeAt(j));
+        need(output.findBytes(image.strHeap.at,image.strHeap.size,replacement)<0,"generated name already occurs");
+        put(output,DotNet.row(p[0],p[1])+(p[0]==6?8:2),index,image.stringWidth);
+        plans.push({table:p[0],rid:p[1],index:index,slot:p[5],generated:p[6]});
+    }
+    /* Rebind after repairing invalid indices so the native reference query
+     * can validate every metadata string column and detect suffix aliases. */
+    var repaired=DotNet.openBufferMetadata(output);
+    for(i=0;i<plans.length;i++) {
+        var plan=plans[i],references=DotNet.stringReferences(plan.index,plan.slot.length);
+        need(references.length==1&&references[0].table==plan.table&&references[0].rid==plan.rid&&references[0].column=="Name"&&references[0].index==plan.index,"reused name slot has another metadata user");
+        for(j=0;j<plan.generated.length;j++)put(output,repaired.strHeap.at+plan.index+j,plan.generated.charCodeAt(j),1);
+    }
+    return plans;
+}
+function fullHVM(image,profile,output) {
+    /* The concrete HVM profile has eleven original definitions and ten
+     * added definitions. Standard's original CIL is not preserved this way. */
+    need(profile.count==0x0b&&image.rows[6]==0x15,"full recovery requires preserved HVM 2.6 CIL; use STRINGS_ONLY for Standard");
+    need(DotNet.read(image.cli+0x14,4)==0x06000001,"entry point does not select the preserved original Main");
+    /* The protector declares five zero bytes past the sole real MVID.
+     * Standard CLI tables have GUID columns only in Module; exclude other
+     * table families before validating all three GUID references. */
+    need(image.guidHeap!=null&&image.guidHeap.size==0x15&&image.guidWidth==2&&image.rows[0]==1,"GUID heap profile differs");
+    for(var t=0x2d;t<image.rows.length;t++)need(!image.rows[t],"unsupported metadata table family");
+    var moduleGuid=DotNet.row(0,1)+2+image.stringWidth;
+    need(DotNet.read(moduleGuid,2)==1&&DotNet.read(moduleGuid+2,2)==0&&DotNet.read(moduleGuid+4,2)==0,"GUID references differ");
+    for(t=0x10;t<0x15;t++)need(DotNet.read(image.guidHeap.at+t,1)==0,"nonzero GUID tail cannot be discarded");
+    put(output,image.guidHeap.header+4,0x10,4);
+    var moved=0,originalCtor=0,originals=[],empty=[],bad=0;
+    for(var i=1;i<=profile.count;i++) {
+        var rva=DotNet.read(profile.array+(i-1)*4,4);
+        if(!rva) {
+            need(!originalCtor&&DotNet.stringIs(image.methods[i].name,".cctor")&&DotNet.signature(image.methods[i].sig,[0,0,1]),"unsupported missing original method");
+            var wrapper=methodBody(image,i);
+            need(wrapper.length==0x0b&&!wrapper.extra&&wrapper.il.length==3&&wrapper.il[0].op==0x28&&wrapper.il[0].value==profile.startup&&wrapper.il[1].op==0x28&&wrapper.il[2].op==0x2a,"moved static initializer wrapper differs");
+            moved=wrapper.il[1].value-0x06000000;
+            need(moved>profile.count&&moved<image.methods.length&&image.methods[moved].owner==image.methods[i].owner&&DotNet.stringIs(image.methods[moved].name,"ZYDNGuard")&&DotNet.sameBlob(image.methods[i].sig,image.methods[moved].sig),"moved static initializer identity differs");
+            originalCtor=i;rva=image.methods[moved].rva;
+        }
+        need(rva>0,"missing saved CIL body");originals.push(rva);put(output,DotNet.row(6,i),rva,4);
+    }
+    need(originalCtor>0&&moved>0,"moved original static initializer is absent");
+    for(i=profile.count+1;i<image.methods.length;i++) {
+        var definition=image.methods[i];
+        if(definition.owner!=profile.guard&&DotNet.stringIs(definition.name,".cctor")) {
+            var method=methodBody(image,i);
+            need(DotNet.signature(definition.sig,[0,0,1])&&method.length==6&&!method.extra&&method.il.length==2&&method.il[0].op==0x28&&method.il[0].value==profile.startup&&method.il[1].op==0x2a,"added static initializer differs");
+            for(var j=0;j<method.length;j++)put(output,method.code+j,j==method.length-1?0x2a:0,1);
+            empty.push(i);
+        }
+        if(definition.owner==profile.guard&&(DotNet.stringIs(definition.name,"CheckRuntime2")||DotNet.stringIs(definition.name,"RunHVM2"))) {
+            var location=DotNet.rva(definition.rva,7),shape=[0x1a,0x45,0xff,0xff,0xff,0xff,0xef];
+            need(definition.rva==DotNet.read(profile.header+4,4),"invalid helper RVA differs");
+            for(j=0;j<shape.length;j++)need(DotNet.read(location+j,1)==shape[j],"malformed helper marker differs");
+            /* A removed protection helper fails closed if any external caller
+             * reaches it: ldnull; throw. No fabricated return value. */
+            for(j=0;j<6;j++)put(output,location+1+j,j==4?0x14:j==5?0x7a:0,1);
+            bad++;
+        }
+    }
+    need(empty.length==3&&bad==2,"unexpected native protection helper layout");
+    var base=DotNet.read(image.cli+0x18,4),size=DotNet.read(image.cli+0x1c,4);
+    for(i=0;i<profile.resources.length;i++) {
+        var resource=profile.resources[i],at=profile.array+profile.count*4+i*8,r=DotNet.read(at,4),length=DotNet.read(at+4,4);
+        need(resource.implementation==0&&r>=base&&length>0&&r-base<=size&&length+4<=size-(r-base),"saved resource lies outside CLI resources");
+        var file=DotNet.rva(r,length+4);
+        need(resource.offset==file+4&&DotNet.read(file,4)==0&&DotNet.read(file+4,4)==0xbeefcace,"saved resource marker differs");
+        put(output,DotNet.row(0x28,resource.rid),r-base,4);put(output,file,length,4);
+    }
+    var names=recoverPrivateNames(image,output);
+    dropDummyTypeRef(image,output);
+    var verified=DotNet.openBuffer(output);
+    DotNet.validateMetadata();
+    for(i=0;i<names.length;i++)need(DotNet.stringIs((names[i].table==6?verified.methods:verified.fields)[names[i].rid].name,names[i].generated),"generated private name validation failed");
+    /* Canonical native parsing validates every original body and every EH
+     * section. Original application methods must no longer invoke guards. */
+    for(i=1;i<verified.methods.length;i++) {
+        var restored=verified.methods[i];
+        if(i<=profile.count)need(restored.rva==originals[i-1],"restored RVA differs");
+        if(restored.rva) {
+            /* This preserved HVM layout has no EH sections. Rejecting any
+             * section also excludes catch operands referring to the removed
+             * dummy type; other DNGuard layouts are not accepted here. */
+            need(!restored.extra,"EH sections are outside the preserved HVM profile");
+            for(j=0;j<restored.il.length;j++)need(!hasTokenOperand(restored.il[j].op)||restored.il[j].value!=0x01000032,"CIL still references removed dummy TypeRef");
+        }
+        if(restored.owner==profile.guard)continue;
+        for(j=0;j<restored.il.length;j++) {
+            var ins=restored.il[j],token=ins.value,rid=token%0x1000000;
+            need(ins.op!=0x29,"indirect calls in original application are unsupported");
+            if(isMethodOpcode(ins.op)&&(token>>>0)>=0x06000000&&(token>>>0)<0x07000000)
+                need(rid>0&&rid<verified.methods.length&&verified.methods[rid].owner!=profile.guard,"original method still invokes native protection");
+            if(((ins.op>=0x7b&&ins.op<=0x80)||ins.op==0xd0)&&(token>>>0)>=0x04000000&&(token>>>0)<0x05000000)
+                need(rid>0&&rid<verified.fields.length&&verified.fields[rid].owner!=profile.guard,"original method still accesses native protection state");
+        }
+    }
+    return {methods:profile.count,resources:profile.resources.length,initializers:empty.length,names:names.length};
+}
+// Start the target-specific workflow.
+function init() {
+    var only=DEBUGGER.getOption("STRINGS_ONLY"),file=DEBUGGER.getOption("OUTFILE");
+    need(typeof only=="boolean","STRINGS_ONLY must be boolean");
+    need(typeof file=="string"&&file.length>0,"OUTFILE must be a nonempty string");
+    var image=DotNet.openMetadata(),profile=guardProfile(image),output=Binary.copy();
+    need(output!=null,"cannot copy input");
+    var strings=recoverStrings(image,profile,output),details=null;
+    if(!only)details=fullHVM(image,profile,output);
+    need(output.save(file),"cannot save recovered file");
+    DEBUGGER.log("wrote "+file+": recovered "+strings.length+" DNGuard strings"+(only?"; ANALYSIS-ONLY inspection copy: original method/resource protection retained; not an executable recovery":"; restored "+details.methods+" original methods, "+details.resources+" resources and "+details.initializers+" added static initializers; generated "+details.names+" private names (not original names); removed native helpers throw if called"));
+}

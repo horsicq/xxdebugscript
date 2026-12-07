@@ -1,0 +1,174 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name:  "Clickteam Install Creator", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Follows the Clickteam InstItClass wizard inside the Windows guest.";
+}
+
+function getDefaultOptions() {
+    return 'ACCEPT_LICENSE=false; SAVE_REGISTRY=true; TIMEOUT_MS=180000;';
+}
+
+function guestDirectory(path) {
+    if (!/^[Cc]:[\\/]/.test(path) || /[:*?"<>|\x00-\x1f]/.test(path.slice(2))) return false;
+    var parts = path.slice(3).split(/[\\/]+/).filter(function (part) { return part.length !== 0; });
+    return parts.length !== 0 && parts.every(function (part) { return part !== "." && part !== ".."; });
+}
+
+// Start the target-specific workflow.
+function init() {
+    var acceptLicense = DEBUGGER.getOption("ACCEPT_LICENSE");
+    var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof acceptLicense !== "boolean" || typeof saveRegistry !== "boolean")
+        throw "ACCEPT_LICENSE and SAVE_REGISTRY must be true or false";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+    if (!saveRegistry) WINDOWS.useMemoryRegistry();
+
+    var lastAction = "", destination = "", createdDestination = "", started = false;
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (exitCode !== 0) throw "Clickteam Install Creator exited with status " + exitCode;
+            if (!started) throw "Clickteam Install Creator exited before installation began";
+            if (saveRegistry) WINDOWS.exportRegistry(destination || "C:/");
+            return true;
+        }
+
+        var visible = objects.filter(function (object) { return object.active && object.visible; });
+        var root = visible.filter(function (object) { return object.className === "InstItClass"; })[0];
+        if (!root) {
+            var modal = visible.filter(function (object) {
+                return object.role === "dialog" && visible.some(function (child) {
+                    return child.parentUuid === object.uuid && child.role === "button" &&
+                        child.enabled && child.controlId !== 61536;
+                });
+            })[0];
+            if (modal) {
+                var children = visible.filter(function (object) {
+                    return object.parentUuid === modal.uuid;
+                });
+                var prompt = children.filter(function (object) {
+                    return object.role === "label" && object.title.trim();
+                }).map(function (object) { return object.title.trim(); }).join(" ");
+                var yes = children.filter(function (object) {
+                    return object.role === "button" && object.enabled && object.controlId === 6;
+                })[0];
+                var no = children.some(function (object) {
+                    return object.role === "button" && object.enabled && object.controlId === 7;
+                });
+                if (destination && yes && no && /^The destination directory doesn't exist\. Do you want it to be created\?$/i.test(prompt)) {
+                    if (createdDestination === destination) return undefined;
+                    createdDestination = destination;
+                    return yes.uuid;
+                }
+                throw "Clickteam Install Creator requires manual input in dialog '" + modal.title + "'" +
+                    (prompt ? ": " + prompt.slice(0, 180) : "");
+            }
+            return undefined;
+        }
+
+        var byId = {};
+        objects.forEach(function (object) { byId[object.uuid] = object; });
+        function descendsFrom(object, parent) {
+            var steps = objects.length;
+            while (object && object.parentUuid && steps-- > 0) {
+                if (object.parentUuid === parent.uuid) return true;
+                object = byId[object.parentUuid];
+            }
+            return false;
+        }
+        var scope = visible.filter(function (object) {
+            return descendsFrom(object, root);
+        });
+        var forward = scope.filter(function (object) {
+            return object.role === "button" && object.controlId === 1 && object.enabled &&
+                objects.some(function (sibling) {
+                    return sibling.role === "button" && (sibling.controlId === 1045 || sibling.controlId === 1007) &&
+                        sibling.parentUuid === object.parentUuid;
+                });
+        })[0];
+        var installing = scope.some(function (object) {
+            return /^msctls_progress32$/i.test(object.className) ||
+                (object.role === "label" && object.controlId === 1010 && /^\d+%$/.test(object.title.trim()));
+        });
+        if (installing) started = true;
+        var closingTitle = /^Clickteam Install (Maker|Creator)(?: Pro)?$/i;
+        var closingFrame = started && !installing && (closingTitle.test(root.title.trim()) ? root : scope.filter(function (object) {
+            return object.role === "dialog" && closingTitle.test(object.title.trim());
+        })[0]);
+        if (!forward && closingFrame) {
+            var exitButtons = scope.filter(function (object) {
+                return descendsFrom(object, closingFrame) && object.role === "button" && object.controlId === 2 &&
+                    object.enabled && /^(exit|close|finish)$/i.test(object.title.replace(/&/g, "").trim());
+            });
+            if (exitButtons.length === 1) forward = exitButtons[0];
+        }
+
+        // The license page disables Next until one of its two radio buttons is selected.
+        var agree = scope.filter(function (object) {
+            return object.role === "radio" && object.controlId === 1002 && typeof object.checkState === "number" &&
+                scope.some(function (sibling) {
+                    return sibling.parentUuid === object.parentUuid && sibling.role === "radio" &&
+                        sibling.controlId === 1003 && typeof sibling.checkState === "number";
+                });
+        })[0];
+        if (agree) {
+            if (!acceptLicense)
+                throw "Clickteam Install Creator requires license acceptance. Set ACCEPT_LICENSE=true to accept it.";
+            if (agree.enabled && agree.checkState !== 1) {
+                if (lastAction === agree.uuid) return undefined;
+                lastAction = agree.uuid;
+                return agree.uuid;
+            }
+        }
+        if (!forward) return undefined;
+
+        var caption = forward.title.replace(/&/g, "").trim().toLowerCase();
+        // The guest can expose Next before initializing its caption.
+        if (!caption) return undefined;
+        var license = agree || /^i (agree|accept)$/.test(caption) || scope.some(function (object) {
+            return object.role === "label" && /\b(license agreement|software license)\b/i.test(object.title);
+        });
+        if (license && !acceptLicense)
+            throw "Clickteam Install Creator requires license acceptance. Set ACCEPT_LICENSE=true to accept it.";
+        if (!license && !/^(next\s*>?|install|start|finish|close|exit)$/.test(caption))
+            throw "Unrecognized Clickteam Install Creator action '" + forward.title + "'";
+        var finishing = !!closingFrame || /^(finish|close|exit)$/.test(caption) || started && !installing && scope.some(function (object) {
+            return object.role === "dialog" && /^(install(?:ation)? (?:complete[d]?|finished)|finished)$/i.test(object.title.trim());
+        });
+        if (finishing && !started)
+            throw "Clickteam Install Creator offered to close before installation was observed";
+        if (finishing) {
+            var launchOption = scope.filter(function (object) {
+                return object.role === "checkbox" && /\b(run|launch|start|read\s*me|view|open|show)\b/i.test(object.title);
+            }).filter(function (object) {
+                return object.checkState !== 0;
+            })[0];
+            if (launchOption) {
+                if (!launchOption.enabled || typeof launchOption.checkState !== "number")
+                    throw "Clickteam Install Creator requires manual input for a selected post-install action";
+                if (lastAction === launchOption.uuid) return undefined;
+                lastAction = launchOption.uuid;
+                return launchOption.uuid;
+            }
+        }
+
+        var paths = scope.filter(function (object) {
+            return object.role === "edit" && guestDirectory(object.title);
+        });
+        if (paths.length === 1) destination = paths[0].title;
+        var key = forward.uuid + scope.map(function (object) {
+            return JSON.stringify([object.uuid, object.title, object.enabled]);
+        }).sort().join("\n");
+        if (key === lastAction) return undefined;
+        lastAction = key;
+        if (caption === "install" || caption === "start") started = true;
+        return forward.uuid;
+    }, timeout);
+}
+

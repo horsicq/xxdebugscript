@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "Win16 owned installer fixture", version: "1.0"};
+}
+
+function getDescription() {
+    return "Checks the fixture's Yes/No Win16 MessageBox and exercises its installation path.";
+}
+
+function getDefaultOptions() {
+    return "INSTALL=false";
+}
+
+// Start the target-specific workflow.
+function init() {
+    var install = DEBUGGER.getOption("INSTALL");
+    if (typeof install !== "boolean") throw "INSTALL must be true or false";
+    if (GUEST.run() !== "waiting") throw "Expected the Win16 installer prompt";
+    var dialog = GUEST.dialog();
+    if (!dialog || dialog.caption !== "CXWindows16Emulator Setup" ||
+        dialog.text !== "Install the Win16 fixture payload?" || dialog.defaultButton !== 7 ||
+        dialog.buttons !== ((1 << 6) | (1 << 7))) throw "Unexpected Win16 installer prompt";
+    if (!GUEST.key(install ? 121 : 110) || GUEST.run() !== "exited" || GUEST.exitCode() !== (install ? 0 : 7))
+        throw "Unexpected Win16 installer exit status";
+}

@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+function getDefaultOptions() {
+    return "INSTALL=false";
+}
+
+// Start the target-specific workflow.
+function init() {
+    var install = DEBUGGER.getOption("INSTALL");
+    if (typeof install !== "boolean") throw "INSTALL must be a boolean";
+    if (GUEST.run() !== "waiting") throw "Child did not wait for a dialog response";
+    var dialog = GUEST.dialog();
+    if (!dialog || dialog.caption !== "WinExec child fixture" ||
+        dialog.text !== "Allow the guest child to write its payload?" ||
+        dialog.buttons !== ((1 << 6) | (1 << 7)) || dialog.defaultButton !== 7)
+        throw "Unexpected active child dialog";
+    if (!GUEST.key(install ? 121 : 110)) throw "Cannot send guest reply";
+    if (GUEST.run() !== "exited" || GUEST.exitCode() !== 0)
+        throw "Parent did not resume and exit after child";
+}

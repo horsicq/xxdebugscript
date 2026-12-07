@@ -1,0 +1,109 @@
+// Author: hors <horsicq@gmail.com>
+/* AVPACK1.22 COM. Execute the real copied decoder and capture its
+ * completed output before the original-stack far return changes any bytes. */
+var OUTFILE = "unpacked.com", MAX_IMAGE_SIZE = 0xff00;
+var psp = 0, base = 0, initialSP = 0, copyBase = 0, copyEntry = 0, copySize = 0;
+var imageSize = 0, image = null, saved = false, encryption = 0;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "AVPACK (MS-DOS COM)", version:  "1.0.0" };
+}
+function getDescription() {
+    return "Execute the AVPACK1.22 COM decoder, validate its original entry/stack transfer, and preserve the complete restored COM bytes.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.com"; MAX_IMAGE_SIZE=0xff00;';
+}
+function fileValue(at, width) {
+    if (at < 0 || at > Binary.size() - width) throw "AVPACK metadata exceeds the input file";
+    var value = 0, mul = 1, i = 0;
+    while (i < width) { value += Binary.readU8(at + i) * mul; mul *= 256; i++; } return value;
+}
+function requireFile(at, bytes) {
+    var i = 0;
+    while (i < bytes.length) { if (fileValue(at + i, 1) != bytes[i]) throw "unsupported AVPACK1.22 COM loader"; i++; }
+}
+function uniqueSignature(pattern, start, size) {
+    var at = DEBUGGER.findSignature(pattern, start, size);
+    if (!at || DEBUGGER.findSignature(pattern, at + 1, start + size - at - 1)) throw "missing or ambiguous AVPACK decoder finalizer";
+    return at;
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE"); MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof MAX_IMAGE_SIZE != "number" || MAX_IMAGE_SIZE % 1 || MAX_IMAGE_SIZE < 1 || MAX_IMAGE_SIZE > 0xff00)
+        throw "MAX_IMAGE_SIZE must be an integer in 1..0xff00";
+    if (Binary.size() < 0x200 || Binary.size() > 0xff00) throw "invalid AVPACK COM extent";
+    requireFile(0, [0xeb,0x12,0x41,0x56,0x50,0x41,0x43,0x4b,0x16,1]);
+    encryption = fileValue(0 + 10, 2);
+    if (encryption < 1 || encryption > 3) throw "unsupported AVPACK1.22 method flags";
+    requireFile(0x14, [0x8c,0xda,3,0x16,0x12,1,0x39,0x16,2,0,0x73,0x18,0xb4,9,0xba,0x28,1,0xcd,0x21,0xc3]);
+    requireFile(0x38, [0x8b,0xdc,0x83,0xea,0x40,0xfa,0x8e,0xd2,0xbc,0,4,0xfb,0x50,0x1e,0x53,0x8e,0xc2,0xb9]);
+    requireFile(0x4c, [0x8b,0xf1,0x33,0xff,0xfc,0xf3,0xa5,6,0xbb]); requireFile(0x57, [0x53,0xcb]);
+    copySize = fileValue(0x4a, 2) * 2; copyEntry = fileValue(0x55, 2);
+    if (copySize != 0x200 || copyEntry < 0x59 || copyEntry >= copySize || fileValue(0x12, 2) < 0x40)
+        throw "unsupported AVPACK COM copied-loader dimensions";
+    var sourceEnd = fileValue(0x0e, 2) - 0x100 + 2, compressedSize = fileValue(0x0c, 2) * 2;
+    if (!compressedSize || sourceEnd < Binary.size() || sourceEnd > Binary.size() + 1 || sourceEnd - compressedSize < copyEntry)
+        throw "AVPACK COM compressed-copy source exceeds its input extent";
+    DEBUGGER.onExit(exited); DEBUGGER.create(function() { DEBUGGER.setEntryPointBreakpoint(packedEntry); });
+}
+function packedEntry() {
+    psp = DEBUGGER.reg("cs"); base = psp * 16; initialSP = DEBUGGER.reg("sp");
+    copyBase = (psp + fileValue(0x12, 2) - 0x40) * 16;
+    if (DEBUGGER.reg("ip_offset") != 0x100 || DEBUGGER.reg("ds") != psp || DEBUGGER.reg("es") != psp ||
+        DEBUGGER.reg("ss") != psp || copyBase <= base + 0x100 || copyBase + 0x400 > 0xa0000)
+        throw "unsupported AVPACK COM DOS launch/workspace";
+    DEBUGGER.setHardwareBreakpoint(copyBase + copyEntry, copiedEntry, 1);
+}
+function copiedEntry() {
+    if (DEBUGGER.reg("cs") * 16 != copyBase || DEBUGGER.reg("ss") * 16 != copyBase) throw "AVPACK COM copied-loader segment differs";
+    var i = 0;
+    while (i < copySize) { if (DEBUGGER.readU8(copyBase + i) != fileValue(i, 1)) throw "AVPACK COM copied loader differs from its input"; i++; }
+    if (encryption > 1) {
+        if (DEBUGGER.readU8(copyBase + copyEntry) != 0xb9 || DEBUGGER.readU8(copyBase + copyEntry + 3) != 0xbb)
+            throw "unsupported AVPACK encrypted-code bootstrap";
+        var length = DEBUGGER.readU16(copyBase + copyEntry + 1), start = DEBUGGER.readU16(copyBase + copyEntry + 4);
+        var code = [0x8b,0xfb,0x8b,0xf3,3,0xf9,0xfd,0xf6,0xc1,0x1f,0x75,2,0x8b,0xf3,0x4e,0x4f,0x2e,0x8a,4,0x2e,0x32,0x44,0xf0,0x26,0x30,5,0xe2,0xeb];
+        if (!length || start != copyEntry + 0x22 || start + length > copySize) throw "AVPACK encrypted-code range exceeds its copied loader";
+        i = 0; while (i < code.length) { if (DEBUGGER.readU8(copyBase + copyEntry + 6 + i) != code[i]) throw "unsupported AVPACK first-layer decryptor"; i++; }
+        DEBUGGER.setHardwareBreakpoint(copyBase + start, decoderReady, 1); return;
+    }
+    decoderReady();
+}
+function decoderReady() {
+    var at = uniqueSignature("5B 59 58 8E D9 FA 8E D1 8B E3 FB 51 BB 00 01 53 CB", copyBase + copyEntry, copySize - copyEntry);
+    DEBUGGER.setHardwareBreakpoint(at, decoded, 1);
+}
+function decoded() {
+    var end = DEBUGGER.reg("di"); imageSize = end ? end - 0x100 : 0xff00;
+    if (DEBUGGER.reg("es") != psp || imageSize < 1 || imageSize > MAX_IMAGE_SIZE || base + 0x100 + imageSize > copyBase)
+        throw "AVPACK COM decoded image exceeds its size/workspace bound";
+    var stack = DEBUGGER.reg("ss") * 16 + DEBUGGER.reg("sp");
+    if (DEBUGGER.readU16(stack) != initialSP || DEBUGGER.readU16(stack + 2) != psp) throw "AVPACK COM saved entry stack is inconsistent";
+    image = DEBUGGER.dump(base + 0x100, imageSize);
+    if (image == null || image.size() != imageSize) throw "cannot read the complete AVPACK COM image";
+    DEBUGGER.setHardwareBreakpoint(base + 0x100, originalEntry, 1);
+}
+function originalEntry() {
+    if (DEBUGGER.reg("cs") != psp || DEBUGGER.reg("ds") != psp || DEBUGGER.reg("es") != psp ||
+        DEBUGGER.reg("ss") != psp || DEBUGGER.reg("ip_offset") != 0x100 || DEBUGGER.reg("sp") != initialSP)
+        throw "AVPACK COM did not restore its original entry and stack";
+    var changed = {}, i = 0;
+    while (i < 2) {
+        var offset = (initialSP - 2 - i * 2) & 0xffff, expected = i ? 0x100 : psp;
+        if (offset > 0xfffe || DEBUGGER.readU16(base + offset) != expected) throw "invalid AVPACK COM final far-return footprint";
+        changed["b" + (offset - 0x100)] = expected % 256; changed["b" + (offset + 1 - 0x100)] = expected >> 8; i++;
+    }
+    var current = DEBUGGER.dump(base + 0x100, imageSize);
+    if (current == null || current.size() != imageSize) throw "cannot verify AVPACK COM original-entry bytes";
+    i = 0;
+    while (i < imageSize) {
+        var expected = changed["b" + i]; if (typeof expected == "undefined") expected = image.read(i, 1);
+        if (current.read(i, 1) != expected) throw "AVPACK COM final transfer changed bytes outside its verified stack footprint"; i++;
+    }
+    if (!image.save(OUTFILE)) throw "cannot save the complete AVPACK COM image";
+    saved = true; DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", OEP=" + hex(DEBUGGER.ip())); DEBUGGER.stop();
+}
+function exited() { if (!saved) throw "AVPACK target exited before its complete original COM entry"; }

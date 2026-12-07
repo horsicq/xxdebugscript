@@ -1,0 +1,216 @@
+// Author: hors <horsicq@gmail.com>
+/* Static inverse of tested SmartAssembly 1.3/2.0 Base64 string resources.
+ * The output is explicitly unsigned; identifiers, resources, unused helpers
+ * and unrelated protections are retained. No target method is executed. */
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "SmartAssembly .NET string deobfuscator", version:  "1.0.0" };
+}
+function getDescription() {
+    return "Restores literal-offset calls to the validated SmartAssembly 1.3 UTF16LE and 2.0 UTF8 Base64 resource string decoders. Explicitly strips the strong name from the rebuilt output; does not reverse renaming, licensing, reporting or other protections.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="deobfuscated.exe"; STRIP_STRONG_NAME=true;';
+}
+function need(ok,message) { if(!ok)throw "SmartAssembly: "+message; }
+function profile(image) {
+    var profiles=[
+        {
+            shape: [
+                0xd0,-1,-1,-1,-1,0x28,-1,-1,-1,-1,0x25,0xd,0x28,-1,-1,-1,
+                -1,0x7e,-1,-1,-1,-1,0x2d,0x14,0x28,-1,-1,-1,-1,0x72,0x1,0x0,
+                0x0,0x70,0x6f,-1,-1,-1,-1,0x80,-1,-1,-1,-1,0x7e,-1,-1,-1,
+                -1,0x2,0x6a,0x6f,-1,-1,-1,-1,0x7e,-1,-1,-1,-1,0x6f,-1,-1,
+                -1,-1,0xb,0x16,0xc,0x7,0x20,0x80,0x0,0x0,0x0,0x5f,0x2d,0x4,0x7,0xc,
+                0x2b,0x50,0x7,0x20,0x80,0x0,0x0,0x0,0x5f,0x20,0x80,0x0,0x0,0x0,0x33,0x14,
+                0x7,0x1f,0x3f,0x5f,0x1e,0x62,0x7e,-1,-1,-1,-1,0x6f,-1,-1,-1,-1,
+                0x58,0xc,0x2b,0x2e,0x7,0x1f,0x1f,0x5f,0x1f,0x18,0x62,0x7e,-1,-1,-1,-1,
+                0x6f,-1,-1,-1,-1,0x1f,0x10,0x62,0x58,0x7e,-1,-1,-1,-1,0x6f,-1,
+                -1,-1,-1,0x1e,0x62,0x58,0x7e,-1,-1,-1,-1,0x6f,-1,-1,-1,-1,
+                0x58,0xc,0x8,0x8d,-1,-1,-1,-1,0xa,0x7e,-1,-1,-1,-1,0x6,0x16,
+                0x8,0x6f,-1,-1,-1,-1,0x26,0xde,0x7,0x9,0x28,-1,-1,-1,-1,0xdc,
+                0x28,-1,-1,-1,-1,0x28,-1,-1,-1,-1,0x6,0x6f,-1,-1,-1,-1,
+                0x28,-1,-1,-1,-1,0x6f,-1,-1,-1,-1,0x28,-1,-1,-1,-1,0x2a
+            ],
+            members: [
+                [0x6,"System","Type","GetTypeFromHandle"],
+                [0xd,"System.Threading","Monitor","Enter"],
+                [0x19,"System.Reflection","Assembly","GetExecutingAssembly"],
+                [0x23,"System.Reflection","Assembly","GetManifestResourceStream"],
+                [0x34,"System.IO","Stream","set_Position"],
+                [0x3e,"System.IO","Stream","ReadByte"],
+                [0x6c,"System.IO","Stream","ReadByte"],
+                [0x81,"System.IO","Stream","ReadByte"],
+                [0x8f,"System.IO","Stream","ReadByte"],
+                [0x9c,"System.IO","Stream","ReadByte"],
+                [0xb2,"System.IO","Stream","Read"],
+                [0xbb,"System.Threading","Monitor","Exit"],
+                [0xc1,"System.Text","Encoding","get_Unicode"],
+                [0xc6,"System.Text","Encoding","get_ASCII"],
+                [0xcc,"System.Text","Encoding","GetString"],
+                [0xd1,"System","Convert","FromBase64String"],
+                [0xd6,"System.Text","Encoding","GetString"],
+                [0xdb,"System","String","Intern"]
+            ],
+            classes: [
+                [0xa4,"System","Byte"]
+            ],
+            fields: [0x12,0x28,0x2d,0x39,0x67,0x7c,0x8a,0x97,0xaa],
+            resourceAt: 0x1e, unicode: true
+        },
+        {
+            shape: [
+                0xd0,-1,-1,-1,-1,0x28,-1,-1,-1,-1,0x25,0x13,0x6,0x28,-1,-1,
+                -1,-1,0x7e,-1,-1,-1,-1,0x2d,0x4b,0x28,-1,-1,-1,-1,0xb,0x7,
+                0x72,0x1,0x0,0x0,0x70,0x6f,-1,-1,-1,-1,0x80,-1,-1,-1,-1,0x7,
+                0x6f,-1,-1,-1,-1,0x6f,-1,-1,-1,-1,0xc,0x8,0x2c,0x26,0x16,0xd,
+                0x2b,0x1a,0x7e,-1,-1,-1,-1,0x8,0x9,0x91,0x1e,0x62,0x8,0x9,0x17,0x58,
+                0x91,0x58,0x61,0x80,-1,-1,-1,-1,0x9,0x18,0x58,0xd,0x9,0x8,0x8e,0x69,
+                0x17,0x59,0x32,0xde,0x7e,-1,-1,-1,-1,0x2,0x7e,-1,-1,-1,-1,0x59,
+                0x6a,0x6f,-1,-1,-1,-1,0x7e,-1,-1,-1,-1,0x6f,-1,-1,-1,-1,
+                0x13,0x4,0x16,0x13,0x5,0x11,0x4,0x20,0x80,0x0,0x0,0x0,0x5f,0x2d,0x6,0x11,
+                0x4,0x13,0x5,0x2b,0x55,0x11,0x4,0x20,0x80,0x0,0x0,0x0,0x5f,0x20,0x80,0x0,
+                0x0,0x0,0x33,0x16,0x11,0x4,0x1f,0x3f,0x5f,0x1e,0x62,0x7e,-1,-1,-1,-1,
+                0x6f,-1,-1,-1,-1,0x58,0x13,0x5,0x2b,0x30,0x11,0x4,0x1f,0x1f,0x5f,0x1f,
+                0x18,0x62,0x7e,-1,-1,-1,-1,0x6f,-1,-1,-1,-1,0x1f,0x10,0x62,0x58,
+                0x7e,-1,-1,-1,-1,0x6f,-1,-1,-1,-1,0x1e,0x62,0x58,0x7e,-1,-1,
+                -1,-1,0x6f,-1,-1,-1,-1,0x58,0x13,0x5,0x11,0x5,0x8d,-1,-1,-1,
+                -1,0xa,0x7e,-1,-1,-1,-1,0x6,0x16,0x11,0x5,0x6f,-1,-1,-1,-1,
+                0x26,0xde,0x8,0x11,0x6,0x28,-1,-1,-1,-1,0xdc,0x6,0x8e,0x69,0x2d,0x9,
+                0x7e,-1,-1,-1,-1,0x13,0x7,0xde,0x4a,0x28,-1,-1,-1,-1,0x28,-1,
+                -1,-1,-1,0x6,0x6f,-1,-1,-1,-1,0x28,-1,-1,-1,-1,0x6f,-1,
+                -1,-1,-1,0x28,-1,-1,-1,-1,0x13,0x7,0xde,0x27,0x1f,0xa,0x6,0x7,
+                0x8,0x9,0x8c,-1,-1,-1,-1,0x11,0x4,0x8c,-1,-1,-1,-1,0x11,0x5,
+                0x8c,-1,-1,-1,-1,0x11,0x6,0x2,0x8c,-1,-1,-1,-1,0x28,-1,-1,
+                -1,-1,0x7a,0x11,0x7,0x2a
+            ],
+            members: [
+                [0x6,"System","Type","GetTypeFromHandle"],
+                [0xe,"System.Threading","Monitor","Enter"],
+                [0x1a,"System.Reflection","Assembly","GetExecutingAssembly"],
+                [0x26,"System.Reflection","Assembly","GetManifestResourceStream"],
+                [0x31,"System.Reflection","Assembly","GetName"],
+                [0x36,"System.Reflection","AssemblyName","GetPublicKeyToken"],
+                [0x72,"System.IO","Stream","set_Position"],
+                [0x7c,"System.IO","Stream","ReadByte"],
+                [0xb1,"System.IO","Stream","ReadByte"],
+                [0xc8,"System.IO","Stream","ReadByte"],
+                [0xd6,"System.IO","Stream","ReadByte"],
+                [0xe3,"System.IO","Stream","ReadByte"],
+                [0xfc,"System.IO","Stream","Read"],
+                [0x106,"System.Threading","Monitor","Exit"],
+                [0x111,"System","String","Empty"],
+                [0x11a,"System.Text","Encoding","get_UTF8"],
+                [0x11f,"System.Text","Encoding","get_ASCII"],
+                [0x125,"System.Text","Encoding","GetString"],
+                [0x12a,"System","Convert","FromBase64String"],
+                [0x12f,"System.Text","Encoding","GetString"],
+                [0x134,"System","String","Intern"]
+            ],
+            classes: [
+                [0xed,"System","Byte"],
+                [0x143,"System","Int32"],
+                [0x14a,"System","Int32"],
+                [0x151,"System","Int32"],
+                [0x159,"System","Int32"]
+            ],
+            fields: [0x13,0x2b,0x43,0x54,0x65,0x6b,0x77,0xac,0xc3,0xd1,0xde,0xf3],
+            resourceAt: 0x21, unicode: false
+        }
+    ], result=null, powered=false;
+    for(var t=1;t<image.types.length;t++)if(DotNet.stringIs(image.types[t].ns,"SmartAssembly.Attributes")&&DotNet.stringIs(image.types[t].name,"PoweredByAttribute"))powered=true;
+    need(powered,"SmartAssembly PoweredByAttribute is absent");
+    for(var p=0;p<profiles.length;p++)for(var i=1;i<image.methods.length;i++) {
+        var m=image.methods[i], candidate=profiles[p];
+        if(!(m.flags&0x10)||!DotNet.signature(m.sig,[0,1,0x0e,8])||!DotNet.match(m,candidate.shape))continue;
+        need(result==null,"ambiguous string resource decoder");
+        need(DotNet.codeRead(m,1,4)==0x02000000+m.owner,"decoder lock does not select its own type");
+        var j,spec;
+        for(j=0;j<candidate.members.length;j++) {spec=candidate.members[j];need(DotNet.memberIs(DotNet.codeRead(m,spec[0],4),spec[1],spec[2],spec[3]),"decoder framework call differs");}
+        for(j=0;j<candidate.classes.length;j++) {spec=candidate.classes[j];need(DotNet.typeRefIs(DotNet.codeRead(m,spec[0],4),spec[1],spec[2]),"decoder array/box type differs");}
+        for(j=0;j<candidate.fields.length;j++) {var rid=DotNet.fieldToken(DotNet.codeRead(m,candidate.fields[j],4));need(image.fields[rid].owner==m.owner&&(image.fields[rid].flags&0x10),"decoder static field differs");}
+        candidate.method=m;result=candidate;
+    }
+    need(result!=null,"validated SmartAssembly string resource decoder not found");
+    return result;
+}
+function resource(profile) {
+    var units=DotNet.userUnits(DotNet.codeRead(profile.method,profile.resourceAt,4)),name="";
+    need(units.length==0x26&&units[0]==0x7b&&units[0x25]==0x7d,"unsupported string resource name");
+    for(var i=0;i<units.length;i++)name+=String.fromCharCode(units[i]);
+    var resources=DotNet.resources(), found=null;
+    for(i=0;i<resources.length;i++)if(resources[i].name==name){need(found==null&&resources[i].implementation==0,"ambiguous or linked string resource");found=resources[i];}
+    need(found!=null&&found.size>0&&found.size<=0x1000000,"string resource missing or oversized");
+    return found;
+}
+function base64(bytes) {
+    var alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", result=[];
+    need(bytes.length%4==0,"invalid Base64 length");
+    for(var i=0;i<bytes.length;i+=4) {
+        var a=alphabet.indexOf(String.fromCharCode(bytes[i])),b=alphabet.indexOf(String.fromCharCode(bytes[i+1]));
+        var c=bytes[i+2]==0x3d?-1:alphabet.indexOf(String.fromCharCode(bytes[i+2]));
+        var d=bytes[i+3]==0x3d?-1:alphabet.indexOf(String.fromCharCode(bytes[i+3]));
+        need(a>=0&&b>=0&&(c>=0||bytes[i+2]==0x3d)&&(d>=0||bytes[i+3]==0x3d),"invalid Base64 alphabet");
+        need((c>=0&&d>=0)||(i+4==bytes.length&&((c<0&&d<0&&(b&0xf)==0)||(c>=0&&d<0&&(c&3)==0))),"invalid Base64 padding");
+        result.push((a<<2)|(b>>>4));
+        if(c>=0){result.push(((b&0xf)<<4)|(c>>>2));if(d>=0)result.push(((c&3)<<6)|d);}
+    }
+    return result;
+}
+function strings(container,unicode) {
+    var at=0,result={},count=0;
+    while(at<container.size) {
+        need(++count<=0x10000,"too many string entries");
+        var start=at, first=DotNet.read(container.offset+at++,1),length=0;
+        if(first<0x80)length=first;
+        else if(first<0xc0){need(at<container.size,"truncated two-byte length");length=((first&0x3f)<<8)+DotNet.read(container.offset+at++,1);}
+        else {need(container.size-at>=3,"truncated four-byte length");length=(first&0x1f)*0x1000000+DotNet.read(container.offset+at,1)*0x10000+DotNet.read(container.offset+at+1,1)*0x100+DotNet.read(container.offset+at+2,1);at+=3;}
+        need(length<=0x100000&&length<=container.size-at,"string value exceeds resource");
+        var encoded=[],units=[],i;
+        for(i=0;i<length;i++)encoded.push(DotNet.read(container.offset+at+i,1));
+        var decoded=base64(encoded);
+        if(unicode){need(decoded.length%2==0,"odd UTF16LE byte length");for(i=0;i<decoded.length;i+=2)units.push(decoded[i]|(decoded[i+1]<<8));}
+        else units=DotNet.utf16(decoded,0,decoded.length);
+        result[start]=units;at+=length;
+    }
+    return result;
+}
+function offsetKey(image,profile) {
+    if(profile.unicode)return 0;
+    var helper=profile.method,field=DotNet.codeRead(helper,0x54,4),rid=DotNet.fieldToken(field),ctor=null;
+    need(image.fields[rid].owner==helper.owner&&DotNet.signature(image.fields[rid].sig,[6,8]),"offset key field is not Int32");
+    for(var i=1;i<image.methods.length;i++)if(image.methods[i].owner==helper.owner&&DotNet.stringIs(image.methods[i].name,".cctor")){need(ctor==null,"ambiguous decoder initializer");ctor=image.methods[i];}
+    need(ctor!=null&&DotNet.signature(ctor.sig,[0,0,1])&&DotNet.match(ctor,[0x16,0x80,-1,-1,-1,-1,0xde,8,0x1f,0x0b,0x28,-1,-1,-1,-1,0x7a,0x2a])&&DotNet.codeRead(ctor,2,4)==field,"unsupported offset key initializer");
+    for(i=1;i<image.methods.length;i++)for(var j=0;j<image.methods[i].il.length;j++){var ins=image.methods[i].il[j];if(ins.op==0x80&&ins.value==field)need(i==helper.rid||i==ctor.rid,"offset key modified outside decoder");}
+    var token=DotNet.publicKeyToken(),key=0;
+    need(token.length==0||token.length==8,"unsupported public key token");
+    for(i=0;i+1<token.length;i+=2)key^=(token[i]<<8)|token[i+1];
+    return key;
+}
+// Start the target-specific workflow.
+function init() {
+    var strip=DEBUGGER.getOption("STRIP_STRONG_NAME"),outfile=DEBUGGER.getOption("OUTFILE");
+    need(typeof strip=="boolean","STRIP_STRONG_NAME must be boolean");
+    need(typeof outfile=="string"&&outfile.length>0,"OUTFILE must be a nonempty string");
+    var image=DotNet.open(true,false,strip),data=profile(image),table=strings(resource(data),data.unicode),key=offsetKey(image,data);
+    var pool=DotNet.userStringPool(),changes=[],cache={},token=0x06000000+data.method.rid;
+    for(var i=1;i<image.methods.length;i++) {
+        var m=image.methods[i];
+        for(var j=0;j<m.il.length;j++) {
+            var ins=m.il[j];
+            if(ins.value!=token||!(ins.op==0x27||ins.op==0x28||ins.op==0x6f||ins.op==0x73||ins.op==0xd0||ins.op==0xfe06||ins.op==0xfe07))continue;
+            need(ins.op==0x28&&ins.width==5&&j>0,"unsupported decoder reference");
+            var load=m.il[j-1],value=DotNet.integer(m,load);
+            need(value!=null&&load.at+load.width==ins.at,"decoder argument is not a literal offset");
+            var offset=value-key;need(offset>=0&&table[offset]!=null,"literal offset is not a string entry boundary");
+            DotNet.safeSpan(m,load.at,ins.at+5,true);
+            if(cache[offset]==null)cache[offset]=DotNet.appendString(pool,table[offset]);
+            changes.push({at:m.code+load.at,size:load.width+5,token:cache[offset]});
+        }
+    }
+    need(changes.length>0,"no constant SmartAssembly string calls found");
+    var output=DotNet.rebuildUserStrings(pool);
+    for(i=0;i<changes.length;i++){var change=changes[i];need(output.write(change.at,0x72,1)&&output.write(change.at+1,change.token,4),"cannot restore string load");for(j=5;j<change.size;j++)need(output.write(change.at+j,0,1),"cannot replace decoder call");}
+    need(output.save(outfile),"cannot save deobfuscated assembly");
+    DEBUGGER.log("wrote "+outfile+": restored "+changes.length+" SmartAssembly string calls; "+(strip?"strong name removed; ":"")+"identifiers and unrelated protections retained");
+}

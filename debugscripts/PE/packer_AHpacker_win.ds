@@ -1,0 +1,144 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute AHPacker's observed x86 register-save loader, stop at its final
+ * transfer, and rebuild the restored PE. The ESP watch is armed after PUSHAD
+ * and accepted only when the complete saved register frame has been popped.
+ * Output is unpacked.exe in the host working directory; use external scratch. */
+var OUTFILE = "unpacked.exe", MAX_BOOT_STEPS = 0x100, MAX_TAIL_STEPS = 0x100;
+var MAX_IMAGE_SIZE = 0x10000000, base = 0, imageEnd = 0, entry = 0;
+var sections = [], initialSP = 0, watch = 0, bootSteps = 0, tailSteps = 0;
+var stubStart = 0, stubEnd = 0, rebuilt = false, savePC = 0;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "AHPacker (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported AHPacker Windows PE32 files and rebuilds the restored PE image and imports.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_BOOT_STEPS=0x100; MAX_TAIL_STEPS=0x100; MAX_IMAGE_SIZE=0x10000000;';
+}
+function fileValue(offset, width) {
+    if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
+    var value = 0, factor = 1, i = 0;
+    while (i < width) { value += Binary.readU8(offset+i)*factor; factor *= 256; i++; }
+    return value;
+}
+function bounded(value, low, high, name) {
+    if (typeof value != "number" || value % 1 || value < low || value > high) throw "invalid " + name;
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_BOOT_STEPS = DEBUGGER.getOption("MAX_BOOT_STEPS");
+    MAX_TAIL_STEPS = DEBUGGER.getOption("MAX_TAIL_STEPS");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
+        throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+    bounded(MAX_BOOT_STEPS,1,0x100000,"MAX_BOOT_STEPS");
+    bounded(MAX_TAIL_STEPS,1,0x100000,"MAX_TAIL_STEPS");
+    bounded(MAX_IMAGE_SIZE,0x1000,0x10000000,"MAX_IMAGE_SIZE");
+    if (Binary.size() < 64 || fileValue(0,2) != 0x5a4d) throw "expected a Windows PE";
+    var nt = fileValue(60,4);
+    if (nt > Binary.size()-24 || fileValue(nt,4) != 0x4550 || fileValue(nt+4,2) != 0x14c)
+        throw "AHPacker requires an x86 PE32 image";
+    var opt = nt+24, optSize = fileValue(nt+20,2), count = fileValue(nt+6,2);
+    if (optSize < 96 || opt > Binary.size()-optSize || fileValue(opt,2) != 0x10b || !count || count > 96)
+        throw "invalid PE32 header";
+    base = fileValue(opt+28,4);
+    var size = fileValue(opt+56,4), table = opt+optSize;
+    if (!base || size < 0x1000 || size > MAX_IMAGE_SIZE || base+size > 0x100000000 || table > Binary.size()-count*40)
+        throw "invalid PE image or section bounds";
+    imageEnd = base+size; entry = base+fileValue(opt+16,4);
+    if (entry < base || entry >= imageEnd) throw "entry exceeds the PE image";
+    var i = 0;
+    while (i < count) {
+        var p = table+i*40, rva = fileValue(p+12,4), vs = fileValue(p+8,4), rs = fileValue(p+16,4);
+        var size = vs > rs ? vs : rs;
+        if (rva > MAX_IMAGE_SIZE || size > MAX_IMAGE_SIZE-rva ||
+            rva > imageEnd-base || vs > imageEnd-base-rva) throw "invalid PE section extent";
+        if (size > imageEnd-base-rva) size = imageEnd-base-rva;
+        if (size) sections.push({start:base+rva,end:base+rva+size});
+        i++;
+    }
+    DEBUGGER.onExit(function(){if(!rebuilt)throw "AHPacker exited before its final transfer";});
+    DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+}
+function sectionAt(address) {
+    var i = 0;
+    while (i < sections.length) { if (address >= sections[i].start && address < sections[i].end) return sections[i]; i++; }
+    return null;
+}
+function atEntry() {
+    if (DEBUGGER.ip() != entry || DEBUGGER.pointerSize() != 4 || DEBUGGER.imageBase() != base)
+        throw "PE execution layout differs from its headers";
+    validateEntry();
+    DEBUGGER.onStep(findRegisterSave);
+    findRegisterSave();
+}
+function findRegisterSave() {
+    bootSteps++;
+    if (bootSteps > MAX_BOOT_STEPS) throw "AHPacker register-save search exceeded MAX_BOOT_STEPS";
+    var pc = DEBUGGER.ip();
+    if (pc < base || pc >= imageEnd) throw "AHPacker bootstrap left the image";
+    if (DEBUGGER.readU8(pc) == 0x60) {
+        validateRegisterSave(pc);
+        var section = sectionAt(pc);
+        if (section == null) throw "AHPacker register save is outside its loader section";
+        stubStart = section.start; stubEnd = section.end;
+        savePC = pc;
+        initialSP = DEBUGGER.reg("esp");
+        if (initialSP < 32 || initialSP > 0xffffffff) throw "invalid PUSHAD stack frame";
+        DEBUGGER.onStep(savedRegisters);
+    }
+    DEBUGGER.step();
+}
+function savedRegisters() {
+    if (DEBUGGER.reg("esp") != initialSP-32) {
+        if (DEBUGGER.ip() != savePC+1) {
+            DEBUGGER.onStep(null);
+            DEBUGGER.setHardwareBreakpoint(savePC,resumeRegisterSave,1);
+            return;
+        }
+        throw "AHPacker PUSHAD did not save a complete register frame";
+    }
+    DEBUGGER.onStep(null);
+    watch = DEBUGGER.setAccessWatch(initialSP-4,4,registersRestored,0);
+}
+function resumeRegisterSave() {
+    if (DEBUGGER.ip() != savePC || DEBUGGER.readU8(savePC) != 0x60) throw "AHPacker register save changed during TLS startup";
+    initialSP = DEBUGGER.reg("esp");
+    DEBUGGER.onStep(savedRegisters);
+    DEBUGGER.step();
+}
+function registersRestored() {
+    if (DEBUGGER.reg("esp") != initialSP) return;
+    DEBUGGER.removeBreakpoint(watch); watch = 0;
+    DEBUGGER.onStep(finalTransfer);
+    finalTransfer();
+}
+function finalTransfer() {
+    tailSteps++;
+    if (tailSteps > MAX_TAIL_STEPS) throw "AHPacker final transfer exceeded MAX_TAIL_STEPS";
+    var pc = DEBUGGER.ip();
+    if (pc >= base && pc < stubStart && sectionAt(pc) != null) {
+        DEBUGGER.onStep(null);
+        var output = DEBUGGER.dumpAndRebuildAsPE(pc);
+        if (output == null || !output.save(OUTFILE)) throw "cannot save the rebuilt AHPacker PE";
+        rebuilt = true;
+        DEBUGGER.log("wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(pc));
+        DEBUGGER.stop(); return;
+    }
+    if ((pc < stubStart || pc >= stubEnd) && !DEBUGGER.symbolName(pc))
+        throw "AHPacker restored registers but did not transfer to the original image";
+    DEBUGGER.step();
+}
+function validateEntry() {
+    if (DEBUGGER.findSignature("60 68 ?? ?? ?? ?? B8 ?? ?? ?? ?? FF 10",entry,13) != entry)
+        throw "unsupported AHPacker entry loader";
+}
+function validateRegisterSave(pc) {
+    if (pc != entry) throw "unexpected AHPacker register-save address";
+}

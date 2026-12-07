@@ -1,0 +1,70 @@
+// Author: hors <horsicq@gmail.com>
+/* Static inverse of the verified Sixxpack 2.2 managed overlay loader. */
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "Sixxpack (.NET)", version: "1.0.0"};
+}
+function getDescription() {
+    return "Extracts the original managed executable from the verified Sixxpack 2.2 LZMA overlay, without running its loader or CLR code.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; MAX_OUTPUT=0x10000000;';
+}
+function need(ok, why) {
+    if (!ok) throw "Sixxpack .NET: " + why;
+}
+function exactBody(method, text) {
+    if (method.length * 2 != text.length) return false;
+    for (var i = 0; i < method.length; i++) {
+        if (DotNet.codeRead(method, i, 1) != parseInt(text.substr(i * 2, 2), 0x10)) return false;
+    }
+    return true;
+}
+// Start the target-specific workflow.
+function init() {
+    var filename = DEBUGGER.getOption("OUTFILE"), maximum = DEBUGGER.getOption("MAX_OUTPUT");
+    need(typeof filename == "string" && filename.length > 0, "OUTFILE must be nonempty");
+    need(typeof maximum == "number" && maximum % 1 == 0 && maximum >= 0x100 && maximum <= 0x10000000,
+        "MAX_OUTPUT must be an integer from 0x100 to 0x10000000");
+    var image = DotNet.open(false), owner = 0, compressor = 0, i, main = null, initializer = null, decoder = null;
+    for (i = 1; i < image.types.length; i++) {
+        if (DotNet.stringIs(image.types[i].ns, "Sixxpack") && DotNet.stringIs(image.types[i].name, "stub")) {
+            need(owner == 0, "ambiguous stub type"); owner = i;
+        }
+        if (DotNet.stringIs(image.types[i].ns, "Sixxpack") && DotNet.stringIs(image.types[i].name, "Compressor")) {
+            need(compressor == 0, "ambiguous compressor type"); compressor = i;
+        }
+    }
+    need(owner != 0 && compressor != 0, "missing Sixxpack loader types");
+    for (i = 1; i < image.methods.length; i++) {
+        var method = image.methods[i];
+        if (method.owner == owner && DotNet.stringIs(method.name, "Main")) { need(main == null, "ambiguous Main"); main = method; }
+        if (method.owner == owner && DotNet.stringIs(method.name, ".cctor")) { need(initializer == null, "ambiguous initializer"); initializer = method; }
+        if (method.owner == compressor && DotNet.stringIs(method.name, "Decompress")) { need(decoder == null, "ambiguous decoder"); decoder = method; }
+    }
+    need(main != null && initializer != null && decoder != null, "incomplete loader");
+    need(DotNet.read(image.cli + 0x14, 4) == 0x06000000 + main.rid && exactBody(main, SIXXPACK_MAIN) &&
+        exactBody(decoder, SIXXPACK_DECODER), "unsupported Sixxpack loader CIL");
+    need(initializer.length == 0x0b && initializer.il.length == 3 && initializer.il[0].op == 0x20 &&
+        initializer.il[1].op == 0x80 && initializer.il[2].op == 0x2a, "unsupported overlay initializer");
+    var field = DotNet.fieldToken(initializer.il[1].value);
+    need(image.fields[field].owner == owner && DotNet.stringIs(image.fields[field].name, "orig"), "initializer does not select overlay field");
+    var offset = initializer.il[0].value, rawEnd = image.headerEnd;
+    for (i = 0; i < image.sections.length; i++) {
+        var end = image.sections[i].raw + image.sections[i].rawSize;
+        if (end > rawEnd) rawEnd = end;
+    }
+    need(offset >= rawEnd && offset <= Binary.size() - 0x12, "overlay lies inside PE or outside file");
+    var compressed = Binary.slice(offset, Binary.size() - offset);
+    need(compressed != null && compressed.read(9, 4) == 0 && compressed.read(5, 4) >= 0x100 &&
+        compressed.read(5, 4) <= maximum, "unsupported LZMA output extent");
+    var result = compressed.decompressLzma(maximum);
+    need(result != null && result.size() == compressed.read(5, 4) && result.isPE(), "invalid Sixxpack LZMA payload");
+    var info = result.assemblyInfo();
+    need(info != null && info.entryToken != 0 && !result.isNetTypePresent("Sixxpack", "stub"), "payload lacks its original managed entry");
+    need(result.save(filename), "cannot save output");
+    DEBUGGER.log("Sixxpack .NET wrote " + filename + " (" + result.size() + " bytes)");
+}
+
+var SIXXPACK_MAIN = "280400000a0a0614fe0602000006730500000a6f0600000ade0326de00178d010000010b071602a2730700000a0c280800000a280800000a1f5c6f0900000a17586f0a00000a1917730b00000a0d097e010000046a6f0c00000a096f0d00000a7e010000046a59d48d1300000113040911041611048e69280e00000a6f0f00000a260811041611048e696f1000000a08166a166f1100000a26730600000613051105086f0500000613061106281200000a130711076f1300000a14076f1400000a26de122611076f1300000a14146f1400000a26de002a";
+var SIXXPACK_DECODER = "730700000a0a1b8d130000010b0307161b6f0f00000a1b2e0b7213000070731e00000a7a73420000060c08076f48000006166a0d1613042b2d036f1f00000a13051105162f0b7213000070731e00000a7a091105d26e1e11045a1f3f5f62600d11041758130411041e32ce036f0d00000a036f2000000a591306080306110609146f47000006066f2100000a2a";

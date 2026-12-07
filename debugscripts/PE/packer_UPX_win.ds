@@ -1,0 +1,853 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Execute Windows UPX stubs and rebuild their original PE image.
+ * Selects x86, x64, ARM32 WinCE or ARM64 from the PE machine field.
+ * Validated layouts: classic x86/x64, x64 EXEs without a relocation loop,
+ * and UPX 5.2.1 A32/A64 Windows stubs,
+ * plus UPX 1.25-3.04 legacy x86 stubs that apply no relocation records
+ * and Advanced UPX Scrammbler-style multi-stage encrypted stubs.
+ * Thumb patterns are recognized, but full Thumb execution is unsupported
+ * by the current emulator. See README.md and README_ARM.md for limits.
+ * Output is unpacked.exe in the HOST working directory: use external scratch.
+ */
+var OUTFILE = "unpacked.exe";
+var MAX_RELOCATIONS = 0x100000, MAX_STREAM_BYTES = 0x1000000;
+var machine = 0, family = "", wordSize = 0, thumbStub = false;
+var mainIsDLL = false, dllEntrylessReturn = false;
+var retainedDllHeader = null;
+var base = 0, imageSize = 0, imageEnd = 0, stubStart = 0, stubEnd = 0;
+var packedEntry = 0, captureAddress = 0, transferAddress = 0;
+var relocationTail = 0, literalPool = 0, originalEntry = 0;
+var normalizedBase = 0, unpackedLength = 0;
+var stream = null, streamAddress = 0, streamCursor = 0;
+var captured = 0, relocationsReady = false, saved = false;
+var originalEntryKnown = false, ausTarget = 0, ausOep = 0;
+var legacyNoRelocs = false;
+var sectionTableAddr = 0, sectionCount = 0;
+var UPX_PASSWORD = "";
+
+function getScriptInfo() {
+    return { name:  "UPX (Windows)", version: "1.6.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported UPX x86/x64 EXEs and DLLs, including TLS and entryless DLLs, UPX 1.25-3.04 legacy x86 stubs without relocation records, multi-stage encrypted aUS stubs, UPX Lock 1.0 encrypted loaders (dynamic output-section watch), plus ARM32 WinCE and ARM64 EXEs; rebuilds the PE image, imports, exports, TLS, and captured relocations. Password Protect UPX 0.30 dialog-gated variants are unpacked dynamically with a scripted password (UPX_PASSWORD option, hint-file default). Loader-host exes are reported as clean rejects with a precise reason.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_RELOCATIONS=0x100000; MAX_STREAM_BYTES=0x1000000;';
+}
+
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_RELOCATIONS = DEBUGGER.getOption("MAX_RELOCATIONS");
+    MAX_STREAM_BYTES = DEBUGGER.getOption("MAX_STREAM_BYTES");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
+        throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+    if (typeof MAX_RELOCATIONS != "number" || MAX_RELOCATIONS % 1 || MAX_RELOCATIONS < 1 || MAX_RELOCATIONS > 1048576)
+        throw "MAX_RELOCATIONS must be an integer from 1 to 1048576";
+    if (typeof MAX_STREAM_BYTES != "number" || MAX_STREAM_BYTES % 1 || MAX_STREAM_BYTES < 1 || MAX_STREAM_BYTES > 16777216)
+        throw "MAX_STREAM_BYTES must be an integer from 1 to 16777216";
+    if (!PE.isPE()) throw "expected a Windows PE image";
+    machine = PE.getMachine();
+    if (machine == 0x14c) { family = "x86"; wordSize = 4; }
+    else if (machine == 0x8664) { family = "x86"; wordSize = 8; }
+    else if (machine == 0x1c0 || machine == 0x1c2) { family = "arm32"; wordSize = 4; }
+    else if (machine == 0xaa64) { family = "arm64"; wordSize = 8; }
+    else throw "unsupported Windows PE machine " + hex(machine);
+    // Section names are unreliable: scramblers rename UPX0/UPX1 (aUSv0.5,
+    // JeyJey, UPX Lock, ...). Genuineness is enforced by the stub signatures
+    // in locateX86() instead of by the section table.
+    DEBUGGER.create(created);
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry);
+    DEBUGGER.onExit(function () { if (!saved) throw "UPX stub never reached its final transfer"; });
+}
+
+function needImage(address, size) {
+    if (size <= 0 || address < base || address > imageEnd - size)
+        throw "UPX metadata points outside the main image";
+}
+
+function imageU8(address) {
+    needImage(address, 1);
+    return DEBUGGER.readU8(address);
+}
+
+function imageU16(address) {
+    needImage(address, 2);
+    return DEBUGGER.readU16(address);
+}
+
+function imageU32(address) {
+    needImage(address, 4);
+    return DEBUGGER.readU32(address);
+}
+
+function findStub(pattern) {
+    return DEBUGGER.findSignature(pattern, packedEntry, stubEnd - packedEntry);
+}
+
+function atEntry() {
+    base = DEBUGGER.imageBase();
+    packedEntry = DEBUGGER.ip();
+    if (DEBUGGER.pointerSize() != wordSize) throw "execution width does not match the PE machine";
+    var nt = base + DEBUGGER.readU32(base + 0x3c);
+    var optional = nt + 24;
+    imageSize = DEBUGGER.readU32(optional + 56);
+    imageEnd = base + imageSize;
+    if (imageSize < 4096 || imageSize > 268435456 || imageEnd > 9007199254740991)
+        throw "unsupported PE image size or address precision";
+    needImage(nt, 24);
+    needImage(optional, wordSize == 8 ? 160 : 144);
+    mainIsDLL = (imageU16(nt + 22) & 0x2000) != 0;
+    if (imageU16(optional) != (wordSize == 8 ? 0x20b : 0x10b)) throw "invalid PE optional header";
+    if (family == "arm32" && imageU16(optional + 68) != 9)
+        throw "ARM32 sample requires Windows CE subsystem 9";
+    var count = imageU16(nt + 6);
+    var sections = optional + imageU16(nt + 20);
+    sectionCount = count;
+    sectionTableAddr = sections;
+    if (!count || count > 96) throw "unsupported PE section table";
+    needImage(sections, count * 40);
+    var i = 0;
+    while (i < count) {
+        var section = sections + i * 40;
+        var start = base + imageU32(section + 12);
+        var size = imageU32(section + 8);
+        var raw = imageU32(section + 16);
+        if (raw > size) size = raw;
+        if (packedEntry >= start && packedEntry < start + size) {
+            // The entry must sit in the section that carries the stub; its
+            // name is irrelevant because scramblers rename it.
+            stubStart = start;
+            stubEnd = start + size;
+        }
+        i++;
+    }
+    if (!stubStart || stubEnd > imageEnd) throw "invalid UPX stub bounds";
+    if (family == "x86") {
+        // Every genuine UPX layout (classic, legacy 1.25-3.04, scrambler,
+        // UPX Lock, password-dialog, redirector wrappers) decompresses into
+        // a virtual-only section (raw size 0, virtual size > 0).  An image
+        // without one is an already-unpacked companion or a plain binary;
+        // without this guard the loose legacy whole-image tail fallback
+        // false-positives on ordinary application code and the emulation
+        // then runs the app to its exit ("UPX stub never reached its final
+        // transfer").  x86-only: the legacy fallback is x86-only too.
+        if (wordSize == 4) {
+            var virtualOnly = false;
+            var vi = 0;
+            while (vi < sectionCount) {
+                var vsize = imageU32(sectionTableAddr + vi * 40 + 8);
+                var rsize = imageU32(sectionTableAddr + vi * 40 + 16);
+                if (rsize == 0 && vsize > 0) { virtualOnly = true; break; }
+                vi++;
+            }
+            if (!virtualOnly) {
+                var host = loaderHostNote();
+                if (host) throw "host loader exe (imports packed sibling " + host + "), not UPX-packed itself";
+                throw "not packed by UPX (no virtual-only output section; already-unpacked or companion image)";
+            }
+        }
+        if (wordSize == 4 && tryRedirectorWrapper()) {
+            DEBUGGER.clearRelocations();
+            return;
+        }
+        if (wordSize == 4 && tryAusDecryptor()) {
+            DEBUGGER.clearRelocations();
+            return;
+        }
+        locateX86();
+    }
+    else {
+        if (packedEntry % 4) throw "invalid ARM UPX initial instruction alignment";
+        if (family == "arm64") locateArm64();
+        else locateArm32();
+    }
+    prepareDllTls();
+    DEBUGGER.clearRelocations();
+    if (captureAddress)
+        DEBUGGER.setBreakpointOnce(captureAddress, captureRelocations);
+    if (transferAddress)
+        DEBUGGER.setBreakpointOnce(transferAddress, saveUnpacked);
+}
+
+function locateX86() {
+    var pattern = wordSize == 4 ?
+        "8D 5E FC 31 C0 8A 07 47 09 C0 74 ?? 3C EF" :
+        "48 8D 5E FC 31 C0 8A 07 48 FF C7 09 C0 74 ?? 3C EF";
+    var loop = findStub(pattern);
+    if (loop == null) {
+        if (wordSize == 8 && locateX64WithoutRelocations()) return;
+        if (locateLegacyX86()) return;
+        if (tryUpxLock()) return;
+        if (DEBUGGER.findSignature("44 69 61 6c 6f 67 42 6f 78 49 6e 64 69 72 65 63 74 50 61 72 61 6d 41",
+                                   packedEntry, 512) != null)
+            if (tryPasswordDialog()) return;
+        var host = loaderHostNote();
+        if (host) throw "host loader exe (imports packed sibling " + host + "), not UPX-packed itself";
+        throw "unsupported x86 UPX relocation stub";
+    }
+    var branch = loop + (wordSize == 4 ? 11 : 14);
+    var displacement = imageU8(branch);
+    if (displacement >= 128) displacement -= 256;
+    relocationTail = branch + 1 + displacement;
+    if (relocationTail <= loop || relocationTail >= stubEnd) throw "invalid x86 UPX relocation branch";
+    var tail = DEBUGGER.findSignature("83 EC 80 E9", relocationTail, stubEnd - relocationTail);
+    if (tail == null && wordSize == 8 && mainIsDLL) {
+        // The x64 DLL stub restores DllMain's saved R8/RDX/RCX arguments
+        // between its stack cleanup and the same relative E9 handoff.
+        tail = DEBUGGER.findSignature("48 83 EC 80 4C 8B 44 24 18 48 8B 54 24 10 48 8B 4C 24 08 E9",
+                                      relocationTail, stubEnd - relocationTail);
+        if (tail != null) transferAddress = tail + 19;
+    } else if (tail != null) transferAddress = tail + 3;
+    if (tail == null && mainIsDLL) {
+        var returning = wordSize == 4 ? "83 EC 80 31 C0 40 C2 0C 00" : "48 83 EC 80 6A 01 58 C3";
+        tail = DEBUGGER.findSignature(returning, relocationTail, stubEnd - relocationTail);
+        if (tail != null) {
+            if (DEBUGGER.findSignature(returning,tail+1,stubEnd-tail-1)!=null) throw "ambiguous UPX DLL return tail";
+            dllEntrylessReturn = true;
+            transferAddress = tail + (wordSize == 4 ? 3 : 4);
+        }
+    }
+    if (tail == null) throw "unsupported x86 UPX final jump";
+    // Capture after LEA initializes the relocation cursor, before its first read.
+    captureAddress = loop + (wordSize == 4 ? 3 : 4);
+}
+
+function locateX64WithoutRelocations() {
+    if (mainIsDLL) return false;
+    var optional = base + imageU32(base + 0x3c) + 24;
+    if (imageU32(optional + 108) <= 5 || imageU32(optional + 152) || imageU32(optional + 156))
+        return false;
+
+    // The empty import record branches straight to stack cleanup and the
+    // VirtualProtect setup. This UPX layout skips the relocation decoder.
+    var imports = findStub("8B 07 09 C0 74 ?? 8B 5F 04 48 8D 8C 30");
+    if (imports == null) return false;
+    var skip = imageU8(imports + 5);
+    var cleanup = imports + 6 + skip;
+    if (skip < 7 || skip >= 128 || cleanup > stubEnd - 7 ||
+        DEBUGGER.findSignature("48 83 C4 28 48 8B 2D", cleanup, 7) != cleanup)
+        return false;
+
+    var tailPattern = "5D 5F 5E 5B 48 8D 44 24 80 6A 00 48 39 C4 75 F9 48 83 EC 80 E9";
+    var tail = DEBUGGER.findSignature(tailPattern, cleanup, stubEnd - cleanup);
+    if (tail == null || tail + 25 > stubEnd ||
+        DEBUGGER.findSignature(tailPattern, tail + 1, stubEnd - tail - 1) != null)
+        return false;
+
+    var jump = tail + 20;
+    var target = jump + 5 + tlsSigned(imageU32(jump + 1));
+    for (var i = 0; i < sectionCount; i++) {
+        var section = sectionTableAddr + i * 40;
+        var start = base + imageU32(section + 12);
+        var size = imageU32(section + 8);
+        if (imageU32(section + 16) != 0 || target < start || target >= start + size ||
+            target >= stubStart)
+            continue;
+        legacyNoRelocs = true;
+        relocationsReady = true;
+        normalizedBase = base;
+        transferAddress = jump;
+        return true;
+    }
+    return false;
+}
+
+
+// UPX Lock 1.0 wraps UPX in an encrypted delta-loader: pushad; call $+5;
+// pop ebp; sub ebp, image_base delta; pushad; call the decryptor chain;
+// popad, then encrypted bytes until the classic stub is rebuilt and jumps
+// into the virtual-only output section.  Follow it dynamically exactly like
+// the redirector wrapper: first execution in the output section is the OEP.
+// The image is relocation-stripped, so an empty relocation set is emitted.
+function tryUpxLock() {
+    if (DEBUGGER.findSignature("60 e8 00 00 00 00 5d 81 ed ?? ?? ?? ?? 60 e8 ?? ?? ?? ?? 61",
+                               packedEntry, 32) == null) return false;
+    if (mainIsDLL) return false;
+    var i = 0;
+    while (i < sectionCount) {
+        var section = sectionTableAddr + i * 40;
+        var start = base + imageU32(section + 12);
+        var size = imageU32(section + 8);
+        var raw = imageU32(section + 16);
+        if (raw == 0 && size > 0 && !(packedEntry >= start && packedEntry < start + size) && start > base) {
+            DEBUGGER.log("UPX Lock 1.0: execute watch on output section " + start + "-" + (start + size));
+            DEBUGGER.setHardwareBreakpoint(start, redirOutputExec, 0, size);
+            return true;
+        }
+        i++;
+    }
+    return false;
+}
+
+// Password Protect UPX 0.30 gates the UPX stub behind a modal password
+// dialog: the entry (resource section) resolves GetDlgItemTextA and only
+// decrypts UPX1 (RC4 over the stub section) when the right password is
+// entered.  Headless: hook GetDlgItemTextA to script the password (the
+// tuts4you sample ships a hint file naming it; override with the
+// UPX_PASSWORD option), then watch the virtual output section exactly like
+// the UPX Lock path: first execution there after decryption is the OEP.
+function upxPasswordHook(call) {
+    var pw = UPX_PASSWORD, i = 0;
+    while (i < pw.length) { DEBUGGER.writeU8(call.args[2] + i, pw.charCodeAt(i) & 0xff); i++; }
+    DEBUGGER.writeU8(call.args[2] + pw.length, 0);
+    DEBUGGER.log("password-dialog UPX: supplied scripted password '" + pw + "'");
+    return pw.length;
+}
+// The engine does not drive an emulated dialog proc, so GetDlgItemTextA is
+// never reached: intercept DialogBoxIndirectParamA itself, plant the
+// password in the stub's own frame (its KSA reads the GetDlgItemTextA
+// buffer at ebp-0x60), and answer IDOK.
+function upxDialogHook(call) {
+    var pw = UPX_PASSWORD, ebp = DEBUGGER.reg("ebp"), i = 0;
+    while (i < pw.length) { DEBUGGER.writeU8(ebp - 0x60 + i, pw.charCodeAt(i) & 0xff); i++; }
+    DEBUGGER.writeU8(ebp - 0x60 + pw.length, 0);
+    DEBUGGER.log("password-dialog UPX: dialog bypassed with scripted password '" + pw + "'");
+    return 1;
+}
+function tryPasswordDialog() {
+    if (mainIsDLL) return false;
+    UPX_PASSWORD = DEBUGGER.getOption("UPX_PASSWORD");
+    if (typeof UPX_PASSWORD != "string" || !UPX_PASSWORD.length) UPX_PASSWORD = "teddy";
+    DEBUGGER.hookApi("user32.dll!GetDlgItemTextA", 4, upxPasswordHook, "winapi");
+    DEBUGGER.hookApi("user32.dll!DialogBoxIndirectParamA", 5, upxDialogHook, "winapi");
+    var i = 0;
+    while (i < sectionCount) {
+        var section = sectionTableAddr + i * 40;
+        var start = base + imageU32(section + 12);
+        var size = imageU32(section + 8);
+        var raw = imageU32(section + 16);
+        if (raw == 0 && size > 0 && !(packedEntry >= start && packedEntry < start + size) && start > base) {
+            DEBUGGER.log("password-dialog UPX: execute watch on output section " + start + "-" + (start + size));
+            DEBUGGER.setHardwareBreakpoint(start, redirOutputExec, 0, size);
+            return true;
+        }
+        i++;
+    }
+    return false;
+}
+
+// Some unpackmes ship a tiny host exe that imports the actually-packed DLL
+// (e.g. tuts4you "UPX 3.00 (DLL)").  The host itself is not packed; report
+// which non-system sibling it imports so triage can point at the DLL.
+function loaderHostNote() {
+    if (wordSize != 4) return null;
+    var opt = base + imageU32(base + 0x3c) + 24;
+    var rva = imageU32(opt + 96 + 8);
+    var size = imageU32(opt + 96 + 12);
+    if (!rva || !size) return null;
+    var at = base + rva;
+    var end = at + size;
+    while (at + 20 <= end) {
+        var nameRva = imageU32(at + 12);
+        if (!nameRva) break;
+        var name = "";
+        var p = base + nameRva;
+        while (imageU8(p)) { name += String.fromCharCode(imageU8(p)); p++; }
+        var lower = name.toLowerCase();
+        var known = ["kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "gdi32.dll",
+                     "advapi32.dll", "shell32.dll", "shlwapi.dll", "ole32.dll", "oleaut32.dll",
+                     "comdlg32.dll", "comctl32.dll", "winmm.dll", "msvcrt.dll", "ws2_32.dll",
+                     "version.dll", "rpcrt4.dll", "secur32.dll", "crypt32.dll", "wininet.dll",
+                     "iphlpapi.dll", "psapi.dll", "imagehlp.dll", "dbghelp.dll", "setupapi.dll",
+                     "userenv.dll", "imm32.dll", "mpr.dll", "lz32.dll", "wintrust.dll",
+                     "mfc42.dll", "mfc42u.dll", "oledlg.dll", "winspool.drv", "dwmapi.dll"];
+        var isKnown = false;
+        var k = 0;
+        while (k < known.length) { if (lower == known[k]) { isKnown = true; break; } k++; }
+        if (!isKnown) return name;
+        at += 20;
+    }
+    return null;
+}
+
+// UPX$hit / UPXMutanter wrap the packer in a 24-byte self-decrypting
+// stack-swap redirector living in the entry (resource) section; the real
+// UPX stub is only decrypted at runtime, so static location cannot work.
+// Instead arm an execute watch over the empty virtual-only destination
+// section (classic UPX0 role): the first execution there is the stub's
+// final transfer landing at the original entry.  These wrappers apply no
+// relocation records (legacy-style), so an empty relocation set is emitted.
+function tryRedirectorWrapper() {
+    if (DEBUGGER.findSignature("94 ?? ?? ?? ?? ?? b9 ?? 00 00 00 80 34 0c ?? e2 fa 94 90 90 90 ff e0",
+                               packedEntry, 64) == null) return false;
+    if (mainIsDLL) return false;
+    var i = 0;
+    while (i < sectionCount) {
+        var section = sectionTableAddr + i * 40;
+        var start = base + imageU32(section + 12);
+        var size = imageU32(section + 8);
+        var raw = imageU32(section + 16);
+        if (raw == 0 && size > 0 && !(packedEntry >= start && packedEntry < start + size) && start > base) {
+            DEBUGGER.log("UPX redirector wrapper: execute watch on output section " + start + "-" + (start + size));
+            DEBUGGER.setHardwareBreakpoint(start, redirOutputExec, 0, size);
+            return true;
+        }
+        i++;
+    }
+    return false;
+}
+
+function redirOutputExec() {
+    originalEntry = DEBUGGER.ip();
+    originalEntryKnown = true;
+    legacyNoRelocs = true;
+    relocationsReady = true;
+    normalizedBase = base;
+    saveUnpacked();
+}
+
+// Advanced UPX Scrammbler wraps a UPX stub in a multi-stage self-decrypting
+// envelope: two XOR loops in the entry section, then in-stub rolling-XOR
+// stages, an rdtsc/PEB->BeingDebugged anti-debug check, and an indirect
+// "jmp eax" OEP transfer.  The stages decrypt in place at runtime, so this
+// handler follows them with chained breakpoints instead of static patterns:
+// after the entry loops, after each decryptor, and finally at the transfer.
+function tryAusDecryptor() {
+    if (DEBUGGER.findSignature("B8 ?? ?? ?? ?? B9 ?? ?? ?? ?? 80 34 08 ?? E2 FA EB 03",
+                               packedEntry, stubEnd - packedEntry) == null) return false;
+    if (mainIsDLL) return false;
+    DEBUGGER.log("Advanced UPX Scrammbler: following multi-stage decryptor");
+    DEBUGGER.setBreakpointOnce(packedEntry + 0x26, ausAfterLoops);
+    return true;
+}
+
+function ausFind(sig) {
+    return DEBUGGER.findSignature(sig, ausTarget, imageEnd - ausTarget);
+}
+
+function ausAfterLoops() {
+    ausTarget = imageU32(packedEntry + 1);
+    var s3 = ausFind("33 C9 B8 ?? ?? ?? ?? 80 30 ?? 30 08 81 F1 ?? ?? ?? ?? 40 41 80 78 F1 61 75 ??");
+    if (s3 == null) throw "unsupported aUS stage-3 decryptor";
+    DEBUGGER.setBreakpointOnce(s3 + 0x1a, ausAfterStage3);
+}
+
+function ausAfterStage3() {
+    var s4 = ausFind("BA ?? ?? ?? ?? 33 C9 B8 ?? ?? ?? ?? 80 30 ?? 30 08 81 F1 ?? ?? ?? ?? 40 41 4A 75 ??");
+    if (s4 == null) throw "unsupported aUS stage-4 decryptor";
+    DEBUGGER.setBreakpointOnce(s4 + 0x30, ausAfterStage4);
+}
+
+function ausAfterStage4() {
+    var tr = ausFind("32 C1 2A C1 84 C9 74 ?? C1 C0 08");
+    if (tr == null) throw "unsupported aUS OEP transfer";
+    DEBUGGER.setBreakpointOnce(tr + 0xb, ausTransfer);
+}
+
+function ausTransfer() {
+    var oep = DEBUGGER.reg("a");
+    if (!oep) oep = DEBUGGER.reg("ax");
+    if (!oep) oep = DEBUGGER.reg("eax");
+    if (oep < base || oep >= imageEnd) throw "aUS OEP lies outside the image";
+    ausOep = oep;
+    DEBUGGER.log("aUS OEP=" + hex(oep));
+    DEBUGGER.setHardwareBreakpoint(oep, ausAtOep);
+}
+
+function ausAtOep() {
+    originalEntry = ausOep;
+    originalEntryKnown = true;
+    legacyNoRelocs = true;
+    relocationsReady = true;
+    normalizedBase = base;
+    saveUnpacked();
+}
+
+// UPX 1.25 through 3.04 apply no relocation records in their Windows stubs:
+// the image is decompressed and its imports fixed up in place, then the stub
+// jumps straight to the original entry.  Recognize the two final-transfer
+// layouts and skip relocation capture for them.
+function locateLegacyX86() {
+    if (wordSize != 4) return false;
+    var tail = findStub("61 8D 44 24 80 6A 00 39 C4 75 FA 83 EC 80 E9");
+    var at = 0;
+    if (tail != null) at = tail + 14;
+    else {
+        tail = findStub("FF 96 ?? ?? ?? ?? 61 E9");
+        if (tail != null) at = tail + 7;
+    }
+    if (at == 0) at = findLegacyGenericTail();
+    if (at == 0) {
+        // The entry section may hold only a redirector (Password Protect UPX
+        // 0.30, ...): retry across the whole image and adopt the section that
+        // actually carries the UPX tail as the stub bounds.
+        tail = DEBUGGER.findSignature("61 8D 44 24 80 6A 00 39 C4 75 FA 83 EC 80 E9",
+                                      packedEntry, imageEnd - packedEntry);
+        if (tail != null) off = 14;
+        else {
+            tail = DEBUGGER.findSignature("FF 96 ?? ?? ?? ?? 61 E9",
+                                          packedEntry, imageEnd - packedEntry);
+            if (tail != null) off = 7;
+        }
+        if (tail == null) return false;
+        if (!adoptStubSection(tail)) return false;
+        at = tail + off;
+    }
+    if (mainIsDLL) throw "unsupported legacy UPX DLL stub";
+    // Require the legacy import-fixup loop before the tail so random byte
+    // sequences cannot be mistaken for a UPX final transfer.
+    var marker = DEBUGGER.findSignature("2C E8 3C 01", packedEntry, tail - packedEntry);
+    if (marker == null) return false;
+    legacyNoRelocs = true;
+    relocationsReady = true;
+    normalizedBase = base;
+    transferAddress = at;
+    captureAddress = 0;
+    return true;
+}
+
+// Scramblers shuffle the final transfer (extra jumps, no popa, jump-in
+// mid-instruction).  Generic fallback: take the last legacy import call
+// (FF 96 disp32) and scan a small window after it for a relative E9 whose
+// target lands inside the unpacked image below the stub.
+function findLegacyGenericTail() {
+    var call = -1, pos = packedEntry;
+    while (pos + 6 <= stubEnd) {
+        var m = DEBUGGER.findSignature("FF 96 ?? ?? ?? ??", pos, stubEnd - pos);
+        if (m == null) break;
+        call = m;
+        pos = m + 1;
+    }
+    if (call < 0) return 0;
+    var end = call + 0x30;
+    if (end > stubEnd - 4) end = stubEnd - 4;
+    var p = call + 6;
+    while (p < end) {
+        if (imageU8(p) == 0xE9) {
+            var d = imageU32(p + 1);
+            if (d >= 2147483648) d -= 4294967296;
+            var t = p + 5 + d;
+            if (t > base && t < stubStart) return p;
+        }
+        p++;
+    }
+    return 0;
+}
+
+function adoptStubSection(address) {
+    var i = 0;
+    while (i < sectionCount) {
+        var section = sectionTableAddr + i * 40;
+        var start = base + imageU32(section + 12);
+        var size = imageU32(section + 8);
+        var raw = imageU32(section + 16);
+        if (raw > size) size = raw;
+        if (address >= start && address < start + size) {
+            stubStart = start;
+            stubEnd = start + size;
+            return stubEnd <= imageEnd;
+        }
+        i++;
+    }
+    return false;
+}
+
+function locateArm32() {
+    var loop = findStub("04 00 49 E2 01 30 D1 E4 00 00 53 E3 ?? ?? ?? 0A F0 00 53 E3");
+    var end = findStub("FF 4F BD E8 20 F0 9F E5 0C F0 9F E5");
+    if (loop != null && end != null) {
+        if (loop % 4 || end % 4) throw "unaligned ARM UPX A32 instructions";
+        captureAddress = loop + 4;
+        transferAddress = end + 4;         // LDR pc,ENTR.
+    } else {
+        loop = findStub("42 46 11 1F 03 78 01 30 00 2B ?? D0 F0 2B");
+        end = findStub("FF 4F BD E8 20 C0 9F E5 1C FF 2F E1");
+        if (loop == null || end == null || loop % 2 || end % 4)
+            throw "unsupported ARM32 UPX relocation or final-transfer stub";
+        thumbStub = true;
+        captureAddress = loop + 4;
+        transferAddress = end + 8;         // BX ip, preserving the original state bit.
+    }
+    literalPool = end + 12;
+    needImage(literalPool, 36);
+    normalizedBase = imageU32(literalPool + 8);
+    unpackedLength = imageU32(literalPool + 12);
+}
+
+function locateArm64() {
+    var loop = findStub("76 12 00 D1 A9 16 40 38 ?? ?? ?? 34 3F BD 03 71");
+    var end = findStub("F3 53 41 A9 FD 7B C2 A8 ?? ?? ?? 17");
+    var cache = findStub("00 00 80 92 E1 03 13 AA 91 00 00 10 30 02 40 B9 02 7E 40 93 02 00 00 14");
+    if (loop == null || end == null || cache == null || loop % 4 || end % 4 || cache % 4)
+        throw "unsupported ARM64 UPX relocation, cache, or final-jump stub";
+    captureAddress = loop + 4;
+    transferAddress = end + 8;
+    unpackedLength = imageU32(cache + 24);
+    var branch = imageU32(transferAddress);
+    var immediate = branch % 67108864;
+    if (branch - immediate != 0x14000000) throw "ARM64 final transfer is not B imm26";
+    if (immediate >= 33554432) immediate -= 67108864;
+    originalEntry = transferAddress + immediate * 4;
+}
+
+function streamValue(width) {
+    if (stream == null || streamCursor < 0 || streamCursor > stream.size() - width)
+        throw "truncated UPX relocation stream";
+    var value = stream.read(streamCursor, width);
+    streamCursor += width;
+    return value;
+}
+
+function addSite(offset, type) {
+    var rva = normalizedBase - base + offset;
+    var width = type == 10 ? 8 : type == 3 ? 4 : 2;
+    if (rva < 0 || rva > imageSize - width) throw "UPX relocation lies outside the image";
+    if (captured >= MAX_RELOCATIONS) throw "UPX relocation count exceeds the sample limit";
+    DEBUGGER.addRelocation(rva, type);
+    captured++;
+}
+
+function decodeWordList(type) {
+    while (true) {
+        var offset = streamValue(4);
+        if (!offset) return;
+        addSite(offset, type);
+    }
+}
+
+function x86WordLoop(address) {
+    var bytes = [0xa9, 0x66, 0x01, 0x0c, 0x07, 0xad, 0x09, 0xc0, 0x75, 0xf7];
+    var i = 0;
+    while (i < 10) {
+        if (imageU8(address + i) != bytes[i]) throw "unsupported x86 UPX 16-bit relocation loop";
+        i++;
+    }
+}
+
+function decodeX86WordLists() {
+    if (wordSize != 4 || imageU8(relocationTail) != 0x87) return;
+    var exchange = imageU8(relocationTail + 1);
+    if (exchange != 0xfe && exchange != 0xf7) return;
+    if (imageU8(relocationTail + 2) != 0x8d || imageU8(relocationTail + 3) != 0x8f)
+        throw "unsupported x86 UPX 16-bit relocation setup";
+    var code = relocationTail + 8;
+    var lists = 0;
+    if (imageU8(code) == 0xa9) {
+        x86WordLoop(code);
+        decodeWordList(2);
+        code += 10;
+        lists++;
+    }
+    if (imageU8(code) == 0xc1 && imageU8(code + 1) == 0xe9 && imageU8(code + 2) == 0x10) {
+        x86WordLoop(code + 3);
+        decodeWordList(1);
+        lists++;
+    }
+    if (!lists) throw "x86 UPX 16-bit relocation setup has no recognized list";
+}
+
+function readArmMetadata() {
+    var arm64 = family == "arm64";
+    if (unpackedLength < 4 || unpackedLength > imageEnd - normalizedBase)
+        throw "invalid ARM UPX uncompressed payload length";
+    var footer = normalizedBase + unpackedLength - 4;
+    var extraOffset = imageU32(footer);
+    if (extraOffset >= unpackedLength - 4) throw "invalid ARM UPX extra-info footer";
+    var original = normalizedBase + extraOffset;
+    needImage(original, arm64 ? 264 : 248);
+    if (imageU32(original) != 0x4550 || imageU16(original + 4) != machine)
+        throw "ARM UPX extra info does not contain the original PE header";
+    var optionalSize = imageU16(original + 20);
+    if (optionalSize != (arm64 ? 240 : 224)) throw "unsupported original ARM optional-header size";
+    var entryRva = imageU32(original + 24 + 16);
+    if (!arm64) originalEntry = imageU32(literalPool + 32);
+    if (originalEntry != base + entryRva) throw "ARM original entry disagrees with UPX metadata";
+    var sections = imageU16(original + 6);
+    if (!sections || sections > 96) throw "invalid original ARM section count";
+    var info = original + 24 + optionalSize + sections * 40;
+    var relativeStream = streamAddress - normalizedBase;
+    // An optional eight-byte import record precedes the relocation record.
+    if (info > footer - 5) throw "missing ARM UPX relocation metadata";
+    if (imageU32(info) != relativeStream) info += 8;
+    if (info > footer - 5 || imageU32(info) != relativeStream)
+        throw "ARM UPX relocation metadata does not match the executing stub";
+    if (footer - info != 5 && footer - info != 7) throw "unsupported ARM UPX extra-info layout";
+    var flags = imageU8(info + 4);
+    if (flags > 6 || flags % 2) throw "unsupported ARM UPX relocation-type flags";
+    if (arm64 && flags) throw "unexpected 16-bit relocation lists in Windows ARM64";
+    return flags;
+}
+
+function captureRelocations() {
+    var flags = 0;
+    if (family == "x86") {
+        // These aliases return the full EDI/ESI or RDI/RSI pointer values.
+        streamAddress = DEBUGGER.reg("di");
+        normalizedBase = DEBUGGER.reg("si");
+    } else {
+        streamAddress = DEBUGGER.reg(family == "arm64" ? "x21" : thumbStub ? "r0" : "r1");
+        var executingBase = DEBUGGER.reg(family == "arm64" ? "x19" : thumbStub ? "r2" : "r9");
+        if (family == "arm64") normalizedBase = executingBase;
+        else if (executingBase != normalizedBase) throw "ARM UPX relocation base disagrees with its literal pool";
+    }
+    needImage(normalizedBase, 1);
+    needImage(streamAddress, 1);
+    if (family != "x86") flags = readArmMetadata();
+    var limit = imageEnd - streamAddress;
+    if (limit > MAX_STREAM_BYTES) limit = MAX_STREAM_BYTES;
+    stream = DEBUGGER.read(streamAddress, limit);
+    if (stream == null || !stream.size()) throw "cannot read the UPX relocation stream";
+    streamCursor = 0;
+    var position = -4;
+    while (true) {
+        var delta = streamValue(1);
+        if (!delta) break;
+        if (delta >= 240) {
+            delta = (delta % 16) * 65536 + streamValue(2);
+            if (!delta) {
+                if (family == "arm32") throw "WinCE UPX stub cannot execute extended 32-bit relocation deltas";
+                delta = streamValue(4);
+            }
+        }
+        if (delta < 4) throw "invalid or overlapping UPX relocation delta";
+        position += delta;
+        addSite(position, wordSize == 8 ? 10 : 3);
+    }
+    if (family == "x86") decodeX86WordLists();
+    else {
+        if (flags >= 4) decodeWordList(2);
+        if (flags % 4 >= 2) decodeWordList(1);
+    }
+    if (DEBUGGER.relocationCount() != captured) throw "relocation collection rejected an entry";
+    DEBUGGER.setRelocationsComplete();
+    relocationsReady = true;
+    DEBUGGER.log("captured all " + captured + " UPX relocation entries (" + family + ")");
+}
+
+function saveUnpacked() {
+    if (legacyNoRelocs && DEBUGGER.relocationCount() == 0)
+        DEBUGGER.setRelocationsComplete();
+    if (dllEntrylessReturn) {
+        var retained = readOriginalDllHeader();
+        if (retained.entryRva != 0) throw "UPX return tail disagrees with original DLL entry";
+        DEBUGGER.writeU32(base+imageU32(base+0x3c)+24+16,0);
+        originalEntry = 0;
+    }
+    restoreDllTls();
+    if (!relocationsReady) throw "UPX reached its original entry before complete relocation recovery";
+    if (family == "x86" && !dllEntrylessReturn && !originalEntryKnown) {
+        var displacement = imageU32(transferAddress + 1);
+        if (displacement >= 2147483648) displacement -= 4294967296;
+        originalEntry = transferAddress + 5 + displacement;
+    }
+    // ARM32's tagged entry keeps its state bit in the rebuilt PE header.
+    var physicalEntry = family == "arm32" ? originalEntry - originalEntry % 2 : originalEntry;
+    if (!(mainIsDLL && dllEntrylessReturn && originalEntry == 0) && (physicalEntry < base || (originalEntryKnown ? physicalEntry >= imageEnd : physicalEntry >= stubStart) || (family == "arm64" && originalEntry % 4)))
+        throw "UPX original entry is outside the unpacked image";
+    if (thumbStub && DEBUGGER.reg("r12") != originalEntry) throw "ARM BX target disagrees with its original-entry literal";
+    var output = DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+    if (output == null || !output.save(OUTFILE)) throw "cannot save the rebuilt PE";
+    saved = true;
+    DEBUGGER.log("wrote " + OUTFILE + " (" + output.size() + " bytes), OEP=" + hex(originalEntry));
+    DEBUGGER.stop();
+}
+
+// UPX retains the original TLS directory and original PE extra-info header.
+// Capture before PETLSC invokes the restored application's TLS callbacks.
+var tlsWrapperDirectory=0, tlsWrapperHandler=0, tlsOriginalCallbacks=0;
+var tlsReadyAddress=0, tlsDirectoryField=0, tlsRestored=false;
+function tlsPointer(address){needImage(address,wordSize);return wordSize==8?DEBUGGER.readU64(address):DEBUGGER.readU32(address);}
+function tlsSigned(value){return value>=0x80000000?value-0x100000000:value;}
+function prepareDllTls(){
+ if(!mainIsDLL || family!="x86")return;
+ var optional=base+imageU32(base+0x3c)+24, directories=optional+(wordSize==8?112:96);
+ tlsDirectoryField=directories+72;needImage(tlsDirectoryField,8);
+ var rva=imageU32(tlsDirectoryField);if(!rva)return;
+ tlsWrapperDirectory=base+rva;needImage(tlsWrapperDirectory,wordSize==8?40:24);
+ var callbacks=tlsPointer(tlsWrapperDirectory+3*wordSize);if(!callbacks)return;
+ tlsWrapperHandler=tlsPointer(callbacks);if(!tlsWrapperHandler)return;
+ if(tlsPointer(callbacks+wordSize))throw "unsupported UPX TLS wrapper callback list";
+ var pattern=wordSize==4?
+  "8D 9E ?? ?? ?? ?? 8D BB ?? ?? ?? ?? 57 31 C0 AA 59 49 50 6A 01 53 FF D1":
+  "C6 05 ?? ?? ?? ?? FC 48 8D 8E ?? ?? ?? ?? 6A 01 5A 4D 31 C0 50 E8";
+ var at=findStub(pattern);if(at==null)throw "unsupported UPX DLL TLS dispatch";
+ if(DEBUGGER.findSignature(pattern,at+1,stubEnd-at-1)!=null)throw "ambiguous UPX DLL TLS dispatch";
+ var handler;
+ if(wordSize==4){
+  handler=base+imageU32(at+8)-1;tlsReadyAddress=at+22;
+  if(handler!=tlsWrapperHandler || imageU8(handler)!=0xeb || imageU8(handler+2)!=0x56 || imageU8(handler+3)!=0xbe || imageU8(handler+8)!=0xfc)
+   throw "unsupported UPX x86 TLS callback router";
+  tlsOriginalCallbacks=imageU32(handler+4);
+ }else{
+  handler=at+7+tlsSigned(imageU32(at+2));tlsReadyAddress=at+21;
+  if(handler!=tlsWrapperHandler || imageU8(handler)!=0xc3 || imageU8(handler+1)!=0x56 || imageU8(handler+2)!=0x48 || imageU8(handler+3)!=0x8d || imageU8(handler+4)!=0x35)
+   throw "unsupported UPX x64 TLS callback router";
+  tlsOriginalCallbacks=handler+9+tlsSigned(imageU32(handler+5));
+  if(tlsReadyAddress+5+tlsSigned(imageU32(tlsReadyAddress+1))!=handler)throw "UPX TLS call target disagrees with wrapper";
+ }
+ needImage(tlsOriginalCallbacks,wordSize);
+ if(tlsOriginalCallbacks>=stubStart)throw "UPX original TLS callbacks remain in the stub";
+ DEBUGGER.setBreakpointOnce(tlsReadyAddress,atDllTlsReady);
+}
+function tlsHeaderCandidate(header,expectedEntry){
+ if(header<normalizedBase || header>stubStart-(wordSize==8?264:248) || imageU16(header+4)!=machine || !(imageU16(header+22)&0x2000))return null;
+ var optional=header+24, size=wordSize==8?240:224, count=imageU16(header+6);
+ if(imageU16(header+20)!=size || imageU16(optional)!=(wordSize==8?0x20b:0x10b) || !count || count>96 || imageU32(optional+16)!=(expectedEntry?expectedEntry-base:0))return null;
+ var originalSize=imageU32(optional+56), directories=optional+(wordSize==8?112:96), info=optional+size+count*40;
+ if(!originalSize || originalSize>stubStart-base || info>stubStart-21)return null;
+ var relativeStream=streamAddress-normalizedBase, record=info;
+ if(imageU32(record)!=relativeStream)record+=8;
+ if(record>stubStart-11 || imageU32(record)!=relativeStream)return null;
+ var flags=imageU8(record+4);if(flags>6 || flags%2)return null;
+ var relativeHeader=header-normalizedBase, footer=0;
+ if(imageU32(record+5)==relativeHeader)footer=record+5;
+ if(imageU32(record+7)==relativeHeader){if(footer)return null;footer=record+7;}
+ if(!footer)return null;
+ var rva=imageU32(directories+72), amount=imageU32(directories+76), required=wordSize==8?40:24;
+ if(!rva){if(amount)return null;}
+ else if(rva>originalSize-required || (amount && amount<required) || amount>originalSize-rva)return null;
+ return {rva:rva,size:amount,imageSize:originalSize,entryRva:imageU32(optional+16)};
+}
+function readOriginalDllHeader(){
+ if(retainedDllHeader!=null)return retainedDllHeader;
+ if(!relocationsReady)throw "UPX TLS capture precedes complete relocation recovery";
+ var expected=dllEntrylessReturn?0:transferAddress+5+tlsSigned(imageU32(transferAddress+1));
+ var cursor=streamAddress+streamCursor, metadata=null, found=0, attempts=0;
+ while(cursor<stubStart-4){
+  var at=DEBUGGER.findSignature("50 45 00 00",cursor,stubStart-cursor);if(at==null)break;
+  if(++attempts>64)throw "too many UPX original-header candidates";
+  var candidate=tlsHeaderCandidate(at,expected);
+  if(candidate!=null){metadata=candidate;found++;}
+  cursor=at+4;
+ }
+ if(found!=1)throw "UPX original TLS header is absent or ambiguous";
+ retainedDllHeader=metadata;return metadata;
+}
+function restoreDllTls(){
+ if(!tlsWrapperDirectory || tlsRestored)return;
+ var metadata=readOriginalDllHeader();
+ if(!metadata.rva)throw "UPX wrapper TLS has no original TLS directory";
+ var directory=base+metadata.rva, start=tlsPointer(directory), end=tlsPointer(directory+wordSize), index=tlsPointer(directory+2*wordSize), callbacks=tlsPointer(directory+3*wordSize);
+ var wrapperStart=tlsPointer(tlsWrapperDirectory), wrapperEnd=tlsPointer(tlsWrapperDirectory+wordSize);
+ if(start<base || end<=start || end>base+metadata.imageSize || end-start!=wrapperEnd-wrapperStart ||
+    index!=tlsPointer(tlsWrapperDirectory+2*wordSize) || index<base || index>base+metadata.imageSize-4 ||
+    imageU32(directory+4*wordSize)!=imageU32(tlsWrapperDirectory+4*wordSize) ||
+    imageU32(directory+4*wordSize+4)!=imageU32(tlsWrapperDirectory+4*wordSize+4))
+  throw "UPX original TLS directory disagrees with wrapper metadata";
+ if(tlsOriginalCallbacks && callbacks!=tlsOriginalCallbacks)throw "UPX original TLS callback address disagrees with router";
+ if(callbacks){
+  var i=0;while(true){
+   if(i>64)throw "UPX original TLS callback list exceeds the supported limit";
+   if(callbacks+i*wordSize>base+metadata.imageSize-wordSize)throw "UPX original TLS callback list exceeds the image";
+   var callback=tlsPointer(callbacks+i*wordSize);if(!callback)break;
+   if(!tlsOriginalCallbacks || callback<base || callback>=base+metadata.imageSize)throw "invalid UPX original TLS callback target";
+   i++;
+  }
+ }
+ if(imageU32(tlsDirectoryField)!=tlsWrapperDirectory-base)throw "UPX changed its advertised TLS directory unexpectedly";
+ DEBUGGER.writeU32(tlsDirectoryField,metadata.rva);DEBUGGER.writeU32(tlsDirectoryField+4,metadata.size);tlsRestored=true;
+ DEBUGGER.log("restored original UPX DLL TLS metadata before application initialization");
+}
+function atDllTlsReady(){
+ if(wordSize==4 && DEBUGGER.reg("cx")!=tlsWrapperHandler)throw "UPX TLS router register disagrees with call";
+ if(wordSize==8 && DEBUGGER.reg("cx")!=base)throw "UPX TLS module argument disagrees with image";
+ saveUnpacked();
+}

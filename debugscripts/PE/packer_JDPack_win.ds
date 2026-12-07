@@ -1,0 +1,92 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute a recognized JDPack Windows unpacking stub and rebuild at its OEP.
+ * Generated output belongs in an external working directory.
+ */
+var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000;
+var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
+var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
+function getScriptInfo() {
+    return { name:  "JDPack (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported JDPack Windows PE32 files and rebuilds the restored PE image and imports.";
+}
+
+function getDefaultOptions() {
+ return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x100000;';
+}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
+ if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from 16 to 1048576";
+ if(!PE.isPE()) throw "expected a Windows PE image";
+ var machine=PE.getMachine();
+ if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported JDPack PE machine";
+ checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+}
+function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
+function earlyExit(){if(!saved) throw "JDPack target exited before its original entry was rebuilt";}
+function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "JDPack metadata outside image";}
+function u8(address){need(address,1);return DEBUGGER.readU8(address);}
+function u32(address){need(address,4);return DEBUGGER.readU32(address);}
+function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
+ var size=DEBUGGER.readU32(optional+56);
+ if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported JDPack image bounds";
+ imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "JDPack execution width mismatch";
+ sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid JDPack sections";need(table,sectionCount*40);
+ var i=0;while(i<sectionCount){var p=table+i*40;var amount=u32(p+8),raw=u32(p+16);if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);ends[i]=starts[i]+amount;names[i]=PE.getSectionName(i);
+ if(starts[i]<base || ends[i]>imageEnd || ends[i]<starts[i]) throw "invalid JDPack section range";
+ if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ locate();
+}
+function armEntry(address){
+ need(address,1);if(address==entry) throw "JDPack handoff points back to packed entry";
+ originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+}
+function saveOriginal(){
+ if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "JDPack did not reach its original entry";
+ var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+ if(dump==null || !dump.save(OUTFILE)) throw "cannot save JDPack rebuilt PE";
+ saved=true;DEBUGGER.log("JDPack wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+}
+/* Collection variants retain .text names. The executed loader signatures in
+ * locate(), followed by the actual restored-register handoff, identify the
+ * supported layout; a cosmetic section name is not required. */
+function checkFamily(){if(wordSize!=4)throw "expected a JDPack PE32 image";}
+var savedEax=0,slotWrites=0,pendingEntry=0;
+function locate(){
+ if(!stubStart || stubEnd-stubStart>MAX_SCAN_SIZE)throw "unsupported JDPack stub bounds";
+ var p=DEBUGGER.findSignature("8A 1E 32 C3 88 06 88 9D ?? ?? ?? ?? 46 E2 ??",entry,Math.min(0x100,stubEnd-entry));
+ if(p==null){
+  var frame=DEBUGGER.findSignature("60 E8 00 00 00 00 5D 8B D5",entry,Math.min(0x200,stubEnd-entry));
+  if(frame==null)throw "unsupported JDPack register-save prelude";
+  DEBUGGER.setHardwareBreakpoint(frame,watchSavedEntry,1);return;
+ }
+ DEBUGGER.setHardwareBreakpoint(p+15,decoded,1);
+}
+function watchSavedEntry(){
+ var stack=DEBUGGER.reg("esp");if(stack<4 || stack>0xffffffff)throw "invalid JDPack saved-register stack";
+ savedEax=stack-4;DEBUGGER.setWriteWatch(savedEax,4,savedEntryChanged,0);
+}
+function savedEntryChanged(){
+ if(++slotWrites>1024)throw "JDPack saved-entry slot changed too often";
+ var address=DEBUGGER.readU32(savedEax);
+ if(address<starts[0] || address>=ends[0] || address==entry)return;
+ if(pendingEntry)DEBUGGER.removeBreakpoint(pendingEntry);
+ originalEntry=address;pendingEntry=DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+}
+function decoded(){
+ var p=DEBUGGER.findSignature("89 44 24 1C 61 50 C3",stubStart,stubEnd-stubStart);
+ if(p==null)throw "unsupported JDPack restored-register handoff";
+ DEBUGGER.setHardwareBreakpoint(p+5,atTransfer,1);
+}
+function atTransfer(){var address=DEBUGGER.reg("eax");if(address<starts[0] || address>=ends[0])throw "JDPack original entry is outside payload";armEntry(address);}

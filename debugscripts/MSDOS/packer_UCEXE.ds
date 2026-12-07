@@ -1,0 +1,250 @@
+// Author: hors <horsicq@gmail.com>
+/* UCEXE2.3 (UC2X): execute the checksum-verified copied decoder, observe
+ * exact output chunk lengths and every real segment fixup, then capture
+ * the completed image at the restored entry. No original file/OEP data
+ * comes from a fixture. Packed allocation is conservatively normalized. */
+var OUTFILE = "unpacked.exe", MAX_IMAGE_SIZE = 0x90000;
+var MAX_RELOCATIONS = 0xffff, MAX_CHUNKS = 0x1000;
+var headerBytes = 0, declaredSize = 0, loaderOffset = 0, loaderLength = 0, copyLength = 0;
+var packedMin = 0, packedMax = 0, packedParagraphs = 0;
+var originalIP = 0, originalCS = 0, originalSS = 0, originalSP = 0;
+var loadSegment = 0, loadBase = 0, copiedBase = 0, imageSize = 0, chunks = 0;
+var fixups = [], seen = {}, finished = false, saved = false, snapshot = null;
+var chunkBreakpoint = 0, relocBreakpoint = 0, minAlloc = 0, maxAlloc = 0;
+var irqState = 0, irqSegment = 0, irqOffset = 0, userSegment = 0, userOffset = 0, irqAX = 0, irqFlags = 0, userFlags = 0;
+var BODY = "2E 89 36 ?? ?? 83 C6 08 2E 89 36 ?? ?? 83 C6 10 AD 03 C7 2E A3 ?? ?? AD 8B E8 B6 10";
+var FINAL = "5B 59 5A 0E 1F BE 04 00 AD FA 8B E0 AD 03 C3 8E D0 01 5C 02 8E D9 8E C1 8B C2 33 DB 8B CB 8B D3 8B F3 8B FB 8B EB ?? FB 2E FF 2E 08 00";
+var RELOC = "AD 03 F8 72 ?? 26 01 0D 58 48 74 ?? 50 33 DB B2 02";
+function getScriptInfo() {
+    return { name:  "UCEXE (MS-DOS EXE)", version:  "1.0.0" };
+}
+function getDescription() {
+    return "Execute the supported UCEXE2.3 decoder and rebuild the original EXE image with complete observed segment relocations.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_OVERLAY=false; MAX_IMAGE_SIZE=0x90000; MAX_RELOCATIONS=0xffff; MAX_CHUNKS=0x1000;';
+}
+function fileValue(at, width) {
+    if (at < 0 || at % 1 || width < 1 || at > Binary.size() - width) throw "UCEXE input metadata exceeds file bounds";
+    var n = 0, mul = 1, i = 0;
+    while (i < width) { n += Binary.readU8(at + i) * mul; mul *= 256; i++; } return n;
+}
+function requireInteger(v, low, high, name) {
+    if (typeof v != "number" || v % 1 || v < low || v > high) throw name + " has an invalid integer value";
+}
+function requireFile(at, bytes) {
+    var i = 0;
+    while (i < bytes.length) { if (fileValue(at + i, 1) != bytes[i]) throw "unsupported UCEXE2.3 loader layout"; i++; }
+}
+function uniqueSignature(pattern) {
+    var at = DEBUGGER.findSignature(pattern, copiedBase, copyLength);
+    if (at && DEBUGGER.findSignature(pattern, at + 1, copiedBase + copyLength - at - 1)) throw "ambiguous UCEXE copied-decoder signature";
+    return at;
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE"); MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    MAX_RELOCATIONS = DEBUGGER.getOption("MAX_RELOCATIONS"); MAX_CHUNKS = DEBUGGER.getOption("MAX_CHUNKS");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean") throw "ADD_OVERLAY must be a boolean";
+    requireInteger(MAX_IMAGE_SIZE, 1, 0x90000, "MAX_IMAGE_SIZE");
+    requireInteger(MAX_RELOCATIONS, 0, 0xffff, "MAX_RELOCATIONS"); requireInteger(MAX_CHUNKS, 1, 0x10000, "MAX_CHUNKS");
+    if (Binary.size() < 0x100 || fileValue(0, 2) != 0x5a4d || fileValue(0x1c, 4) != 0x58324355 ||
+        fileValue(6, 2) || fileValue(0x14, 2) != 12 || fileValue(0x1a, 2))
+        throw "expected a supported UCEXE UC2X DOS MZ wrapper";
+    headerBytes = fileValue(8, 2) * 16;
+    var last = fileValue(2, 2), pages = fileValue(4, 2);
+    if (!pages || last >= 512 || headerBytes != 0x20) throw "invalid UCEXE packed MZ header";
+    declaredSize = pages * 512 - (last ? 512 - last : 0);
+    if (declaredSize > Binary.size() || declaredSize <= headerBytes || declaredSize > 0x100000)
+        throw "invalid UCEXE packed-file extent";
+    packedParagraphs = Math.ceil((declaredSize - headerBytes) / 16);
+    packedMin = fileValue(0x0a, 2); packedMax = fileValue(0x0c, 2);
+    if (packedMin > packedMax) throw "invalid UCEXE packed allocation range";
+    loaderOffset = headerBytes + fileValue(0x16, 2) * 16;
+    loaderLength = fileValue(loaderOffset + 2, 2) + 2;
+    if (loaderLength < 0x100 || loaderLength > 0x10000 || loaderOffset + loaderLength != declaredSize)
+        throw "invalid UCEXE checksum-protected loader extent";
+    originalSP = fileValue(loaderOffset + 4, 2); originalSS = fileValue(loaderOffset + 6, 2);
+    originalIP = fileValue(loaderOffset + 8, 2); originalCS = fileValue(loaderOffset + 10, 2);
+    var entry = loaderOffset + 12;
+    requireFile(entry, [0x50,0x1e,0x0e,0x1f,0xfc,0x33,0xf6,0xe8]);
+    requireFile(entry + 10, [0x16,7,0x33,0xf6,0x33,0xff,0xb9]);
+    requireFile(entry + 19, [0xf3,0xa5,6,0xb8]); requireFile(entry + 25, [0x50,0xcb]);
+    copyLength = fileValue(entry + 17, 2) * 2;
+    if (copyLength != Math.ceil(loaderLength / 2) * 2 || fileValue(entry + 23, 2) >= copyLength)
+        throw "UCEXE decoder-copy bounds disagree with its protected loader";
+    var a = 0, b = 0, i = loaderOffset + 2;
+    while (i < declaredSize) {
+        a += fileValue(i, 1); if (a > 255) a -= 255;
+        b += a; if (b > 255) b -= 255;
+        i++;
+    }
+    if (a + b * 256 != fileValue(loaderOffset, 2)) throw "invalid UCEXE protected-loader checksum";
+    if (originalCS >= 0x9000 || originalSS >= 0x9000) throw "UCEXE original MZ segment metadata exceeds real-mode bounds";
+    DEBUGGER.onExit(exited); DEBUGGER.create(created);
+}
+function created() { DEBUGGER.setEntryPointBreakpoint(packedEntry); }
+function packedEntry() {
+    loadSegment = DEBUGGER.reg("cs") - fileValue(0x16, 2); loadBase = loadSegment * 16;
+    copiedBase = DEBUGGER.reg("ss") * 16;
+    if (loadSegment < 16 || DEBUGGER.reg("ds") != loadSegment - 16 || DEBUGGER.reg("es") != loadSegment - 16 ||
+        DEBUGGER.reg("ss") != loadSegment + fileValue(0x0e, 2) || DEBUGGER.reg("sp") != fileValue(0x10, 2) ||
+        copiedBase + copyLength > 0x100000 || copiedBase < loadBase)
+        throw "unsupported UCEXE DOS launch or copied-decoder mapping";
+    DEBUGGER.clearRelocations();
+    DEBUGGER.setHardwareBreakpoint(copiedBase + fileValue(loaderOffset + 35, 2), copiedDecoder, 1);
+}
+function copiedDecoder() {
+    if (DEBUGGER.reg("cs") * 16 != copiedBase) throw "UCEXE decoder-copy transfer has an unexpected segment";
+    var i = 0;
+    while (i < loaderLength) {
+        if (DEBUGGER.readU8(copiedBase + i) != fileValue(loaderOffset + i, 1))
+            throw "UCEXE copied loader differs from its protected source";
+        i++;
+    }
+    var body = uniqueSignature(BODY), end = uniqueSignature(FINAL), reloc = uniqueSignature(RELOC);
+    if (!body || !end) throw "unsupported UCEXE copied-decoder body or finalizer";
+    if (DEBUGGER.readU8(end + 38) != 0x90) throw "UCEXE finalizer does not describe a supported original MZ program";
+    chunkBreakpoint = DEBUGGER.setHardwareBreakpoint(body + 16, outputChunk);
+    if (reloc) relocBreakpoint = DEBUGGER.setHardwareBreakpoint(reloc + 5, segmentFixup);
+    DEBUGGER.setHardwareBreakpoint(end, completedDecoder, 1);
+}
+function outputChunk() {
+    if (finished || fixups.length || ++chunks > MAX_CHUNKS) throw "UCEXE output chunks exceed the bound or follow segment fixups";
+    var start = DEBUGGER.reg("es") * 16 + DEBUGGER.reg("di");
+    var length = DEBUGGER.readU16(DEBUGGER.reg("ds") * 16 + DEBUGGER.reg("si"));
+    if (!length || start != loadBase + imageSize || imageSize + length > MAX_IMAGE_SIZE || start + length > copiedBase)
+        throw "UCEXE output chunk has invalid or noncontiguous bounds";
+    imageSize += length;
+}
+function segmentFixup() {
+    if (finished || !chunks || DEBUGGER.reg("cx") != loadSegment || fixups.length >= MAX_RELOCATIONS)
+        throw "UCEXE segment-fixup phase has an invalid load base or count";
+    var at = DEBUGGER.reg("es") * 16 + DEBUGGER.reg("di") - loadBase;
+    if (at < 0 || at > imageSize - 2 || seen["r" + at] || seen["r" + (at - 1)] || seen["r" + (at + 1)])
+        throw "UCEXE segment fixup is outside the image or overlaps another word";
+    seen["r" + at] = true;
+    fixups.push({rva: at, original: DEBUGGER.readU16(loadBase + at)}); DEBUGGER.addRelocation(at, 16);
+}
+function completedDecoder() {
+    if (!chunks || !imageSize || DEBUGGER.reg("cs") * 16 != copiedBase) throw "UCEXE decoder ended without a complete load image";
+    finished = true; DEBUGGER.removeBreakpoint(chunkBreakpoint);
+    if (relocBreakpoint) DEBUGGER.removeBreakpoint(relocBreakpoint);
+    var i = 0;
+    while (i < fixups.length) {
+        if (DEBUGGER.readU16(loadBase + fixups[i].rva) != (fixups[i].original + loadSegment) % 0x10000)
+            throw "UCEXE runtime segment fixup differs from its captured original word";
+        i++;
+    }
+    DEBUGGER.setRelocationsComplete();
+    snapshot = DEBUGGER.dump(loadBase, imageSize);
+    if (snapshot == null || snapshot.size() != imageSize) throw "cannot read complete UCEXE restored image";
+    var paragraphs = Math.ceil(imageSize / 16);
+    minAlloc = packedParagraphs + packedMin - paragraphs;
+    maxAlloc = packedMax == 0xffff ? 0xffff : packedParagraphs + packedMax - paragraphs;
+    if (minAlloc < 0 || minAlloc > 0xffff || maxAlloc < minAlloc || maxAlloc > 0xffff ||
+        originalSS * 16 + originalSP > (paragraphs + minAlloc) * 16 ||
+        loadBase + (paragraphs + minAlloc) * 16 > 0x100000)
+        throw "UCEXE normalized allocation cannot contain the restored module and stack";
+    var entry = ((loadSegment + originalCS) % 0x10000) * 16 + originalIP;
+    if (entry < loadBase || entry >= loadBase + imageSize) throw "UCEXE original entry lies outside its restored image";
+    observeFinalIRQ();
+    DEBUGGER.setHardwareBreakpoint(entry, originalEntry, 1);
+}
+/* A pending real IRQ0 may be accepted after the final STI/FAR JMP and
+ * before the original-entry breakpoint. Observe the actual BIOS/INT1C
+ * frames; never excuse an arbitrary change in the original stack region. */
+function observeFinalIRQ() {
+    irqOffset = DEBUGGER.readU16(8 * 4); irqSegment = DEBUGGER.readU16(8 * 4 + 2);
+    userOffset = DEBUGGER.readU16(0x1c * 4); userSegment = DEBUGGER.readU16(0x1c * 4 + 2);
+    var code = [0xfb,0x50,0x1e,0xb8,0x40,0,0x8e,0xd8,0x83,6,0x6c,0,1,0x83,0x16,0x6e,0,0,0x83,0x3e,0x6e,0,0x18,0x72,0x1b,0x77,8,0x81,0x3e,0x6c,0,0xb0,0,0x72,0x11,0xc7,6,0x6c,0,0,0,0xc7,6,0x6e,0,0,0,0xc6,6,0x70,0,1,0xcd,0x1c,0xb0,0x20,0xe6,0x20,0x1f,0x58,0xcf];
+    if ((!irqOffset && !irqSegment) || (!userOffset && !userSegment) || irqOffset > 0x10000 - code.length) return;
+    var address = irqSegment * 16 + irqOffset, i = 0;
+    while (i < code.length) { if (DEBUGGER.readU8(address + i) != code[i]) return; i++; }
+    if (DEBUGGER.readU8(userSegment * 16 + userOffset) != 0xcf) return;
+    DEBUGGER.setHardwareBreakpoint(address, finalIRQEntry, 1);
+    DEBUGGER.setHardwareBreakpoint(userSegment * 16 + userOffset, finalUserIRQEntry, 1);
+}
+function irqWord(offset) {
+    offset &= 0xffff;
+    var address = ((loadSegment + originalSS) & 0xffff) * 16 + offset;
+    if (offset > 0xfffe || address > 0x9fffe) throw "UCEXE final BIOS IRQ frame exceeds real-mode bounds";
+    return DEBUGGER.readU16(address);
+}
+function verifySavedIRQ() {
+    if (irqWord(originalSP - 6) != originalIP || irqWord(originalSP - 4) != ((loadSegment + originalCS) & 0xffff) || irqWord(originalSP - 2) != irqFlags)
+        throw "UCEXE BIOS IRQ original-entry frame changed";
+}
+function finalIRQEntry() {
+    var flags = DEBUGGER.reg("flags") & 0xffff;
+    if (irqState || DEBUGGER.reg("cs") != irqSegment || DEBUGGER.reg("ip_offset") != irqOffset ||
+        DEBUGGER.reg("ss") != ((loadSegment + originalSS) & 0xffff) || DEBUGGER.reg("sp") != ((originalSP - 6) & 0xffff) ||
+        DEBUGGER.reg("ds") != loadSegment - 16 || DEBUGGER.reg("es") != loadSegment - 16)
+        throw "UCEXE unexpected final BIOS IRQ context";
+    irqFlags = irqWord(originalSP - 2); irqAX = DEBUGGER.reg("ax");
+    if ((irqFlags & 0x0300) != 0x0200 || (irqFlags & 0xfcff) != flags)
+        throw "UCEXE BIOS IRQ did not save the observed interrupt flags";
+    verifySavedIRQ(); irqState = 1;
+}
+function finalUserIRQEntry() {
+    var flags = DEBUGGER.reg("flags") & 0xffff;
+    if (irqState != 1 || DEBUGGER.reg("cs") != userSegment || DEBUGGER.reg("ip_offset") != userOffset ||
+        DEBUGGER.reg("ss") != ((loadSegment + originalSS) & 0xffff) || DEBUGGER.reg("sp") != ((originalSP - 16) & 0xffff) ||
+        DEBUGGER.reg("ds") != 0x40 || irqWord(originalSP - 16) != irqOffset + 54 || irqWord(originalSP - 14) != irqSegment ||
+        irqWord(originalSP - 10) != loadSegment - 16 || irqWord(originalSP - 8) != irqAX)
+        throw "UCEXE final INT1C frame differs from the executed BIOS ISR";
+    userFlags = irqWord(originalSP - 12);
+    if ((userFlags & 0x0300) != 0x0200 || (userFlags & 0xfcff) != flags)
+        throw "UCEXE INT1C did not save the observed BIOS flags";
+    verifySavedIRQ(); irqState = 2;
+}
+function restoreFinalIRQ(current) {
+    if (!irqState) return current;
+    if (irqState != 2) throw "UCEXE final BIOS IRQ observation is incomplete";
+    var words = [irqOffset + 54, irqSegment, userFlags, loadSegment - 16, irqAX, originalIP, (loadSegment + originalCS) & 0xffff, irqFlags];
+    var expected = {}, i = 0;
+    while (i < words.length) {
+        var offset = (originalSP - 16 + i * 2) & 0xffff;
+        if (irqWord(offset) != words[i]) throw "UCEXE verified BIOS stack footprint changed before original entry";
+        var address = ((loadSegment + originalSS) & 0xffff) * 16 + offset;
+        expected["b" + address] = words[i] & 255; expected["b" + (address + 1)] = words[i] >> 8; i++;
+    }
+    /* Validate every byte before changing any byte, then restore only writes
+     * proved by both executed interrupt entries and the final frame values. */
+    var patches = []; i = 0;
+    while (i < imageSize) {
+        if (current.read(i, 1) != snapshot.read(i, 1)) {
+            if (typeof expected["b" + (loadBase + i)] == "undefined" || current.read(i, 1) != expected["b" + (loadBase + i)])
+                throw "UCEXE final IRQ changed bytes outside its verified stack footprint";
+            patches.push(i);
+        }
+        i++;
+    }
+    i = 0; while (i < patches.length) {
+        if (!DEBUGGER.writeU8(loadBase + patches[i], snapshot.read(patches[i], 1))) throw "cannot restore UCEXE verified BIOS stack footprint";
+        i++;
+    }
+    if (patches.length) DEBUGGER.log("UCEXE restored the verified BIOS IRQ0/INT1C stack footprint");
+    return DEBUGGER.dump(loadBase, imageSize);
+}
+function originalEntry() {
+    var cs = (loadSegment + originalCS) % 0x10000, ss = (loadSegment + originalSS) % 0x10000;
+    if (DEBUGGER.reg("cs") != cs || DEBUGGER.reg("ip_offset") != originalIP || DEBUGGER.reg("ss") != ss ||
+        DEBUGGER.reg("sp") != originalSP || DEBUGGER.reg("ds") != loadSegment - 16 || DEBUGGER.reg("es") != loadSegment - 16)
+        throw "UCEXE final entry or stack state disagrees with restore metadata";
+    var current = DEBUGGER.dump(loadBase, imageSize);
+    if (current == null || current.size() != imageSize) throw "cannot read UCEXE original-entry image";
+    current = restoreFinalIRQ(current);
+    if (current == null || current.size() != imageSize) throw "cannot reread UCEXE verified original-entry image";
+    var i = 0;
+    while (i < imageSize) {
+        
+        if (current.read(i, 1) != snapshot.read(i, 1)) throw "UCEXE final transfer changed the restored load image";
+        i++;
+    }
+    var output = DEBUGGER.dumpAndRebuildAsMZ(loadSegment, imageSize, minAlloc, maxAlloc);
+    if (output == null || !output.save(OUTFILE)) throw "cannot save UCEXE restored output";
+    saved = true; DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", relocations=" + fixups.length + ", OEP=" + hex(DEBUGGER.ip())); DEBUGGER.stop();
+}
+function exited() { if (!saved) throw "UCEXE target exited before restoring its original program"; }

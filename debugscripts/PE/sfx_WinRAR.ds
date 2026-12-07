@@ -1,0 +1,70 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name:  "WinRAR GUI SFX", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Runs a guest WinRAR archive-only SFX and activates its Extract button.";
+}
+
+function getDefaultOptions() {
+    return 'EXTRACT_CAPTION="Extract"; DIALOG_TITLE=""; TIMEOUT_MS=180000;';
+}
+
+// Start the target-specific workflow.
+function init() {
+    var extractCaption = DEBUGGER.getOption("EXTRACT_CAPTION");
+    var dialogTitle = DEBUGGER.getOption("DIALOG_TITLE");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof extractCaption !== "string" || !extractCaption.trim() || typeof dialogTitle !== "string")
+        throw "EXTRACT_CAPTION and DIALOG_TITLE must be strings";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+    WINDOWS.useMemoryRegistry();
+
+    function normalize(value) { return value.replace(/&/g, "").trim().toLowerCase(); }
+    var started = "";
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (exitCode !== 0) throw "WinRAR SFX exited with status " + exitCode;
+            if (!started) throw "WinRAR SFX exited before an Extract action was observed";
+            return true;
+        }
+        var dialogs = objects.filter(function (object) {
+            return object.active && object.visible && object.role === "dialog";
+        });
+        for (var i = 0; i < dialogs.length; ++i) {
+            var dialog = dialogs[i];
+            if (dialog.uuid === started) continue;
+            var children = objects.filter(function (object) { return object.parentUuid === dialog.uuid; });
+            var controls = children.filter(function (object) { return object.active && object.visible; });
+            // Destination, Browse and Progress IDs in the stock modern and classic templates.
+            var stock = [[102, 103, 106], [101, 102, 104]].some(function (ids) {
+                return controls.some(function (object) {
+                    return object.controlId === ids[0] && (object.role === "combo" || object.role === "edit");
+                }) && controls.some(function (object) {
+                    return object.controlId === ids[1] && object.role === "button";
+                }) && children.some(function (object) {
+                    return object.controlId === ids[2] && object.className.toLowerCase() === "msctls_progress32";
+                });
+            });
+            var extract = controls.filter(function (object) {
+                return object.controlId === 1 && object.role === "button" && object.enabled &&
+                    normalize(object.title) === normalize(extractCaption);
+            });
+            if (stock && !started && extract.length === 1 && (!dialogTitle || normalize(dialog.title) === normalize(dialogTitle))) {
+                started = dialog.uuid;
+                return extract[0].uuid;
+            }
+            // The resource initially says Install. Wait for the archive's live action caption.
+            if (stock) continue;
+            if (controls.some(function (object) {
+                return object.role === "button" && object.enabled && object.controlId !== 2 &&
+                    object.controlId !== 61536 && normalize(object.title) !== "pause";
+            })) throw "WinRAR SFX requires manual input in dialog '" + dialog.title + "'";
+        }
+        return undefined;
+    }, timeout);
+}

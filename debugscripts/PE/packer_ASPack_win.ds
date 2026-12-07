@@ -1,0 +1,322 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute ASPack's observed x86 register-save loader, stop at its final
+ * transfer, and rebuild the restored PE. The ESP watch is armed after PUSHAD
+ * and accepted only when the complete saved register frame has been popped.
+ * Output is unpacked.exe in the host working directory; use external scratch. */
+var OUTFILE = "unpacked.exe", MAX_BOOT_STEPS = 0x100, MAX_TAIL_STEPS = 0x100;
+var MAX_IMAGE_SIZE = 0x10000000, base = 0, imageEnd = 0, entry = 0;
+var sections = [], initialSP = 0, watch = 0, bootSteps = 0, tailSteps = 0;
+var stubStart = 0, stubEnd = 0, rebuilt = false, savePC = 0;
+function getScriptInfo() {
+    return { name:  "ASPack (Windows)", version: "1.2.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported ASPack Windows PE32 loaders using their validated original import inventory and rebuilds the restored PE image.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_BOOT_STEPS=0x100; MAX_TAIL_STEPS=0x100; MAX_IMAGE_SIZE=0x10000000;';
+}
+function fileValue(offset, width) {
+    if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
+    var value = 0, factor = 1, i = 0;
+    while (i < width) { value += Binary.readU8(offset+i)*factor; factor *= 256; i++; }
+    return value;
+}
+function bounded(value, low, high, name) {
+    if (typeof value != "number" || value % 1 || value < low || value > high) throw "invalid " + name;
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_BOOT_STEPS = DEBUGGER.getOption("MAX_BOOT_STEPS");
+    MAX_TAIL_STEPS = DEBUGGER.getOption("MAX_TAIL_STEPS");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
+        throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+    bounded(MAX_BOOT_STEPS,1,0x100000,"MAX_BOOT_STEPS");
+    bounded(MAX_TAIL_STEPS,1,0x100000,"MAX_TAIL_STEPS");
+    bounded(MAX_IMAGE_SIZE,0x1000,0x10000000,"MAX_IMAGE_SIZE");
+    if (Binary.size() < 64 || fileValue(0,2) != 0x5a4d) throw "expected a Windows PE";
+    var nt = fileValue(60,4);
+    if (nt > Binary.size()-24 || fileValue(nt,4) != 0x4550 || fileValue(nt+4,2) != 0x14c)
+        throw "ASPack requires an x86 PE32 image";
+    var opt = nt+24, optSize = fileValue(nt+20,2), count = fileValue(nt+6,2);
+    if (optSize < 96 || opt > Binary.size()-optSize || fileValue(opt,2) != 0x10b || !count || count > 96)
+        throw "invalid PE32 header";
+    base = fileValue(opt+28,4);
+    var size = fileValue(opt+56,4), table = opt+optSize;
+    if (!base || size < 0x1000 || size > MAX_IMAGE_SIZE || base+size > 0x100000000 || table > Binary.size()-count*40)
+        throw "invalid PE image or section bounds";
+    imageEnd = base+size; entry = base+fileValue(opt+16,4);
+    if (entry < base || entry >= imageEnd) throw "entry exceeds the PE image";
+    var i = 0;
+    while (i < count) {
+        var p = table+i*40, rva = fileValue(p+12,4), vs = fileValue(p+8,4), rs = fileValue(p+16,4);
+        var size = vs > rs ? vs : rs;
+        if (rva > MAX_IMAGE_SIZE || size > MAX_IMAGE_SIZE-rva ||
+            rva > imageEnd-base || vs > imageEnd-base-rva) throw "invalid PE section extent";
+        if (size > imageEnd-base-rva) size = imageEnd-base-rva;
+        if (size) sections.push({start:base+rva,end:base+rva+size});
+        i++;
+    }
+    DEBUGGER.onExit(function(){if(!rebuilt)throw "ASPack exited before its final transfer";});
+    DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+}
+function sectionAt(address) {
+    var i = 0;
+    while (i < sections.length) { if (address >= sections[i].start && address < sections[i].end) return sections[i]; i++; }
+    return null;
+}
+function atEntry() {
+    if (DEBUGGER.ip() != entry || DEBUGGER.pointerSize() != 4 || DEBUGGER.imageBase() != base)
+        throw "PE execution layout differs from its headers";
+    validateEntry();
+    DEBUGGER.onStep(findRegisterSave);
+    findRegisterSave();
+}
+function findRegisterSave() {
+    bootSteps++;
+    if (bootSteps > MAX_BOOT_STEPS) throw "ASPack register-save search exceeded MAX_BOOT_STEPS";
+    var pc = DEBUGGER.ip();
+    if (pc < base || pc >= imageEnd) throw "ASPack bootstrap left the image";
+    if (DEBUGGER.readU8(pc) == 0x60) {
+        validateRegisterSave(pc);
+        var section = sectionAt(pc);
+        if (section == null) throw "ASPack register save is outside its loader section";
+        stubStart = section.start; stubEnd = section.end;
+        savePC = pc;
+        rememberFrame();
+        if (initialSP < 32 || initialSP > 0xffffffff) throw "invalid PUSHAD stack frame";
+        DEBUGGER.onStep(savedRegisters);
+    }
+    DEBUGGER.step();
+}
+function savedRegisters() {
+    if (DEBUGGER.reg("esp") != initialSP-32) {
+        if (DEBUGGER.ip() != savePC+1) {
+            DEBUGGER.onStep(null);
+            DEBUGGER.setHardwareBreakpoint(savePC,resumeRegisterSave,1);
+            return;
+        }
+        throw "ASPack PUSHAD did not save a complete register frame";
+    }
+    DEBUGGER.onStep(null);
+    watch = DEBUGGER.setAccessWatch(initialSP-4,4,registersRestored,0);
+}
+function resumeRegisterSave() {
+    if (DEBUGGER.ip() != savePC || DEBUGGER.readU8(savePC) != 0x60) throw "ASPack register save changed during TLS startup";
+    rememberFrame();
+    DEBUGGER.onStep(savedRegisters);
+    DEBUGGER.step();
+}
+function registersRestored() {
+    if (DEBUGGER.reg("esp") != initialSP) return;
+    if (!importsCaptured) throw "ASPack restored registers before its import inventory was captured";
+    DEBUGGER.removeBreakpoint(watch); watch = 0;
+    DEBUGGER.onStep(finalTransfer);
+    finalTransfer();
+}
+function finalTransfer() {
+    tailSteps++;
+    if (tailSteps > MAX_TAIL_STEPS) throw "ASPack final transfer exceeded MAX_TAIL_STEPS";
+    var pc = DEBUGGER.ip();
+    if (pc >= base && pc < stubStart && sectionAt(pc) != null) {
+        DEBUGGER.onStep(null);
+        verifyRestoredFrame();
+        provideOriginalImports();
+        var output = DEBUGGER.dumpAndRebuildAsPE(pc);
+        if (output == null) throw "cannot rebuild the ASPack PE from its validated imports";
+        markReachedEntryCode(output,pc);
+        if (!output.save(OUTFILE)) throw "cannot save the rebuilt ASPack PE";
+        rebuilt = true;
+        DEBUGGER.log("wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(pc));
+        DEBUGGER.stop(); return;
+    }
+    if ((pc < stubStart || pc >= stubEnd) && !DEBUGGER.symbolName(pc))
+        throw "ASPack restored registers but did not transfer to the original image";
+    DEBUGGER.step();
+}
+function validateEntry() {
+    var first = DEBUGGER.readU8(entry);
+    if (first != 0x60 && first != 0x90 && first != 0x75 && first != 0xe9)
+        throw "unsupported ASPack entry trampoline";
+}
+function validateRegisterSave(pc) {
+    locateImportStage(pc);
+}
+
+/* Recognize the bounded call/pop loader and its original import loop.
+ * Addresses and layout fields come from its instructions, not a sample list. */
+var importStage=0, importTableRva=0, loaderAnchor=0, loaderBaseField=0;
+var importsCaptured=false, originalImports=[], originalDescriptors=[];
+var originalReturn=0, originalNonvolatile=[];
+var MAX_IMPORTS=0x400, MAX_DESCRIPTORS=0x60, MAX_LOADER_SCAN=0x1000;
+var loaderPrefix="60 E8 03 00 00 00 E9 EB 04 5D 45 55 C3 E8 01 00 00 00 EB 5D BB ED FF FF FF 03 DD 81 EB ?? ?? ?? ?? 83 BD ?? ?? ?? ?? 00 89 9D ?? ?? ?? ?? 0F 85 ?? ?? ?? ??";
+var importPrefix="BE ?? ?? ?? ?? 8B 95 ?? ?? ?? ?? 03 F2 8B 46 0C 85 C0 0F 84 ?? ?? ?? ?? 03 C2 8B D8 50 FF 95 ?? ?? ?? ?? 85 C0 75 07 53 FF 95 ?? ?? ?? ?? 89 85 ?? ?? ?? ?? C7 85 ?? ?? ?? ?? 00 00 00 00 8B 95 ?? ?? ?? ?? 8B 06 85 C0 75 03 8B 46 10 03 C2 03 85 ?? ?? ?? ?? 8B 18 8B 7E 10 03 FA 03 BD ?? ?? ?? ?? 85 DB 0F 84 ?? ?? ?? ?? F7 C3 00 00 00 80 75 04 03 DA 43 43 53 81 E3 FF FF FF 7F 53 FF B5 ?? ?? ?? ?? FF 95 ?? ?? ?? ?? 85 C0 5B 75 ??";
+function imageNeed(address,size) {
+    if (address%1 || size%1 || size<1 || address<base || address>imageEnd-size)
+        throw "ASPack import metadata exceeds its image";
+}
+function image32(address) { imageNeed(address,4); return DEBUGGER.readU32(address); }
+function loaderNeed(address,size) {
+    imageNeed(address,size);
+    if(address<stubStart || address>stubEnd-size) throw "ASPack loader field exceeds its section";
+}
+function loader32(address) { loaderNeed(address,4); return DEBUGGER.readU32(address); }
+function expectPattern(address,pattern,size) {
+    loaderNeed(address,size);
+    if(DEBUGGER.findSignature(pattern,address,size)!==address)
+        throw "ASPack recognized loader instructions changed";
+}
+function signed32(value) { return value>=0x80000000?value-0x100000000:value; }
+function locateImportStage(pc) {
+    var section=sectionAt(pc);
+    if(section==null || pc!=section.start+1) throw "unsupported ASPack call/pop loader entry";
+    stubStart=section.start;stubEnd=section.end;
+    expectPattern(pc,loaderPrefix,52);
+    if(loader32(pc+29)!=stubStart-base) throw "ASPack loader base subtraction differs from its section";
+    loaderBaseField=loader32(pc+35);
+    if(loader32(pc+42)!=loaderBaseField) throw "ASPack loader base fields disagree";
+    loaderAnchor=pc+18;loaderNeed(loaderAnchor+loaderBaseField,4);
+    var end=pc+MAX_LOADER_SCAN;if(end>stubEnd)end=stubEnd;
+    var found=DEBUGGER.findSignature(importPrefix,pc,end-pc);
+    if(found==null) throw "unsupported ASPack original import loop";
+    if(found+1<end && DEBUGGER.findSignature(importPrefix,found+1,end-found-1)!=null)
+        throw "ambiguous ASPack original import loop";
+    if(importStage && importStage!=found)throw "ASPack original import stage changed";
+    importStage=found;importTableRva=loader32(found+1);
+    if(loader32(found+7)!=loaderBaseField || loader32(found+64)!=loaderBaseField)
+        throw "ASPack import loop uses a different image base";
+    var moduleField=loader32(found+48), indexField=loader32(found+54);
+    if(loader32(found+128)!=moduleField || loader32(found+81)!=indexField || loader32(found+94)!=indexField)
+        throw "ASPack import loop metadata fields disagree";
+    loaderNeed(loaderAnchor+moduleField,4);loaderNeed(loaderAnchor+indexField,4);
+    var finish=found+24+signed32(loader32(found+20));loaderNeed(finish,1);
+    var store=found+143+DEBUGGER.readU8(found+142);
+    if(DEBUGGER.readU8(found+142)>=0x80)store-=0x100;
+    expectPattern(store,"89 07 83 85 ?? ?? ?? ?? 04 E9 ?? ?? ?? ??",14);
+    if(loader32(store+4)!=indexField)throw "ASPack import store index differs from its lookup";
+    var repeat=store+14+signed32(loader32(store+10));
+    if(repeat!=found+62)throw "ASPack import store does not return to its lookup loop";
+    imageNeed(base+importTableRva,20);
+    if(base+importTableRva>=stubStart)throw "ASPack original imports are inside its loader";
+    DEBUGGER.setHardwareBreakpoint(importStage,captureOriginalImports,1);
+}
+function rememberFrame() {
+    initialSP=DEBUGGER.reg("esp");
+    if(initialSP<32 || initialSP>0xfffffffc)throw "invalid ASPack original stack frame";
+    originalReturn=DEBUGGER.readU32(initialSP);
+    originalNonvolatile=[DEBUGGER.reg("ebx"),DEBUGGER.reg("esi"),DEBUGGER.reg("edi"),DEBUGGER.reg("ebp")];
+}
+function verifySavedFrame() {
+    if(DEBUGGER.reg("esp")!=initialSP-32 || DEBUGGER.readU32(initialSP)!=originalReturn ||
+       DEBUGGER.readU32(initialSP-20)!=initialSP || DEBUGGER.readU32(initialSP-16)!=originalNonvolatile[0] ||
+       DEBUGGER.readU32(initialSP-28)!=originalNonvolatile[1] || DEBUGGER.readU32(initialSP-32)!=originalNonvolatile[2] ||
+       DEBUGGER.readU32(initialSP-24)!=originalNonvolatile[3])throw "ASPack saved register frame changed before imports";
+}
+function verifyRestoredFrame() {
+    if(DEBUGGER.reg("esp")!=initialSP || DEBUGGER.readU32(initialSP)!=originalReturn ||
+       DEBUGGER.reg("ebx")!=originalNonvolatile[0] || DEBUGGER.reg("esi")!=originalNonvolatile[1] ||
+       DEBUGGER.reg("edi")!=originalNonvolatile[2] || DEBUGGER.reg("ebp")!=originalNonvolatile[3])
+        throw "ASPack original entry has an invalid restored frame";
+}
+function importString(rva,maximum,module) {
+    var text="",i=0;
+    while(i<=maximum){imageNeed(base+rva+i,1);var ch=DEBUGGER.readU8(base+rva+i);
+        if(!ch){if(!i)throw "empty ASPack import name";return module?text.toLowerCase():text;}
+        if(i==maximum || ch<0x21 || ch>0x7e || ch==0x21 || ch==0x2f || ch==0x5c || ch==0x3a)
+            throw "unsupported ASPack import name";
+        text+=String.fromCharCode(ch);i++;
+    }
+    throw "unterminated ASPack import name";
+}
+function canonicalModule(name) {
+    var module=name.toLowerCase();
+    if(module.charAt(0)=="." || module.charAt(module.length-1)==".")throw "unsupported ASPack import basename";
+    if(module.indexOf(".")<0)module+=".dll";
+    if(module.length>47)throw "ASPack canonical import module exceeds native bounds";
+    return module;
+}
+function expectedLoaderApi(offset,name) {
+    var address=loaderAnchor+loader32(importStage+offset);loaderNeed(address,4);
+    if(DEBUGGER.resolveApi("kernel32.dll!"+name)!==loader32(address))
+        throw "ASPack import loop API differs from its recognized operation";
+}
+function captureOriginalImports() {
+    if(importsCaptured || DEBUGGER.ip()!=importStage || DEBUGGER.reg("ebp")!=loaderAnchor)
+        throw "ASPack did not reach its original import stage once";
+    expectPattern(savePC,loaderPrefix,52);expectPattern(importStage,importPrefix,143);
+    if(loader32(importStage+1)!=importTableRva || loader32(loaderAnchor+loaderBaseField)!=base)
+        throw "ASPack import stage image layout changed";
+    verifySavedFrame();expectedLoaderApi(31,"GetModuleHandleA");expectedLoaderApi(42,"LoadLibraryA");expectedLoaderApi(134,"GetProcAddress");
+    var seen={},done=false;
+    for(var i=0;i<MAX_DESCRIPTORS;i++){
+        var at=base+importTableRva+i*20;imageNeed(at,20);
+        var lookup=image32(at),stamp=image32(at+4),chain=image32(at+8),name=image32(at+12),iat=image32(at+16);
+        if(!(lookup || stamp || chain || name || iat)){done=true;break;}
+        if(stamp || chain || !name || !iat || iat%4 || lookup%4)
+            throw "unsupported ASPack original import descriptor";
+        var originalModule=importString(name,47,false),module=canonicalModule(originalModule);
+        if(!lookup)lookup=iat;
+        var terminated=false,count=0;
+        for(var j=0;j<=MAX_IMPORTS;j++){
+            var raw=image32(base+lookup+j*4),slot=iat+j*4;
+            imageNeed(base+slot,4);
+            if(!raw){if(image32(base+slot))throw "ASPack original IAT terminator differs from its lookup";terminated=true;break;}
+            if(originalImports.length>=MAX_IMPORTS || image32(base+slot)!=raw)
+                throw "ASPack original imports exceed bounds or are already bound";
+            if(seen["r"+slot])throw "duplicate ASPack original import slot";
+            seen["r"+slot]=true;
+            var symbol;
+            if(raw>=0x80000000){if(raw>0x8000ffff)throw "invalid ASPack original import ordinal";symbol="#"+(raw-0x80000000);}
+            else{imageNeed(base+raw,2);symbol=importString(raw+2,127,false);}
+            originalImports.push({rva:slot,module:module,originalModule:originalModule,symbol:symbol});count++;
+        }
+        if(!terminated)throw "unterminated ASPack original import lookup";
+        originalDescriptors.push({rva:importTableRva+i*20,module:module,originalModule:originalModule,count:count});
+    }
+    if(!done)throw "unterminated ASPack original descriptor table";
+    importsCaptured=true;
+}
+function provideOriginalImports() {
+    if(!importsCaptured || originalImports.length>MAX_IMPORTS)throw "ASPack original imports were not validated";
+    DEBUGGER.clearImports();
+    for(var i=0;i<originalImports.length;i++){
+        var row=originalImports[i];imageNeed(base+row.rva,4);
+        if(!image32(base+row.rva))throw "ASPack original import was not resolved at its executed entry";
+        DEBUGGER.addImport(row.rva,row.module,row.symbol);
+    }
+    if(DEBUGGER.setImportsComplete()!==originalImports.length)throw "ASPack native import inventory count differs from its metadata";
+    // The native rebuilder validates every exact selector against the live
+    // bounded wrapper terminal. Unselected mapped bytes remain untouched.
+}
+
+// Owned-output-only repair, matching the reviewed FSG helper's checks.
+function markReachedEntryCode(dump,address){
+ var size=dump.size(),nt=dump.read(0x3c,4);
+ if(size<0x40 || dump.read(0,2)!=0x5a4d || nt>size-24 || dump.read(nt,4)!=0x4550 || dump.read(nt+4,2)!=0x14c)
+  throw "invalid rebuilt ASPack PE32 header";
+ var opt=nt+24,optSize=dump.read(nt+20,2),count=dump.read(nt+6,2),table=opt+optSize,found=-1;
+ if(optSize<96 || opt>size-optSize || dump.read(opt,2)!=0x10b || !count || count>96 || table>size-count*40)
+  throw "invalid rebuilt ASPack section table";
+ var imageSize=dump.read(opt+56,4),imageBase=dump.read(opt+28,4),rva=address-imageBase;
+ if(imageBase!=base || rva<0 || rva>=imageSize || dump.read(opt+16,4)!=rva)
+  throw "rebuilt ASPack entry differs from its executed entry";
+ for(var i=0;i<count;i++){
+  var p=table+i*40,start=dump.read(p+12,4),vs=dump.read(p+8,4),raw=dump.read(p+16,4),offset=dump.read(p+20,4);
+  if(start>imageSize || vs>imageSize-start || offset>size || raw>size-offset)
+   throw "invalid rebuilt ASPack section extent";
+  var extent=vs>raw?vs:raw;if(extent>imageSize-start)extent=imageSize-start;
+  if(rva>=start && rva<start+extent){
+   if(found>=0 || rva-start>=raw)throw "ambiguous or non-file-backed ASPack entry";
+   found=p;
+  }
+ }
+ if(found<0)throw "rebuilt ASPack entry has no section";
+ var flags=dump.read(found+36,4),repaired=(flags|0x20000020)>>>0;
+ if(!dump.write(found+36,repaired,4))throw "cannot restore ASPack entry code attributes";
+}
+

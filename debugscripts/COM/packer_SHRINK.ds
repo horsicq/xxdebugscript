@@ -1,0 +1,98 @@
+// Author: hors <horsicq@gmail.com>
+/* SHRINK1.0 copies a fixed RLE decoder and its stream above the COM image.
+ * Stop before its register-restoring finalizer erases the exact output DI. */
+var OUTFILE = "unpacked.com", MAX_IMAGE_SIZE = 0x7530;
+var segment = 0, imageBase = 0, streamSize = 0, imageSize = 0, saved = false;
+var expectedImage = [];
+var PREFIX = [0x50,0x9c,0xfc,0xbe,0x1f,1,0xbf,0,0x7e,0x57,0xb9,0x34,0,0xf3,0xa4,0x8b,0x0e,0x1c,1,0xbe,0x52,1,0xbf,0xe8,0x80,0xf3,0xa4,0xc3];
+var DECODER = [0xbe,0xe8,0x80,0x8b,0x0e,0x1c,1,0x8a,0x26,0x1e,1,0xbf,0,1,0x57,0xac,0x3a,0xc4,0x74,0x10,0x8a,0xd8,0xaa,0xe2,0xf6,0x5b,0x9d,0x58,0x53,0x8b,0xd9,0x8b,0xf1,0x8b,0xf9,0xc3,0xac,0x0a,0xc0,0x74,0xed,0x49,0x86,0xc3,0xaa,0xfe,0xcb,0x75,0xfb,0xeb,0xe4];
+function getScriptInfo() {
+    return { name:  "SHRINK (MS-DOS COM)", version:  "1.0.0" };
+}
+function getDescription() {
+    return "Execute the supported SHRINK1.0 RLE decoder and save the original COM bytes after validating its completed output extent.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.com"; MAX_IMAGE_SIZE=0x7530;';
+}
+function fileValue(at, width) {
+    if (at < 0 || at % 1 || width < 1 || at > Binary.size() - width) throw "SHRINK metadata exceeds input bounds";
+    var n = 0, mul = 1, i = 0;
+    while (i < width) { n += Binary.readU8(at + i) * mul; mul *= 256; i++; } return n;
+}
+function requireFile(at, bytes) {
+    var i = 0;
+    while (i < bytes.length) { if (fileValue(at + i, 1) != bytes[i]) throw "unsupported SHRINK1.0 loader layout"; i++; }
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE"); MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof MAX_IMAGE_SIZE != "number" || MAX_IMAGE_SIZE % 1 || MAX_IMAGE_SIZE < 1 || MAX_IMAGE_SIZE > 0x7530)
+        throw "MAX_IMAGE_SIZE must be an integer from 1 to 0x7530";
+    if (Binary.size() < 0x53 || Binary.size() > 0x7e00 - 0x100) throw "unsupported SHRINK packed-file size";
+    requireFile(0, PREFIX); requireFile(0x1f, DECODER);
+    streamSize = fileValue(0x1c, 2);
+    if (streamSize < 1 || Binary.size() != streamSize + 0x52 || streamSize > 0x10000 - 0x80e8)
+        throw "invalid SHRINK encoded-stream bounds";
+    /* SHRINK1.0's published decoder cannot reproduce a literal flag byte,
+     * or a split nonzero run after its counter has destroyed BL. Reject
+     * those encodings and bound/verify the producer stream independently. */
+    var flag = fileValue(0x1e, 1), at = 0x52, previous = 0, havePrevious = false, afterRun = false;
+    while (at < Binary.size()) {
+        var value = fileValue(at, 1); at++;
+        if (value != flag) {
+            if (expectedImage.length >= MAX_IMAGE_SIZE) throw "SHRINK decoded stream exceeds MAX_IMAGE_SIZE";
+            expectedImage.push(value); previous = value; havePrevious = true; afterRun = false;
+        } else {
+            if (at >= Binary.size()) throw "truncated SHRINK RLE record";
+            var count = fileValue(at, 1); at++;
+            if (!havePrevious || !count || (afterRun && previous != 0))
+                throw "SHRINK1.0 decoder cannot restore this literal-flag or split nonzero-run encoding";
+            if (expectedImage.length + count > MAX_IMAGE_SIZE) throw "SHRINK decoded stream exceeds MAX_IMAGE_SIZE";
+            var n = 0;
+            while (n < count) { expectedImage.push(previous); n++; }
+            afterRun = true;
+        }
+    }
+    if (!expectedImage.length) throw "empty SHRINK decoded stream";
+    DEBUGGER.onExit(exited); DEBUGGER.create(created);
+}
+function created() { DEBUGGER.setEntryPointBreakpoint(packedEntry); }
+function packedEntry() {
+    segment = DEBUGGER.reg("cs"); imageBase = segment * 16 + 0x100;
+    if (DEBUGGER.reg("ip_offset") != 0x100 || DEBUGGER.reg("ds") != segment || DEBUGGER.reg("es") != segment ||
+        DEBUGGER.reg("ss") != segment || segment * 16 + 0x10000 > 0x100000)
+        throw "unsupported SHRINK DOS COM launch state";
+    DEBUGGER.setHardwareBreakpoint(segment * 16 + 0x7e00, copiedDecoder, 1);
+}
+function copiedDecoder() {
+    var i = 0;
+    while (i < DECODER.length) {
+        if (DEBUGGER.readU8(segment * 16 + 0x7e00 + i) != DECODER[i]) throw "SHRINK copied decoder differs from its source";
+        i++;
+    }
+    DEBUGGER.setHardwareBreakpoint(segment * 16 + 0x7e19, decodedImage, 1);
+}
+function decodedImage() {
+    imageSize = DEBUGGER.reg("di") - 0x100;
+    if (DEBUGGER.reg("cs") != segment || DEBUGGER.reg("cx") != 0 || imageSize < 1 || imageSize > MAX_IMAGE_SIZE ||
+        DEBUGGER.reg("si") != 0x80e8 + streamSize || DEBUGGER.reg("sp") != 0xfff8 || imageSize != expectedImage.length)
+        throw "SHRINK decoder did not consume its complete stream within output bounds";
+    DEBUGGER.setHardwareBreakpoint(imageBase, originalEntry, 1);
+}
+function originalEntry() {
+    if (DEBUGGER.reg("cs") != segment || DEBUGGER.reg("ds") != segment || DEBUGGER.reg("es") != segment ||
+        DEBUGGER.reg("ss") != segment || DEBUGGER.reg("sp") != 0xfffe || DEBUGGER.reg("di") || DEBUGGER.reg("si") || DEBUGGER.reg("bx"))
+        throw "SHRINK final COM state disagrees with its finalizer";
+    var output = DEBUGGER.dump(imageBase, imageSize);
+    if (output == null || output.size() != imageSize) throw "cannot read the complete restored SHRINK COM image";
+    var i = 0;
+    while (i < imageSize) {
+        if (output.read(i, 1) != expectedImage[i]) throw "SHRINK runtime output differs from the validated producer stream";
+        i++;
+    }
+    if (!output.save(OUTFILE)) throw "cannot save the complete restored SHRINK COM image";
+    saved = true; DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", OEP=" + hex(DEBUGGER.ip())); DEBUGGER.stop();
+}
+function exited() { if (!saved) throw "SHRINK target exited before restoring its original COM image"; }

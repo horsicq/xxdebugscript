@@ -1,0 +1,487 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Execute a genuine UPX Linux shared initializer, including MIPS o32.
+ * Supported profile: ET_DYN (MIPS may use either byte order), header PT_LOAD,
+ * DT_INIT, and the source-defined four-word UPX so_info descriptor.
+ * Capture precedes the original initializer and all its side effects.
+ */
+var OUTFILE = "unpacked.so";
+var MAX_IMAGE = 0x10000000, MAX_ADDRESS = 0x1fffffffffffff;
+var MAX_PHDRS = 0x80, MAX_DYNAMIC = 0x1000;
+var wordSize = 0, machine = 0, headerSize = 0, phSize = 0;
+var packedEntry = 0, originalInit = 0, originalFileSize = 0;
+var originalHeaderSize = 0, headerLinkAddress = 0;
+var lowestPage = 0, imageLimit = 0, runtimeHeader = 0, loadBias = 0;
+var initLinkAddress = 0, infoAddress = 0, codeOffset = 0;
+var entryStack = 0, decodedHeader = null;
+var rebuilt = false;
+var bigEndian = false, entryWriteWatch = 0;
+var nrvCursor = 0, nrvEnd = 0, nrvBits = 0, nrvBitCount = 0;
+
+function getScriptInfo() {
+    return { name:  "UPX (Linux shared library)", version: "1.2.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported UPX i386, AMD64, ARM, ARM64 and little/big-endian MIPS o32 Linux ELF shared libraries before their original DT_INIT; preserves dynamic exports, constructors, BSS, and supported relocations/GOT entries.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.so";';
+}
+
+function fileValue(offset, width) {
+    if (offset < 0 || width < 1 || offset > Binary.size() - width)
+        throw "truncated UPX shared-library metadata";
+    var value = 0, factor = 1, i = 0;
+    while (i < width) {
+        value += Binary.readU8(offset + (bigEndian ? width - 1 - i : i)) * factor;
+        factor *= 0x100;
+        i++;
+    }
+    if (value > MAX_ADDRESS) throw "ELF value exceeds script precision";
+    return value;
+}
+
+function memoryValue(address, width) {
+    if (address < runtimeHeader || width < 1 || address > loadBias + imageLimit - width)
+        throw "restored ELF metadata lies outside the shared image";
+    var value = 0, factor = 1, i = 0;
+    while (i < width) {
+        value += DEBUGGER.readU8(address + (bigEndian ? width - 1 - i : i)) * factor;
+        factor *= 0x100;
+        i++;
+    }
+    if (value > MAX_ADDRESS) throw "restored ELF value exceeds script precision";
+    return value;
+}
+
+function headerValue(offset, width) {
+    if (decodedHeader == null || offset < 0 || offset > originalHeaderSize - width)
+        throw "decoded ELF header read exceeds its UPX extent";
+    var value = 0, factor = 1, i = 0;
+    if (machine == 8) {
+        while (i < width) {
+            value += decodedHeader[offset + (bigEndian ? width - 1 - i : i)] * factor;
+            factor *= 0x100;
+            i++;
+        }
+    } else value = decodedHeader.read(offset, width);
+    if (value > MAX_ADDRESS) throw "decoded ELF header exceeds script precision";
+    return value;
+}
+
+function writeMemoryValue(address, value, width) {
+    if (!bigEndian) {
+        if (width == 8) DEBUGGER.writeU64(address, value);
+        else DEBUGGER.writeU32(address, value);
+        return;
+    }
+    var factor = 1, i = 1;
+    while (i < width) { factor *= 0x100; i++; }
+    i = 0;
+    while (i < width) {
+        DEBUGGER.writeU8(address + i, Math.floor(value / factor) % 0x100);
+        factor /= 0x100;
+        i++;
+    }
+}
+
+function nrvByte() {
+    if (nrvCursor >= nrvEnd) throw "truncated UPX original-header block";
+    var value = Binary.readU8(nrvCursor);
+    nrvCursor++;
+    return value;
+}
+
+function nrvBit() {
+    if (!nrvBitCount) {
+        // NRV2B_LE32 uses little-endian bit words even in a big-endian ELF.
+        nrvBits = nrvByte() + nrvByte() * 0x100 + nrvByte() * 0x10000 + nrvByte() * 0x1000000;
+        nrvBitCount = 32;
+    }
+    var result = Math.floor(nrvBits / 0x80000000);
+    nrvBits = (nrvBits * 2) % 0x100000000;
+    nrvBitCount--;
+    return result;
+}
+
+function decodeMipsHeader(offset, compressedSize, outputSize, method) {
+    if (!compressedSize || compressedSize > outputSize || outputSize > 0x100000 ||
+        offset < 0 || offset > Binary.size() - compressedSize)
+        throw "invalid UPX original-header compression bounds";
+    var output = [], i = 0;
+    if (compressedSize == outputSize) {
+        while (i < outputSize) { output.push(Binary.readU8(offset + i)); i++; }
+        return output;
+    }
+    if (method != 2) throw "unsupported UPX original-header codec; expected NRV2B_LE32";
+    nrvCursor = offset; nrvEnd = offset + compressedSize;
+    nrvBits = 0; nrvBitCount = 0;
+    var lastOffset = 1;
+    while (true) {
+        while (nrvBit()) {
+            if (output.length >= outputSize) throw "UPX original-header literal exceeds output";
+            output.push(nrvByte());
+        }
+        var matchOffset = 1;
+        while (true) {
+            matchOffset = matchOffset * 2 + nrvBit();
+            if (matchOffset > 0x1000002) throw "invalid NRV header offset prefix";
+            if (nrvBit()) break;
+        }
+        if (matchOffset == 2) matchOffset = lastOffset;
+        else {
+            matchOffset = (matchOffset - 3) * 0x100 + nrvByte();
+            if (matchOffset == 0xffffffff) break;
+            matchOffset++;
+            lastOffset = matchOffset;
+        }
+        if (!matchOffset || matchOffset > output.length) throw "invalid NRV header match offset";
+        var length = nrvBit() * 2 + nrvBit();
+        if (!length) {
+            length = 1;
+            while (true) {
+                length = length * 2 + nrvBit();
+                if (length > outputSize) throw "invalid NRV header match length";
+                if (nrvBit()) break;
+            }
+            length += 2;
+        }
+        if (matchOffset > 0xd00) length++;
+        length++;
+        if (length > outputSize - output.length) throw "NRV header match exceeds output";
+        i = 0;
+        while (i < length) { output.push(output[output.length - matchOffset]); i++; }
+    }
+    if (output.length != outputSize || nrvCursor != nrvEnd)
+        throw "UPX original-header block did not finish at its declared extent";
+    return output;
+}
+
+function fileSegment(at) {
+    return {
+        type: fileValue(at, 4),
+        flags: fileValue(at + (wordSize == 8 ? 4 : 24), 4),
+        offset: fileValue(at + (wordSize == 8 ? 8 : 4), wordSize),
+        address: fileValue(at + (wordSize == 8 ? 16 : 8), wordSize),
+        fileSize: fileValue(at + (wordSize == 8 ? 32 : 16), wordSize),
+        memorySize: fileValue(at + (wordSize == 8 ? 40 : 20), wordSize)
+    };
+}
+
+function fileOffset(address, size, segments) {
+    var found = -1, i = 0;
+    while (i < segments.length) {
+        var segment = segments[i];
+        if (segment.type == 1 && address >= segment.address &&
+            address - segment.address <= segment.fileSize &&
+            size <= segment.fileSize - (address - segment.address)) {
+            if (found != -1) throw "ambiguous packed ELF file mapping";
+            found = segment.offset + address - segment.address;
+        }
+        i++;
+    }
+    if (found == -1) throw "UPX shared-library metadata is not file backed";
+    if (found > Binary.size() - size) throw "packed ELF file mapping is truncated";
+    return found;
+}
+
+function validateRelocations(address, size, entrySize, withAddend, segments) {
+    if (!address && !size) return;
+    var expected = (withAddend ? 3 : 2) * wordSize;
+    if (!address || !size || entrySize != expected || size % entrySize || size / entrySize > 0x100000)
+        throw "unsupported shared-library relocation table";
+    var offset = fileOffset(address, size, segments), i = 0;
+    while (i < size) {
+        var target = fileValue(offset + i, wordSize);
+        var info = fileValue(offset + i + wordSize, wordSize);
+        var scale = wordSize == 8 ? 0x100000000 : 0x100;
+        var kind = info % scale, symbol = Math.floor(info / scale);
+        var relativeKind = machine == 40 ? 23 : machine == 183 ? 1027 : machine == 8 ? 3 : 8;
+        if (kind != 0 && (kind != relativeKind || symbol != 0))
+            throw "only NONE and RELATIVE shared-library relocations are supported";
+        if (kind == relativeKind && target < headerLinkAddress + codeOffset)
+            throw "relocated loader-prefix cells require an unsupported restoration strategy";
+        i += entrySize;
+    }
+}
+
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length)
+        throw "OUTFILE must be a nonempty string";
+    if (Binary.size() < 52 || fileValue(0, 4) != 0x464c457f || fileValue(6, 1) != 1)
+        throw "expected an ELF shared library";
+    var encoding = Binary.readU8(5);
+    if (encoding != 1 && encoding != 2) throw "unsupported ELF byte order";
+    bigEndian = encoding == 2;
+    var elfClass = fileValue(4, 1);
+    wordSize = elfClass == 2 ? 8 : elfClass == 1 ? 4 : 0;
+    machine = fileValue(18, 2);
+    if (!wordSize || (wordSize == 4 ? machine != 3 && machine != 40 && machine != 8 : machine != 62 && machine != 183) ||
+        fileValue(16, 2) != 3 || (bigEndian && machine != 8))
+        throw "expected a supported ET_DYN shared library";
+    headerSize = wordSize == 8 ? 64 : 52;
+    phSize = wordSize == 8 ? 56 : 32;
+    if (fileValue(wordSize == 8 ? 52 : 40, 2) != headerSize ||
+        fileValue(wordSize == 8 ? 54 : 42, 2) != phSize)
+        throw "invalid ELF header sizes";
+    var phoff = fileValue(wordSize == 8 ? 32 : 28, wordSize);
+    var count = fileValue(wordSize == 8 ? 56 : 44, 2);
+    if (phoff != headerSize || !count || count > MAX_PHDRS || phoff > Binary.size() - count * phSize)
+        throw "unsupported ELF program-header table";
+    packedEntry = fileValue(24, wordSize);
+    var segments = [], header = null, dynamic = null;
+    var low = MAX_ADDRESS, i = 0;
+    while (i < count) {
+        var segment = fileSegment(phoff + i * phSize);
+        segments.push(segment);
+        if (segment.type == 3 || segment.type == 7)
+            throw "interpreters and ELF TLS are outside this shared-library profile";
+        if (segment.type == 1) {
+            if (segment.fileSize > segment.memorySize || segment.memorySize > MAX_IMAGE ||
+                segment.address > MAX_ADDRESS - segment.memorySize || segment.offset > Binary.size() - segment.fileSize)
+                throw "invalid packed ELF load extent";
+            if (segment.memorySize && segment.address < low) low = segment.address;
+            if (segment.address + segment.memorySize > imageLimit) imageLimit = segment.address + segment.memorySize;
+            if (!segment.offset && segment.fileSize >= phoff + count * phSize) {
+                if (header != null) throw "ambiguous packed ELF header mapping";
+                header = segment;
+            }
+        }
+        if (segment.type == 2) {
+            if (dynamic != null || !segment.fileSize || segment.fileSize > segment.memorySize)
+                throw "invalid packed PT_DYNAMIC";
+            dynamic = segment;
+        }
+        i++;
+    }
+    if (header == null || dynamic == null || !(header.flags & 1) ||
+        low == MAX_ADDRESS || imageLimit - low > MAX_IMAGE)
+        throw "unsupported UPX shared-library load layout";
+    headerLinkAddress = header.address;
+    lowestPage = low - low % 0x1000;
+    var dynamicOffset = fileOffset(dynamic.address, dynamic.fileSize, segments);
+    var entrySize = 2 * wordSize, sawNull = false;
+    var rel = 0, relSize = 0, relEntry = 2 * wordSize;
+    var rela = 0, relaSize = 0, relaEntry = 3 * wordSize;
+    var mipsGot = 0, mipsGotCount = 0;
+    if (dynamic.fileSize % entrySize || dynamic.fileSize / entrySize > MAX_DYNAMIC)
+        throw "invalid packed dynamic-table extent";
+    i = 0;
+    while (i < dynamic.fileSize) {
+        var tag = fileValue(dynamicOffset + i, wordSize);
+        var value = fileValue(dynamicOffset + i + wordSize, wordSize);
+        if (!tag) { sawNull = true; break; }
+        if (tag == 1 || tag == 22 || tag == 23 || (tag == 0x6ffffffb && (value & 0x08000000)))
+            throw "imports, text relocations, and PIE are outside this shared-library profile";
+        if (tag == 12) {
+            if (initLinkAddress) throw "duplicate DT_INIT";
+            initLinkAddress = value;
+        }
+        if (tag == 17) rel = value;
+        if (tag == 18) relSize = value;
+        if (tag == 19) relEntry = value;
+        if (tag == 7) rela = value;
+        if (tag == 8) relaSize = value;
+        if (tag == 9) relaEntry = value;
+        if (machine == 8 && tag == 3) mipsGot = value;
+        if (machine == 8 && tag == 0x7000000a) mipsGotCount = value;
+        i += entrySize;
+    }
+    var physicalInit = machine == 40 ? initLinkAddress - initLinkAddress % 2 : initLinkAddress;
+    if (machine == 8) {
+        if (packedEntry || header.address) throw "unsupported legacy MIPS shared-library header base or entry";
+        packedEntry = initLinkAddress;
+    }
+    if (machine == 40) packedEntry -= packedEntry % 2;
+    if (!sawNull || !initLinkAddress || packedEntry != physicalInit || packedEntry < header.address + 16)
+        throw "expected the UPX shared-library DT_INIT wrapper";
+    var entryOffset = fileOffset(packedEntry, machine == 8 ? 24 : machine == 40 || machine == 183 ? 20 : wordSize == 8 ? 14 : 7, segments);
+    if (machine == 8) {
+        if (fileValue(entryOffset, 4) != 0x27bdffa0 ||
+            fileValue(entryOffset + 4, 4) != 0xafbf005c ||
+            fileValue(entryOffset + 8, 4) != 0xafa60050 ||
+            fileValue(entryOffset + 12, 4) != 0xafa5004c ||
+            fileValue(entryOffset + 16, 4) != 0xafa40048 ||
+            fileValue(entryOffset + 20, 4) != 0x8cc20000)
+            throw "unsupported MIPS UPX shared-library entry";
+    } else if (machine == 40) {
+        // Thumb BX PC/NOP changes to ARM before saving r0-r7 and LR.
+        if (fileValue(entryOffset, 4) != 0x46c04778 ||
+            fileValue(entryOffset + 4, 4) != 0xe1a00000 ||
+            fileValue(entryOffset + 8, 4) != 0xe92d40ff ||
+            fileValue(entryOffset + 12, 4) != 0xe24dd008 ||
+            Math.floor(fileValue(entryOffset + 16, 4) / 0x1000000) != 0xeb)
+            throw "unsupported ARM UPX shared-library entry";
+    } else if (machine == 183) {
+        // NOP, PUSH4(x0,x1,x2,lr), ADRU/LENU allocation, folded-loader BL.
+        if (fileValue(entryOffset, 4) != 0xd503201f ||
+            fileValue(entryOffset + 4, 4) != 0xa9be07e0 ||
+            fileValue(entryOffset + 8, 4) != 0xa9017be2 ||
+            fileValue(entryOffset + 12, 4) != 0xd10043ff ||
+            Math.floor(fileValue(entryOffset + 16, 4) / 0x4000000) != 0x25)
+            throw "unsupported ARM64 UPX shared-library entry";
+    } else if (wordSize == 4) {
+        if (fileValue(entryOffset, 1) != 0x90 || fileValue(entryOffset + 1, 1) != 0x60 ||
+            fileValue(entryOffset + 2, 1) != 0xe8)
+            throw "unsupported i386 UPX shared-library entry";
+    } else {
+        if (fileValue(entryOffset, 4) != 0x57565290 || fileValue(entryOffset + 4, 4) != 0x89485553 ||
+            fileValue(entryOffset + 8, 1) != 0xe5 || fileValue(entryOffset + 9, 1) != 0xe8)
+            throw "unsupported AMD64 UPX shared-library entry";
+    }
+    var descriptor = fileOffset(packedEntry - 16, 16, segments);
+    var selfOffset = fileValue(descriptor, 4);
+    var userOffset = fileValue(descriptor + 4, 4);
+    var descriptorThird = fileValue(descriptor + 8, 4);
+    var streamOffset = fileValue(descriptor + 12, 4);
+    codeOffset = machine == 8 ? streamOffset : descriptorThird;
+    if (packedEntry - 16 - selfOffset != header.address || !codeOffset || userOffset < codeOffset ||
+        userOffset >= imageLimit - header.address || streamOffset != codeOffset ||
+        (machine == 8 && (descriptorThird < codeOffset || descriptorThird >= imageLimit)))
+        throw "unsupported UPX shared-library descriptor";
+    originalInit = header.address + userOffset;
+    infoAddress = header.address + streamOffset;
+    var infoOffset = fileOffset(infoAddress, 36, segments);
+    if (Binary.readU8(infoOffset + 4) != 0x55 || Binary.readU8(infoOffset + 5) != 0x50 ||
+        Binary.readU8(infoOffset + 6) != 0x58 || Binary.readU8(infoOffset + 7) != 0x21)
+        throw "UPX shared-library loader-info signature is absent";
+    originalFileSize = fileValue(infoOffset + 16, 4);
+    originalHeaderSize = fileValue(infoOffset + 24, 4);
+    if (!originalFileSize || originalFileSize > MAX_IMAGE || originalHeaderSize < headerSize + phSize ||
+        (machine == 8 ? originalHeaderSize != codeOffset :
+            originalHeaderSize > (wordSize == 8 ? 0x400 : 0x200) || (originalHeaderSize - headerSize) % phSize))
+        throw "invalid UPX original-header extent";
+    if (codeOffset < originalHeaderSize || codeOffset > 0x100000 || codeOffset > Binary.size())
+        throw "unsupported UPX uncompressed loader-prefix extent";
+    validateRelocations(rel, relSize, relEntry, false, segments);
+    validateRelocations(rela, relaSize, relaEntry, true, segments);
+    if (machine == 8) {
+        if (!mipsGot || mipsGotCount < 2 || mipsGotCount > 0x10000 || mipsGot < codeOffset)
+            throw "unsupported MIPS loader-prefix GOT restoration";
+        if (fileValue(infoOffset + 33, 1) || fileValue(infoOffset + 34, 1))
+            throw "filtered UPX original-header blocks are unsupported";
+        decodedHeader = decodeMipsHeader(infoOffset + 36, fileValue(infoOffset + 28, 4),
+                                        originalHeaderSize, fileValue(infoOffset + 32, 1));
+    }
+    DEBUGGER.onExit(targetExited);
+    DEBUGGER.create(created);
+}
+
+function targetExited() {
+    if (!rebuilt) throw "UPX shared library exited before its original initializer was rebuilt";
+}
+
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry);
+}
+
+function atEntry() {
+    if (DEBUGGER.pointerSize() != wordSize) throw "shared-library execution width disagrees with ELF";
+    loadBias = DEBUGGER.imageBase() - lowestPage;
+    runtimeHeader = loadBias + headerLinkAddress;
+    entryStack = DEBUGGER.reg("sp");
+    if (loadBias < 0 || loadBias + imageLimit > MAX_ADDRESS || DEBUGGER.ip() != loadBias + packedEntry)
+        throw "shared-library execution entry disagrees with the UPX wrapper";
+    var physicalOriginalInit = machine == 40 ? originalInit - originalInit % 2 : originalInit;
+    if (machine == 8 && physicalOriginalInit == packedEntry)
+        entryWriteWatch = DEBUGGER.setWriteWatch(loadBias + physicalOriginalInit, 4, originalEntryWritten, 0);
+    else DEBUGGER.setBreakpointOnce(loadBias + physicalOriginalInit, saveUnpacked);
+}
+
+function originalEntryWritten() {
+    DEBUGGER.removeBreakpoint(entryWriteWatch);
+    entryWriteWatch = 0;
+    DEBUGGER.setBreakpointOnce(loadBias + originalInit, saveUnpacked);
+}
+
+function saveUnpacked() {
+    // UPX 4.2.4 i386 SO_HEAD reserves MAX_ELF_HDR_32 below eleven saved
+    // words: eight PUSHA registers, so_info, folded length and folded address.
+    // Its decoded elf_tmp survives while upx_so_main calls the original init.
+    // AMD64 also restores that decoded header into its mapped first page.
+    // ARM SO_HEAD has the same nine-register plus ADRU/LENU frame size as
+    // i386's eight-register plus descriptor/fold frame. AArch64 saves four
+    // registers and ADRU/LENU before its bounded MAX_ELF_HDR_64 buffer.
+    var headerSource = machine == 183 ? entryStack - (0x400 + 6 * 8) :
+        wordSize == 4 ? entryStack - (0x200 + 11 * 4) : runtimeHeader;
+    if (machine != 8) decodedHeader = DEBUGGER.read(headerSource, originalHeaderSize);
+    if (decodedHeader == null || (machine == 8 ? decodedHeader.length : decodedHeader.size()) != originalHeaderSize ||
+        DEBUGGER.ip() != loadBias + (machine == 40 ? originalInit - originalInit % 2 : originalInit) ||
+        headerValue(0, 4) != (bigEndian ? 0x7f454c46 : 0x464c457f) ||
+        headerValue(4, 1) != (wordSize == 8 ? 2 : 1) || headerValue(5, 1) != (bigEndian ? 2 : 1) ||
+        headerValue(16, 2) != 3 || headerValue(18, 2) != machine || headerValue(24, wordSize) != 0)
+        throw "UPX did not decode the original shared-library ELF header";
+    var phoff = headerValue(wordSize == 8 ? 32 : 28, wordSize);
+    var count = headerValue(wordSize == 8 ? 56 : 44, 2);
+    if (phoff != headerSize || !count || count > MAX_PHDRS ||
+        (machine == 8 ? headerSize + count * phSize > originalHeaderSize : headerSize + count * phSize != originalHeaderSize) ||
+        headerValue(wordSize == 8 ? 54 : 42, 2) != phSize)
+        throw "decoded ELF program headers disagree with UPX header metadata";
+    var dynamic = null, sawHeaderLoad = false, i = 0;
+    while (i < count) {
+        var at = phoff + i * phSize;
+        var type = headerValue(at, 4);
+        var offset = headerValue(at + (wordSize == 8 ? 8 : 4), wordSize);
+        var address = headerValue(at + (wordSize == 8 ? 16 : 8), wordSize);
+        var fileSize = headerValue(at + (wordSize == 8 ? 32 : 16), wordSize);
+        var memorySize = headerValue(at + (wordSize == 8 ? 40 : 20), wordSize);
+        if (fileSize > memorySize || memorySize > MAX_IMAGE || address > imageLimit - memorySize ||
+            offset > originalFileSize - fileSize)
+            throw "invalid restored ELF program-header extent";
+        if (type == 3 || type == 7) throw "unsupported restored ELF interpreter or TLS segment";
+        if (type == 1 && !offset && address == headerLinkAddress && fileSize >= originalHeaderSize)
+            sawHeaderLoad = true;
+        if (type == 2) {
+            if (dynamic != null || !fileSize) throw "invalid restored PT_DYNAMIC";
+            dynamic = {address: address, size: fileSize};
+        }
+        i++;
+    }
+    if (!sawHeaderLoad || dynamic == null || dynamic.size % (2 * wordSize) ||
+        dynamic.size / (2 * wordSize) > MAX_DYNAMIC)
+        throw "restored ELF dynamic metadata is absent";
+    var initField = 0, sawNull = false;
+    i = 0;
+    while (i < dynamic.size) {
+        var entry = loadBias + dynamic.address + i;
+        var tag = memoryValue(entry, wordSize);
+        var value = memoryValue(entry + wordSize, wordSize);
+        if (!tag) { sawNull = true; break; }
+        if (tag == 1 || tag == 22 || tag == 23 || (tag == 0x6ffffffb && (value & 0x08000000)))
+            throw "unsupported restored ELF dependency or relocation profile";
+        if (tag == 12) {
+            if (initField || (value != initLinkAddress && value != originalInit))
+                throw "restored DT_INIT disagrees with the UPX descriptor";
+            initField = entry + wordSize;
+        }
+        i += 2 * wordSize;
+    }
+    if (!sawNull || !initField) throw "restored ELF has no bounded DT_INIT";
+    i = 0;
+    while (i < originalHeaderSize) {
+        writeMemoryValue(runtimeHeader + i, headerValue(i, 4), 4);
+        i += 4;
+    }
+    // Loader tables below xct_off are retained uncompressed in the input.
+    // Some i386 stubs lose this prefix while replacing their first page.
+    // Its relocation cells were excluded above, so copying does not undo
+    // guest relocations before the rebuilder performs its explicit rollback.
+    while (i + 4 <= codeOffset) {
+        writeMemoryValue(runtimeHeader + i, fileValue(i, 4), 4);
+        i += 4;
+    }
+    while (i < codeOffset) {
+        DEBUGGER.writeU8(runtimeHeader + i, fileValue(i, 1));
+        i++;
+    }
+    writeMemoryValue(initField, originalInit, wordSize);
+    var output = DEBUGGER.dumpAndRebuildAsELF(runtimeHeader, 0);
+    if (output == null || !output.save(OUTFILE)) throw "cannot save rebuilt ELF shared library";
+    rebuilt = true;
+    DEBUGGER.log("wrote " + OUTFILE + " before original DT_INIT=" + hex(loadBias + originalInit));
+    DEBUGGER.stop();
+}

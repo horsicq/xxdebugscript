@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+function getScriptInfo() {
+    return { name:  "ChSFX (DOS)", version: "1.0"};
+}
+
+function getDescription() {
+    return "Runs the ChSFX 1.1 self-extractor in the DOS working directory.";
+}
+
+function getDefaultOptions() {
+    return "CONFIRM=false";
+}
+
+// Start the target-specific workflow.
+function init() {
+    var confirm = DEBUGGER.getOption("CONFIRM");
+    if (typeof confirm !== "boolean") throw "CONFIRM must be true or false";
+    var size = Binary.size();
+    if (size < 512 || Binary.readU8(0) !== 77 || Binary.readU8(1) !== 90 || PE.isPE())
+        throw "Expected an MS-DOS ChSFX executable";
+    var last = Binary.readU8(2) + 256 * Binary.readU8(3);
+    var pages = Binary.readU8(4) + 256 * Binary.readU8(5);
+    var imageEnd = (pages - 1) * 512 + (last || 512);
+    var banner = "ChSFX (small) v1.1\r\n".split("").map(function (character) { return character.charCodeAt(0); });
+    var offset = Binary.findBytes(0, 512, banner);
+    // Both observed image layouts display the banner and read the payload from the executable.
+    if (imageEnd < 512 || imageEnd >= size || (offset !== 203 && offset !== 206))
+        throw "Expected a ChSFX (small) 1.1 self-extractor";
+
+    DEBUGGER.onExit(function () {
+        var status = DEBUGGER.exitCode();
+        if (status !== 0) throw "ChSFX exited with DOS status " + status;
+    });
+    DEBUGGER.create(function () {
+        // The layout with a longer preamble asks whether to extract.
+        if (offset === 206 && confirm && !DEBUGGER.key(89)) throw "Could not queue the ChSFX confirmation key";
+    });
+}

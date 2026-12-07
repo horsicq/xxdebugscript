@@ -1,0 +1,31 @@
+// Author: hors <horsicq@gmail.com>
+// Reconstruct a mapped, self-contained shared ELF before its first initializer.
+// This is a loader/writer test, not a packer-specific unpacking script.
+function getScriptInfo() {
+    return { name: "ELF shared reconstruction test", version: "1.0.0" };
+}
+function getDescription() {
+    return "Rebuild a mapped shared object before initialization.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="rebuilt.so";';
+}
+// Start the target-specific workflow.
+function init() { DEBUGGER.create(created); }
+function created() { DEBUGGER.setEntryPointBreakpoint(atEntry); }
+function atEntry() {
+    if (DEBUGGER.pointerSize() != 8) throw "expected a 64-bit target";
+    if (DEBUGGER.reg("pc") <= 0xffffffff) throw "expected PC above 4 GB";
+    var saved = DEBUGGER.reg("r8"), savedHi = DEBUGGER.reg("hi");
+    if (!DEBUGGER.setReg("a4", 0x123456789) || DEBUGGER.reg("r8") != 0x123456789)
+        throw "n64 argument register was truncated";
+    if (!DEBUGGER.setReg("hi", 0x123456789ab) || DEBUGGER.reg("hi") != 0x123456789ab)
+        throw "n64 HI register was truncated";
+    if (DEBUGGER.reg("t0") != DEBUGGER.reg("r12") || DEBUGGER.setReg("t4", 0x1234))
+        throw "wrong n64 temporary-register aliases";
+    if (!DEBUGGER.setReg("r8", saved) || !DEBUGGER.setReg("hi", savedHi))
+        throw "cannot restore n64 registers";
+    var output = DEBUGGER.dumpAndRebuildAsELF(DEBUGGER.imageBase(), 0);
+    if (output == null || !output.save(DEBUGGER.getOption("OUTFILE"))) throw "ELF reconstruction failed";
+    DEBUGGER.stop();
+}

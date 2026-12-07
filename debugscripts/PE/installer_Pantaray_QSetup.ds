@@ -1,0 +1,134 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name: "QSetup Installation Suite", version: "1.0.0" };
+}
+
+function getDescription() {
+    return "Follows the QSetup guest wizard. ACCEPT_LICENSE authorizes an explicit license choice. SAVE_REGISTRY controls Registry.ini export.";
+}
+
+function getDefaultOptions() {
+    return 'ACCEPT_LICENSE=false; SAVE_REGISTRY=true; REGISTRY_DIRECTORY=""; TIMEOUT_MS=600000;';
+}
+
+function init() {
+    var acceptLicense = DEBUGGER.getOption("ACCEPT_LICENSE");
+    var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
+    var registryDirectory = DEBUGGER.getOption("REGISTRY_DIRECTORY");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof acceptLicense !== "boolean" || typeof saveRegistry !== "boolean")
+        throw "ACCEPT_LICENSE and SAVE_REGISTRY must be true or false";
+    if (typeof registryDirectory !== "string" || (registryDirectory && !guestDirectory(registryDirectory)))
+        throw "REGISTRY_DIRECTORY must be an absolute guest directory on C:";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+    WINDOWS.useMemoryRegistry();
+
+    function guestDirectory(path) {
+        return /^[Cc]:[\\/]/.test(path) && !/[:*?"<>|\x00-\x1f]/.test(path.slice(2)) &&
+            !path.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; });
+    }
+
+    function caption(text) { return text.replace(/&/g, "").trim(); }
+    function button(object) { return object.role === "button" || /^(TButton|TBitBtn)$/.test(object.className); }
+    function radio(object) { return object.role === "radio" || object.className === "TRadioButton"; }
+    function checkbox(object) { return object.role === "checkbox" || object.className === "TCheckBox"; }
+
+    var actions = {}, destination = "", installRequested = false, finishRequested = false;
+    var licenseSelected = false, unchecked = {};
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (exitCode !== 0) throw "QSetup exited with status " + exitCode;
+            if (!finishRequested) throw "QSetup exited before the installation completed";
+            if (saveRegistry) WINDOWS.exportRegistry(registryDirectory || destination || "C:/");
+            return true;
+        }
+
+        var visible = objects.filter(function (object) { return object.active && object.visible; });
+        var modal = visible.filter(function (object) { return object.role === "dialog"; })[0];
+        if (modal) {
+            var prompt = visible.filter(function (object) {
+                return object.parentUuid === modal.uuid && object.role === "label" && object.title.trim();
+            }).map(function (object) { return object.title.trim(); }).join(" ");
+            throw "QSetup requires manual input in '" + modal.title + "'" + (prompt ? " " + prompt.slice(0, 170) : "");
+        }
+        var wizard = visible.filter(function (object) { return object.className === ".SDialog_Class_Name."; })[0];
+        if (!wizard) return undefined;
+        var index = {};
+        objects.forEach(function (object) { index[object.uuid] = object; });
+        function descendsFrom(object, parent) {
+            for (var depth = objects.length; object && object.parentUuid && depth > 0; --depth) {
+                if (object.parentUuid === parent.uuid) return true;
+                object = index[object.parentUuid];
+            }
+            return false;
+        }
+        var scope = visible.filter(function (object) { return descendsFrom(object, wizard); });
+        var tabs = scope.filter(function (object) { return object.className === "TTabSheet"; });
+        if (tabs.length !== 1) return undefined;
+        var tab = caption(tabs[0].title).toLowerCase();
+        function act(object) {
+            var action = tabs[0].uuid + "/" + object.uuid;
+            if (actions[action]) return undefined;
+            actions[action] = true;
+            return object.uuid;
+        }
+
+        if (tab === "license") {
+            var agree = scope.filter(function (object) {
+                return radio(object) && object.enabled &&
+                    /^(?:yes\s*[-–:]\s*)?i (?:accept|agree)\b/i.test(caption(object.title));
+            })[0];
+            if (agree && !acceptLicense) throw "QSetup requires license acceptance. Set ACCEPT_LICENSE=true to accept it.";
+            if (agree && !licenseSelected) {
+                licenseSelected = true;
+                return act(agree);
+            }
+        }
+
+        if (tab === "destination") {
+            var paths = scope.filter(function (object) {
+                return object.role === "edit" || /^(TEdit|TDirectoryEdit|TComboEdit)$/.test(object.className);
+            }).map(function (object) {
+                var path = object.title.trim();
+                if (/^[\\/](?![\\/])/.test(path)) path = "C:" + path;
+                return path;
+            }).filter(function (path) { return guestDirectory(path); });
+            if (paths.length === 1) destination = paths[0];
+        }
+
+        if (tab === "copy") {
+            installRequested = true;
+            return undefined;
+        }
+        if (tab === "complete") {
+            if (!installRequested) throw "QSetup offered to finish before installation started";
+            var launch = scope.filter(function (object) {
+                return checkbox(object) && /\b(run|launch|start|play|show|view|open)\b/i.test(caption(object.title));
+            });
+            for (var i = 0; i < launch.length; ++i) {
+                var option = launch[i];
+                if (option.checkState === 0) continue;
+                if (!option.enabled || typeof option.checkState !== "number")
+                    throw "QSetup requires manual input for post-install action '" + caption(option.title) + "'";
+                if (unchecked[option.uuid]) return undefined;
+                unchecked[option.uuid] = true;
+                return option.role === "checkbox" && option.className === "Button" ? WINDOWS.setCheckState(option.uuid, 0) : act(option);
+            }
+        }
+
+        var next = scope.filter(function (object) {
+            var text = caption(object.title);
+            if (!button(object) || !object.enabled) return false;
+            if (tab === "complete") return /^(finish|close|exit)$/i.test(text);
+            if (tab === "confirm") return /^(next\s*>?|install|start)$/i.test(text);
+            return /^(next\s*>?)$/i.test(text);
+        });
+        if (next.length !== 1) return undefined;
+        if (tab === "confirm") installRequested = true;
+        if (tab === "complete") finishRequested = true;
+        return act(next[0]);
+    }, timeout);
+}

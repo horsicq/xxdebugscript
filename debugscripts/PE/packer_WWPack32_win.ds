@@ -1,0 +1,92 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute a recognized WWPack32 Windows unpacking stub and rebuild at its OEP.
+ * Generated output belongs in an external working directory.
+ */
+var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000;
+var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
+var starts=[], ends=[], names=[], flags=[], sectionCount=0, originalEntry=0, saved=false;
+function getScriptInfo() {
+    return { name:  "WWPack32 (Windows)", version: "1.0.1"};
+}
+
+function getDescription() {
+    return "Unpacks supported WWPack32 Windows PE32 files and rebuilds the restored PE image and imports.";
+}
+
+function getDefaultOptions() {
+ return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x100000;';
+}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
+ if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from16 to1048576";
+ if(!PE.isPE()) throw "expected a Windows PE image";
+ var machine=PE.getMachine();
+ if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported WWPack32 PE machine";
+ checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+}
+function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
+function earlyExit(){if(!saved) throw "WWPack32 target exited before its original entry was rebuilt";}
+function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "WWPack32 metadata outside image";}
+function u8(address){need(address,1);return DEBUGGER.readU8(address);}
+function u32(address){need(address,4);return DEBUGGER.readU32(address);}
+function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
+ var size=DEBUGGER.readU32(optional+56);
+ if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported WWPack32 image bounds";
+ imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "WWPack32 execution width mismatch";
+ sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid WWPack32 sections";need(table,sectionCount*40);
+ var i=0;while(i<sectionCount){var p=table+i*40;var virtualSize=u32(p+8),amount=virtualSize,raw=u32(p+16);if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);names[i]=PE.getSectionName(i);flags[i]=u32(p+36);
+ if(starts[i]<base || starts[i]>imageEnd || virtualSize>imageEnd-starts[i]) throw "invalid WWPack32 section range";
+ if(amount>imageEnd-starts[i])amount=imageEnd-starts[i];ends[i]=starts[i]+amount;
+ if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ locate();
+}
+function armEntry(address){
+ need(address,1);if(address==entry) throw "WWPack32 handoff points back to packed entry";
+ originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+}
+function saveOriginal(){
+ if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "WWPack32 did not reach its original entry";
+ var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+ if(dump==null || !dump.save(OUTFILE)) throw "cannot save WWPack32 rebuilt PE";
+ saved=true;DEBUGGER.log("WWPack32 wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+}
+/* Supported 1.12 routine: banner + PIC prelude + unique restored-register
+ * E9 tail. The relative branch operand is read from the live guest; the
+ * supplied unpacked reference is never consulted by this algorithm. */
+function checkFamily(){if(wordSize!=4)throw "expected a WWPack32 PE32 image";if(!PE.isSectionNamePresent(".pack"))throw "not packed by WWPack32 (no .pack loader section; already-unpacked or companion .unp.exe)";}
+var transfer=0, initialSP=0;
+function locate(){
+ if(!stubStart || entry!=stubStart || stubEnd-stubStart>MAX_SCAN_SIZE)throw "unsupported WWPack32 loader bounds";
+ if(DEBUGGER.findSignature("53 55 8B E8 33 DB EB ??",entry,8)!=entry)throw "unsupported WWPack32 entry prelude";
+ var banner=DEBUGGER.findSignature("57 57 50 61 63 6B 33 32 20 64 65 63 6F 6D 70 72 65 73 73 69 6F 6E",entry,Math.min(0x100,stubEnd-entry));
+ if(banner==null)throw "missing WWPack32 decompression banner";
+ var start=DEBUGGER.findSignature("E8 00 00 00 00 58 2D ?? ?? ?? ?? 50 60 33 C9",entry,Math.min(0x200,stubEnd-entry));
+ if(start==null)throw "unsupported WWPack32 PIC decoder prelude";
+ var sig="58 61 58 8B E8 2E 03 85 ?? ?? ?? ?? 05 ?? ?? ?? ?? 5D 5B E9 ?? ?? ?? ??";
+ var tail=DEBUGGER.findSignature(sig,entry,stubEnd-entry);
+ if(tail==null || DEBUGGER.findSignature(sig,tail+1,stubEnd-tail-1)!=null)throw "missing or ambiguous WWPack32 final transfer";
+ transfer=tail+19;originalEntry=transfer+5+signed32(u32(transfer+1));
+ if(originalEntry<base || originalEntry>=stubStart || originalEntry==entry)throw "WWPack32 transfer is outside the payload";
+ var i=0,executable=false;
+ while(i<sectionCount){if(originalEntry>=starts[i] && originalEntry<ends[i] && (flags[i]&0x20000000))executable=true;i++;}
+ if(!executable)throw "WWPack32 transfer is outside mapped payload sections";
+ initialSP=DEBUGGER.reg("esp");
+ DEBUGGER.log("WWPack32 located final transfer="+hex(transfer)+" destination="+hex(originalEntry));
+ DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
+}
+function atTransfer(){
+ if(DEBUGGER.ip()!=transfer || u8(transfer)!=0xe9)throw "WWPack32 final transfer changed";
+ var target=transfer+5+signed32(u32(transfer+1));
+ if(target!=originalEntry || DEBUGGER.reg("esp")!=initialSP)throw "WWPack32 register frame was not restored";
+ DEBUGGER.log("WWPack32 executed final transfer="+hex(transfer)+" restored ESP="+hex(initialSP));
+ DEBUGGER.setHardwareBreakpoint(originalEntry,saveOriginal,1);
+}

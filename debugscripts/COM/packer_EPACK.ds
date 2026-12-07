@@ -1,0 +1,102 @@
+// Author: hors <horsicq@gmail.com>
+/* EPACK 1.6 writes a complete temporary original, then EXECs it. Observe
+ * those real DOS writes and stop at the same-emulator child's first opcode. */
+var COM_MODE=true,OUTFILE="unpacked.com",MAX_IMAGE_SIZE=0xfeff,MAX_FILE_SIZE=0x100000,MAX_HEADER_SIZE=0x10000,MAX_RELOCATIONS=0xffff,MAX_IO_EVENTS=0x1000;
+var parentPSP=0,stubBase=0,stubSize=0,headerSize=0,declaredSize=0;
+var openSite=0,transferSite=0,seekSite=0,closeSite=0,execSite=0,breakpoints=[];
+var created=false,closed=false,saved=false,targetHandle=-1,events=0,data=[],pendingBytes=[],pendingCount=0;
+var imageSize=0,originalHeader=0,originalCS=0,originalIP=0,originalSS=0,originalSP=0,minAlloc=0,maxAlloc=0,sites=[],seen={};
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "EPACK (MS-DOS COM)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Executes the recognized EPACK 1.6 disk decoder, captures its actual temporary COM file, and saves the real EXEC child's complete original headerless image at entry.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.com";MAX_IMAGE_SIZE=0xfeff;MAX_FILE_SIZE=0x100000;MAX_HEADER_SIZE=0x10000;MAX_RELOCATIONS=0xffff;MAX_IO_EVENTS=0x1000;';
+}
+function integer(v,lo,hi,n){if(typeof v!="number" || v%1 || v<lo || v>hi)throw n+" must be an integer from "+lo+" to "+hi;}
+function fileValue(at,n){if(at<0 || at>Binary.size()-n)throw "EPACK wrapper metadata exceeds input";var v=0,m=1,i=0;while(i<n){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
+function originalValue(at,n){if(at<0 || at>data.length-n)throw "EPACK original metadata exceeds actual DOS output";var v=0,m=1,i=0;while(i<n){v+=data[at+i]*m;m*=256;i++;}return v;}
+function unique(pattern){var at=DEBUGGER.findSignature(pattern,stubBase,stubSize);if(at==null)throw "unsupported EPACK 1.6 loader flow";if(at+1<stubBase+stubSize && DEBUGGER.findSignature(pattern,at+1,stubBase+stubSize-at-1)!=null)throw "ambiguous EPACK loader flow";return at;}
+function event(){if(++events>MAX_IO_EVENTS)throw "EPACK DOS I/O exceeded MAX_IO_EVENTS";}
+function isTemporary(segment,offset){var name=[0x74,0x65,0x6d,0x70,0x2e,0x65,0x78,0x65],i=0;while(i<8){var c=DEBUGGER.readU8((segment*16+(offset+i)%65536)%0x100000);if(c>=65 && c<=90)c+=32;if(c!=name[i])return false;i++;}return DEBUGGER.readU8((segment*16+(offset+8)%65536)%0x100000)==0;}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_FILE_SIZE=DEBUGGER.getOption("MAX_FILE_SIZE");MAX_HEADER_SIZE=DEBUGGER.getOption("MAX_HEADER_SIZE");MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");MAX_IO_EVENTS=DEBUGGER.getOption("MAX_IO_EVENTS");
+ if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ integer(MAX_IMAGE_SIZE,1,COM_MODE?0xfeff:0x90000,"MAX_IMAGE_SIZE");integer(MAX_FILE_SIZE,64,0x1000000,"MAX_FILE_SIZE");integer(MAX_HEADER_SIZE,28,MAX_FILE_SIZE,"MAX_HEADER_SIZE");integer(MAX_RELOCATIONS,0,65535,"MAX_RELOCATIONS");integer(MAX_IO_EVENTS,1,65536,"MAX_IO_EVENTS");
+ var overlay=DEBUGGER.getOption("ADD_OVERLAY");if(typeof overlay!="undefined" && overlay!==false)throw "EPACK does not append the packed decoder's compressed overlay";
+ if(Binary.size()<256 || fileValue(0,2)!=0x5a4d || fileValue(20,4)!=0 || fileValue(26,2))throw "expected an EPACK 1.6 DOS wrapper";
+ var pages=fileValue(4,2),last=fileValue(2,2);headerSize=fileValue(8,2)*16;declaredSize=(pages-1)*512+(last?last:512);
+ if(!pages || last>512 || headerSize<28 || declaredSize<=headerSize || declaredSize>=Binary.size() || declaredSize-headerSize>0x10000 || fileValue(24,2)>headerSize || fileValue(6,2)>(headerSize-fileValue(24,2))/4)throw "invalid EPACK wrapper/overlay extent";
+ stubSize=declaredSize-headerSize;
+ DEBUGGER.onExit(function(){if(!saved)throw "EPACK exited before its original child was captured";});DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(entry);});
+}
+function entry(){
+ parentPSP=DEBUGGER.reg("ds")&65535;stubBase=(parentPSP+16)*16;
+ if(DEBUGGER.ip()!=stubBase || DEBUGGER.reg("cs")!=parentPSP+16 || DEBUGGER.reg("es")!=parentPSP || stubBase+stubSize>0xa0000)throw "unsupported EPACK launch mapping";
+ var first=unique("9A 00 00 ?? ?? 55 89 E5 31 C0 9A 7C 02 ?? ?? B8 ?? ?? 50 9A 09 02 ?? ?? 9A 30 02 ?? ?? 9A 5B 02 ?? ?? 5D 31 C0 9A E9 00 ?? ??");
+ if(first!=stubBase)throw "unsupported EPACK entry";
+ unique("08 74 65 6D 70 2E 65 78 65 55 89 E5");unique("08 54 45 4D 50 2E 45 58 45 55");
+ openSite=unique("CD 21 1F 73 06 A3 ?? ?? EB 11 92 26 C7 45 02 B3 D7");
+ transferSite=unique("CD 21 59 1F 72 1F 33 D2 26 F7 75 04 C4 7E 06 8C C2 0B D7");
+ closeSite=unique("CD 21 73 03 A3 ?? ?? 26 C7 45 02 B0 D7 CA 04 00");
+ seekSite=unique("CD 21 73 03 A3 ?? ?? 5D CA 08 00");
+ execSite=unique("B8 00 4B CD 21 72 02 33 C0 BA ?? ?? 8E DA FA 8B 26 ?? ?? 8E 16 ?? ?? FB A3 ?? ?? 5D CA 08 00")+3;
+ breakpoints.push(DEBUGGER.setHardwareBreakpoint(openSite,opening));breakpoints.push(DEBUGGER.setHardwareBreakpoint(transferSite,transferring));breakpoints.push(DEBUGGER.setHardwareBreakpoint(closeSite,closing));breakpoints.push(DEBUGGER.setHardwareBreakpoint(seekSite,seeking));DEBUGGER.setHardwareBreakpoint(execSite,executing,1);
+}
+function opening(){
+ event();if(((DEBUGGER.reg("ax")>>8)&255)!=0x3c)return;
+ if(!isTemporary(DEBUGGER.reg("ds")&65535,DEBUGGER.reg("dx")&65535))throw "EPACK created an unexpected output file";
+ if(created)throw "EPACK recreated its temporary file";
+ DEBUGGER.setHardwareBreakpoint(openSite+2,opened,1);
+}
+function opened(){
+ if((DEBUGGER.reg("flags")&1) || DEBUGGER.reg("ax")<5 || DEBUGGER.reg("ax")>=64)throw "EPACK temporary-file creation failed";
+ targetHandle=DEBUGGER.reg("ax")&65535;created=true;
+}
+function transferring(){
+ event();if(!created || (DEBUGGER.reg("bx")&65535)!=targetHandle)return;
+ if(closed || ((DEBUGGER.reg("ax")>>8)&255)!=0x40)throw "unsupported EPACK temporary-file access";
+ pendingCount=DEBUGGER.reg("cx")&65535;
+ if(!pendingCount || data.length>MAX_FILE_SIZE-pendingCount)throw "EPACK actual DOS output exceeds MAX_FILE_SIZE or truncates unexpectedly";
+ pendingBytes=[];var segment=DEBUGGER.reg("ds")&65535,offset=DEBUGGER.reg("dx")&65535,i=0;
+ while(i<pendingCount){pendingBytes.push(DEBUGGER.readU8((segment*16+(offset+i)%65536)%0x100000));i++;}
+ DEBUGGER.setHardwareBreakpoint(transferSite+2,transferred,1);
+}
+function transferred(){
+ if((DEBUGGER.reg("flags")&1) || (DEBUGGER.reg("ax")&65535)!=pendingCount)throw "EPACK temporary-file write failed or was short";
+ var i=0;while(i<pendingBytes.length){data.push(pendingBytes[i]);i++;}pendingBytes=[];pendingCount=0;
+}
+function seeking(){event();if(created && (DEBUGGER.reg("bx")&65535)==targetHandle)throw "unsupported EPACK output seek";}
+function closing(){event();if(created && (DEBUGGER.reg("bx")&65535)==targetHandle){if(closed || pendingCount)throw "EPACK temporary-file close order is invalid";DEBUGGER.setHardwareBreakpoint(closeSite+2,closedFile,1);}}
+function closedFile(){if(DEBUGGER.reg("flags")&1)throw "EPACK temporary-file close failed";closed=true;}
+function executing(){
+ if(!created || !closed || pendingCount || !data.length || DEBUGGER.reg("ax")!=0x4b00 || !isTemporary(DEBUGGER.reg("ds")&65535,DEBUGGER.reg("dx")&65535))throw "EPACK did not EXEC its completed temporary original";
+ var mz=data.length>=2 && (originalValue(0,2)==0x5a4d || originalValue(0,2)==0x4d5a);
+ if(COM_MODE){if(mz || data.length>MAX_IMAGE_SIZE)throw "EPACK original is not a supported COM image";imageSize=data.length;}
+ else{
+  if(!mz || data.length<28)throw "EPACK original is not a supported MZ image";
+  var pages=originalValue(4,2),last=originalValue(2,2),extent=(pages-1)*512+(last?last:512),count=originalValue(6,2),table=originalValue(24,2);
+  originalHeader=originalValue(8,2)*16;imageSize=extent-originalHeader;minAlloc=originalValue(10,2);maxAlloc=originalValue(12,2);originalSS=originalValue(14,2);originalSP=originalValue(16,2);originalIP=originalValue(20,2);originalCS=originalValue(22,2);
+  if(!pages || last>512 || extent!=data.length || originalHeader<28 || originalHeader>MAX_HEADER_SIZE || imageSize<1 || imageSize>MAX_IMAGE_SIZE || minAlloc>maxAlloc || originalValue(26,2) || count>MAX_RELOCATIONS || table>originalHeader || count>(originalHeader-table)/4)throw "unsupported EPACK original MZ metadata/overlay";
+  var i=0;while(i<count){var at=originalValue(table+i*4+2,2)*16+originalValue(table+i*4,2);if(at>imageSize-2 || seen["r"+at] || seen["r"+(at-1)] || seen["r"+(at+1)])throw "EPACK original MZ fixup exceeds image or overlaps";seen["r"+at]=true;sites.push(at);i++;}
+ }
+ var i=0;while(i<breakpoints.length){DEBUGGER.removeBreakpoint(breakpoints[i]);i++;}
+ DEBUGGER.onStep(childEntry);DEBUGGER.step();
+}
+function childEntry(){
+ DEBUGGER.onStep(null);
+ var psp=DEBUGGER.reg("ds")&65535,loadSegment=COM_MODE?psp+16:(DEBUGGER.reg("cs")-originalCS+65536)%65536,loadBase=loadSegment*16;
+ if(psp==parentPSP || DEBUGGER.reg("es")!=psp || DEBUGGER.readU16(psp*16+0x16)!=parentPSP || loadBase<psp*16+256 || loadBase+imageSize>0xa0000)throw "EPACK real DOS EXEC did not enter an independent child";
+ if(COM_MODE){var top=DEBUGGER.readU16(psp*16+2)*16-psp*16,sp=Math.min(top,65536)-2;if(DEBUGGER.reg("cs")!=psp || DEBUGGER.ip()!=psp*16+0x100 || DEBUGGER.reg("ss")!=psp || (DEBUGGER.reg("sp")&65535)!=sp)throw "EPACK original COM entry/stack mismatch";}
+ else if(DEBUGGER.ip()!=(loadSegment+originalCS)*16+originalIP || DEBUGGER.reg("ss")!=(loadSegment+originalSS)%65536 || (DEBUGGER.reg("sp")&65535)!=originalSP)throw "EPACK original MZ entry/stack mismatch";
+ DEBUGGER.clearRelocations();var i=0;while(i<sites.length){DEBUGGER.addRelocation(sites[i],16);i++;}DEBUGGER.setRelocationsComplete();
+ var live=DEBUGGER.dump(loadBase,imageSize);if(live==null || live.size()!=imageSize)throw "cannot snapshot EPACK original child";
+ i=0;while(i<imageSize){var expected=data[originalHeader+i];if(!COM_MODE && (seen["r"+i] || seen["r"+(i-1)])){var at=seen["r"+i]?i:i-1,word=(originalValue(originalHeader+at,2)+loadSegment)%65536;expected=i==at?word%256:word>>8;}if(live.read(i,1)!=expected)throw "EPACK child differs from its actual DOS file writes";i++;}
+ var output=COM_MODE?live:DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);
+ if(output==null || !output.save(OUTFILE))throw "cannot save EPACK original child";
+ saved=true;DEBUGGER.log("EPACK wrote "+OUTFILE+" ("+imageSize+" original bytes, "+sites.length+" SEG16), child OEP="+hex(DEBUGGER.ip()));DEBUGGER.stop();
+}

@@ -1,0 +1,227 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute BeRoEXEPacker's observed x86 register-save loader, stop at its final
+ * transfer, and rebuild the restored PE. The ESP watch is armed after PUSHAD
+ * and accepted only when the complete saved register frame has been popped.
+ * Output is unpacked.exe in the host working directory; use external scratch. */
+var OUTFILE = "unpacked.exe", MAX_BOOT_STEPS = 0x100, MAX_TAIL_STEPS = 0x100;
+var MAX_IMAGE_SIZE = 0x10000000, base = 0, imageEnd = 0, entry = 0;
+var MAX_RELOCATIONS = 0x100000, lzbrsStart = 0, lzbrsEnd = 0;
+var sections = [], initialSP = 0, watch = 0, bootSteps = 0, tailSteps = 0;
+var stubStart = 0, stubEnd = 0, rebuilt = false, savePC = 0;
+function getScriptInfo() {
+    return { name:  "BeRoEXEPacker (Windows)", version: "1.1.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported BeRoEXEPacker Windows PE32 files and rebuilds the restored PE image and imports. The verified LZBRS loader also recovers retained terminal PE32 relocation blocks; other methods use exposed PE metadata.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_BOOT_STEPS=0x100; MAX_TAIL_STEPS=0x100; MAX_IMAGE_SIZE=0x10000000; MAX_RELOCATIONS=0x100000;';
+}
+function fileValue(offset, width) {
+    if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
+    var value = 0, factor = 1, i = 0;
+    while (i < width) { value += Binary.readU8(offset+i)*factor; factor *= 256; i++; }
+    return value;
+}
+function bounded(value, low, high, name) {
+    if (typeof value != "number" || value % 1 || value < low || value > high) throw "invalid " + name;
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_BOOT_STEPS = DEBUGGER.getOption("MAX_BOOT_STEPS");
+    MAX_TAIL_STEPS = DEBUGGER.getOption("MAX_TAIL_STEPS");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    MAX_RELOCATIONS = DEBUGGER.getOption("MAX_RELOCATIONS");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
+        throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+    bounded(MAX_BOOT_STEPS,1,0x100000,"MAX_BOOT_STEPS");
+    bounded(MAX_TAIL_STEPS,1,0x100000,"MAX_TAIL_STEPS");
+    bounded(MAX_IMAGE_SIZE,0x1000,0x10000000,"MAX_IMAGE_SIZE");
+    bounded(MAX_RELOCATIONS,1,0x1000000,"MAX_RELOCATIONS");
+    if (Binary.size() < 64 || fileValue(0,2) != 0x5a4d) throw "expected a Windows PE";
+    var nt = fileValue(60,4);
+    if (nt > Binary.size()-24 || fileValue(nt,4) != 0x4550 || fileValue(nt+4,2) != 0x14c)
+        throw "BeRoEXEPacker requires an x86 PE32 image";
+    var opt = nt+24, optSize = fileValue(nt+20,2), count = fileValue(nt+6,2);
+    if (optSize < 96 || opt > Binary.size()-optSize || fileValue(opt,2) != 0x10b || !count || count > 96)
+        throw "invalid PE32 header";
+    base = fileValue(opt+28,4);
+    var size = fileValue(opt+56,4), table = opt+optSize;
+    if (!base || size < 0x1000 || size > MAX_IMAGE_SIZE || base+size > 0x100000000 || table > Binary.size()-count*40)
+        throw "invalid PE image or section bounds";
+    imageEnd = base+size; entry = base+fileValue(opt+16,4);
+    if (entry < base || entry >= imageEnd) throw "entry exceeds the PE image";
+    var i = 0;
+    while (i < count) {
+        var p = table+i*40, rva = fileValue(p+12,4), vs = fileValue(p+8,4), rs = fileValue(p+16,4);
+        var size = vs > rs ? vs : rs;
+        if (rva > MAX_IMAGE_SIZE || size > MAX_IMAGE_SIZE-rva ||
+            rva > imageEnd-base || vs > imageEnd-base-rva) throw "invalid PE section extent";
+        if (size > imageEnd-base-rva) size = imageEnd-base-rva;
+        if (size) sections.push({start:base+rva,end:base+rva+size});
+        i++;
+    }
+    DEBUGGER.onExit(function(){if(!rebuilt)throw "BeRoEXEPacker exited before its final transfer";});
+    DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+}
+function sectionAt(address) {
+    var i = 0;
+    while (i < sections.length) { if (address >= sections[i].start && address < sections[i].end) return sections[i]; i++; }
+    return null;
+}
+function atEntry() {
+    if (DEBUGGER.ip() != entry || DEBUGGER.pointerSize() != 4 || DEBUGGER.imageBase() != base)
+        throw "PE execution layout differs from its headers";
+    validateEntry();
+    var loader = sectionAt(entry);
+    if (loader == null) throw "BeRoEXEPacker entry is outside its loader section";
+    stubStart = loader.start; stubEnd = loader.end;
+    recognizeLZBRS();
+    DEBUGGER.onStep(findRegisterSave);
+    findRegisterSave();
+}
+function findRegisterSave() {
+    bootSteps++;
+    if (bootSteps > MAX_BOOT_STEPS) throw "BeRoEXEPacker register-save search exceeded MAX_BOOT_STEPS";
+    var pc = DEBUGGER.ip();
+    if (pc < base || pc >= imageEnd) throw "BeRoEXEPacker bootstrap left the image";
+    if (DEBUGGER.readU8(pc) == 0x60) {
+        validateRegisterSave(pc);
+        var section = sectionAt(pc);
+        if (section == null) throw "BeRoEXEPacker register save is outside its loader section";
+        stubStart = section.start; stubEnd = section.end;
+        savePC = pc;
+        initialSP = DEBUGGER.reg("esp");
+        if (initialSP < 32 || initialSP > 0xffffffff) throw "invalid PUSHAD stack frame";
+        DEBUGGER.onStep(savedRegisters);
+    }
+    DEBUGGER.step();
+}
+function savedRegisters() {
+    if (DEBUGGER.reg("esp") != initialSP-32) {
+        if (DEBUGGER.ip() != savePC+1) {
+            DEBUGGER.onStep(null);
+            DEBUGGER.setHardwareBreakpoint(savePC,resumeRegisterSave,1);
+            return;
+        }
+        throw "BeRoEXEPacker PUSHAD did not save a complete register frame";
+    }
+    DEBUGGER.onStep(null);
+    watch = DEBUGGER.setAccessWatch(initialSP-4,4,registersRestored,0);
+}
+function resumeRegisterSave() {
+    if (DEBUGGER.ip() != savePC || DEBUGGER.readU8(savePC) != 0x60) throw "BeRoEXEPacker register save changed during TLS startup";
+    initialSP = DEBUGGER.reg("esp");
+    DEBUGGER.onStep(savedRegisters);
+    DEBUGGER.step();
+}
+function registersRestored() {
+    if (DEBUGGER.reg("esp") != initialSP) return;
+    DEBUGGER.removeBreakpoint(watch); watch = 0;
+    DEBUGGER.onStep(finalTransfer);
+    finalTransfer();
+}
+function finalTransfer() {
+    tailSteps++;
+    if (tailSteps > MAX_TAIL_STEPS) throw "BeRoEXEPacker final transfer exceeded MAX_TAIL_STEPS";
+    var pc = DEBUGGER.ip();
+    if (pc >= base && pc < stubStart && sectionAt(pc) != null) {
+        DEBUGGER.onStep(null);
+        if (lzbrsStart && DEBUGGER.getOption("ADD_RELOCS")) recoverTerminalRelocations();
+        var output = DEBUGGER.dumpAndRebuildAsPE(pc);
+        if (output == null || !output.save(OUTFILE)) throw "cannot save the rebuilt BeRoEXEPacker PE";
+        rebuilt = true;
+        DEBUGGER.log("wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(pc));
+        DEBUGGER.stop(); return;
+    }
+    if ((pc < stubStart || pc >= stubEnd) && !DEBUGGER.symbolName(pc))
+        throw "BeRoEXEPacker restored registers but did not transfer to the original image";
+    DEBUGGER.step();
+}
+function validateEntry() {
+    if (DEBUGGER.readU8(entry) != 0x60 ||
+        (DEBUGGER.readU8(entry+1) != 0x68 && DEBUGGER.readU8(entry+1) != 0xbe))
+        throw "unsupported BeRoEXEPacker method loader";
+    var nt = fileValue(60,4), table = nt+24+fileValue(nt+20,2);
+    if (fileValue(table,4) != 0x6b636170 || fileValue(table+4,4) != 0x59427265)
+        throw "missing BeRoEXEPacker payload section";
+}
+function validateRegisterSave(pc) {
+    if (pc != entry) throw "unexpected BeRoEXEPacker register-save address";
+}
+
+// These exact decoder bytes establish the source length and destination range.
+// No target address or original-fixture layout is supplied to this script.
+function exactBytes(address, values) {
+    var i = 0;
+    while (i < values.length) { if (DEBUGGER.readU8(address+i) != values[i]) return false; i++; }
+    return true;
+}
+function recognizeLZBRS() {
+    if (entry > imageEnd-0x51 || DEBUGGER.readU8(entry+1) != 0xbe ||
+        DEBUGGER.readU8(entry+6) != 0xbf) return;
+    if (!exactBytes(entry+0x0b,[0xfc,0xad,0x8d,0x1c,0x07,0xb0,0x80,0x3b,0xfb,0x73,0x3b,
+        0xe8,0x1c,0,0,0,0x72,0x03,0xa4,0xeb,0xf2,0xe8,0x1a,0,0,0,0x8d,0x51,0xff,
+        0xe8,0x12,0,0,0,0x56,0x8b,0xf7,0x2b,0xf2,0xf3,0xa4,0x5e,0xeb,0xdb,0x02,0xc0,
+        0x75,0x03,0xac,0x12,0xc0,0xc3,0x33,0xc9,0x41,0xe8,0xf0,0xff,0xff,0xff,0x13,
+        0xc9,0xe8,0xe9,0xff,0xff,0xff,0x72,0xf2,0xc3])) return;
+    var source = DEBUGGER.readU32(entry+2), start = DEBUGGER.readU32(entry+7);
+    var sourceSection = sectionAt(source), targetSection = sectionAt(start);
+    if (sourceSection == null || source < stubStart || source > stubEnd-4 ||
+        targetSection == null || start >= stubStart || start % 0x1000)
+        throw "invalid BeRoEXEPacker LZBRS ranges";
+    var size = DEBUGGER.readU32(source);
+    if (!size || size > MAX_IMAGE_SIZE || start > stubStart-size ||
+        start+size > targetSection.end) throw "invalid BeRoEXEPacker LZBRS decoded size";
+    lzbrsStart = start; lzbrsEnd = start+size;
+}
+function recoverTerminalRelocations() {
+    // The observed retained .reloc occupies the terminal decoded page. The
+    // compressor trims trailing zero bytes; only DWORD alignment zeros outside
+    // its declared output are permitted. No other image page is searched.
+    var table = base+Math.floor((lzbrsEnd-base-1)/0x1000)*0x1000;
+    var end = Math.ceil(lzbrsEnd/4)*4, section = sectionAt(table), padding = lzbrsEnd;
+    if (section == null || table < lzbrsStart || end > section.end || end-table < 0x0c)
+        throw "missing BeRoEXEPacker terminal relocation metadata";
+    while (padding < end) {
+        if (DEBUGGER.readU8(padding)) throw "invalid BeRoEXEPacker relocation tail padding";
+        padding++;
+    }
+    var cursor = table, previousPage = -1, previousTarget = -1, entries = [], blocks = 0;
+    while (cursor < end) {
+        if (end-cursor < 8) throw "partial BeRoEXEPacker relocation block";
+        var page = DEBUGGER.readU32(cursor), size = DEBUGGER.readU32(cursor+4);
+        if (page % 0x1000 || page <= previousPage || page < lzbrsStart-base ||
+            page >= table-base || size < 0x0c || size % 4 || size > end-cursor)
+            throw "invalid BeRoEXEPacker terminal relocation block";
+        var position = cursor+8, blockCount = 0, zeroPadding = false;
+        while (position < cursor+size) {
+            var item = DEBUGGER.readU16(position), type = Math.floor(item/0x1000), offset = item % 0x1000;
+            position += 2;
+            if (type == 0) {
+                if (item || zeroPadding || position != cursor+size)
+                    throw "invalid BeRoEXEPacker relocation block padding";
+                zeroPadding = true; continue;
+            }
+            var target = page+offset, targetSection = sectionAt(base+target);
+            if (type != 3 || zeroPadding || target <= previousTarget || targetSection == null ||
+                target > table-base-4 || base+target > targetSection.end-4)
+                throw "invalid BeRoEXEPacker HIGHLOW relocation target";
+            if (entries.length >= MAX_RELOCATIONS)
+                throw "BeRoEXEPacker relocation count exceeds MAX_RELOCATIONS";
+            entries.push(target); previousTarget = target; blockCount++;
+        }
+        if (!blockCount) throw "empty BeRoEXEPacker relocation block";
+        previousPage = page; cursor += size; blocks++;
+    }
+    if (cursor != end || !entries.length) throw "incomplete BeRoEXEPacker terminal relocation metadata";
+    DEBUGGER.clearRelocations();
+    var i = 0;
+    while (i < entries.length) { DEBUGGER.addRelocation(entries[i],3); i++; }
+    DEBUGGER.setRelocationsComplete();
+    DEBUGGER.log("BeRoEXEPacker recovered "+entries.length+" retained HIGHLOW relocations from "+blocks+" terminal blocks");
+}

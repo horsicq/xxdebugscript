@@ -1,0 +1,149 @@
+// Author: hors <horsicq@gmail.com>
+/* PKSMART1.0b emits an MZ wrapper for either original DOS format. */
+var EXPECT_COM = false, OUTFILE = "unpacked.exe", MAX_IMAGE_SIZE = 0x90000, MAX_RELOCATIONS = 0xffff, MAX_METADATA_SIZE = 0x10000;
+var headerSize = 0, declaredSize = 0, imageSize = 0, finalIP = 0, loadSegment = 0, loadBase = 0, psp = 0, packedSS = 0;
+var copyParagraphs = 0, finalBase = 0, finalAddress = 0, copyBase = 0, decodedEnd = 0, originalCS = 0, originalIP = 0, originalSS = 0, originalSP = 0;
+var minAlloc = 0, maxAlloc = 0xffff, rawImage = null, fixedImage = null, fixups = [], saved = false, metadataAt = 0;
+function getScriptInfo() {
+    return { name:  "PKSMART (MS-DOS MZ)", version:  "1.0.0" };
+}
+function getDescription() {
+    return "Execute a genuine PKSMART1.0b MZ wrapper, validate the decoded MZ finalizer and exact extent, and save the original DOS image at its actual entry.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_OVERLAY=false; MAX_IMAGE_SIZE=0x90000; MAX_RELOCATIONS=0xffff; MAX_METADATA_SIZE=0x10000;';
+}
+function integer(v, low, high, name) { if (typeof v != "number" || v % 1 || v < low || v > high) throw name + " has an invalid integer value"; }
+function fileValue(at, width) {
+    if (at < 0 || at > Binary.size() - width) throw "PKSMART metadata exceeds the input file";
+    var value = 0, mul = 1, i = 0;
+    while (i < width) { value += Binary.readU8(at + i) * mul; mul *= 256; i++; } return value;
+}
+function requireFile(at, bytes) { var i = 0; while (i < bytes.length) { if (fileValue(at + i, 1) != bytes[i]) throw "unsupported PKSMART1.0b bootstrap"; i++; } }
+function requireMemory(at, bytes) { var i = 0; while (i < bytes.length) { if (DEBUGGER.readU8(at + i) != bytes[i]) throw "unsupported PKSMART1.0b finalizer"; i++; } }
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE"); MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    MAX_RELOCATIONS = DEBUGGER.getOption("MAX_RELOCATIONS"); MAX_METADATA_SIZE = DEBUGGER.getOption("MAX_METADATA_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean") throw "ADD_OVERLAY must be a boolean";
+    integer(MAX_IMAGE_SIZE, 1, 0x90000, "MAX_IMAGE_SIZE"); integer(MAX_RELOCATIONS, 0, 0xffff, "MAX_RELOCATIONS"); integer(MAX_METADATA_SIZE, 1, 0x10000, "MAX_METADATA_SIZE");
+    if (Binary.size() < 0x80 || fileValue(0, 2) != 0x5a4d || fileValue(6, 2) || fileValue(8, 2) != 2 || fileValue(0x14, 2) != 4 ||
+        fileValue(0x16, 2) || fileValue(0x18, 2) != 0x1c || fileValue(0x1a, 2) || fileValue(0x1c, 4) != 0x01534b50)
+        throw "expected a PKSMART1.0b DOS MZ wrapper";
+    var last = fileValue(2, 2), pages = fileValue(4, 2);
+    headerSize = 0x20; declaredSize = (pages - 1) * 512 + (last ? last : 512);
+    if (!pages || last > 512 || declaredSize < 0x80 || declaredSize > Binary.size()) throw "invalid PKSMART packed MZ extent";
+    var at = headerSize + 4;
+    requireFile(at, [0xba]); requireFile(at + 3, [0x8c,0xc8,0x8b,0xc8,3,0xc2,0x81,0xc1]);
+    requireFile(at + 13, [0x51,0xb9]); requireFile(at + 17, [0x51,0x1e,0x8c,0xd3,0x8d,0x6f]);
+    copyParagraphs = 256 - fileValue(at + 23, 1); if (copyParagraphs < 0x10 || copyParagraphs > 0x40) throw "invalid PKSMART copied-decoder size";
+    requireFile(at + 24, [0x55,0xb1]);
+    var copiedEntry = fileValue(at + 26, 1); if (copiedEntry < 0x20 || copiedEntry > 0x80) throw "invalid PKSMART copied-decoder entry";
+    requireFile(at + 27, [0x51,0xfc,0x4b,0xbe,0x3c,0,0x33,0xff,0x8e,0xd8,0x8e,0xc3,0xb1,8,0xf3,0xa5,0x48,0x4a,0x79,0xee,0x0e,7,0x8e,0xdb,0x33,0xf6,0x33,0xff,0xcb]);
+    finalIP = fileValue(at + 15, 2); imageSize = fileValue(at + 11, 2) * 16 + finalIP;
+    minAlloc = fileValue(0x12, 2);
+    if (!imageSize || imageSize > MAX_IMAGE_SIZE || finalIP > 15 || (EXPECT_COM && (imageSize > 0xff00 || minAlloc != 0xffff)) || (!EXPECT_COM && minAlloc == 0xffff))
+        throw "PKSMART original format or extent differs from the selected script";
+    if (EXPECT_COM && DEBUGGER.getOption("ADD_OVERLAY") && Binary.size() != declaredSize) throw "PKSMART COM reconstruction cannot append an MZ-wrapper overlay";
+    DEBUGGER.onExit(exited); DEBUGGER.create(function() { DEBUGGER.setEntryPointBreakpoint(packedEntry); });
+}
+function packedEntry() {
+    loadSegment = DEBUGGER.reg("cs"); loadBase = loadSegment * 16; psp = loadSegment - 16; packedSS = DEBUGGER.reg("ss");
+    finalBase = loadBase + imageSize - finalIP; finalAddress = loadBase + imageSize; copyBase = (packedSS - copyParagraphs) * 16;
+    if (DEBUGGER.reg("ip_offset") != 4 || DEBUGGER.reg("ds") != psp || DEBUGGER.reg("es") != psp || packedSS < copyParagraphs ||
+        finalAddress + 16 > copyBase + 16 || copyBase + copyParagraphs * 16 > 0xa0000 || finalAddress <= loadBase)
+        throw "invalid PKSMART launch or copied-loader workspace";
+    DEBUGGER.clearRelocations(); DEBUGGER.setHardwareBreakpoint(finalAddress, decoded, 1);
+}
+function decoded() {
+    if (DEBUGGER.reg("cs") * 16 != finalBase || DEBUGGER.reg("ip_offset") != finalIP || DEBUGGER.reg("ss") != packedSS || DEBUGGER.reg("ds") != psp)
+        throw "PKSMART decoded finalizer is at an unexpected entry or stack";
+    decodedEnd = DEBUGGER.reg("es") * 16 + DEBUGGER.reg("di");
+    if (decodedEnd < finalAddress + 16 || decodedEnd > copyBase + copyParagraphs * 16 || decodedEnd - finalAddress > MAX_METADATA_SIZE)
+        throw "PKSMART decoded metadata exceeds its destination/workspace bound";
+    rawImage = DEBUGGER.dump(loadBase, imageSize);
+    if (rawImage == null || rawImage.size() != imageSize) throw "cannot read the complete PKSMART original module";
+    if (EXPECT_COM) {
+        requireMemory(finalAddress, [0x8c,0xdb,0x8e,0xc3,0x33,0xc0,0x8e,0xd3,0x8b,0xe0,0x50,0x53,0xbb,0,1,0x53,0xcb]);
+        if (decodedEnd != finalAddress + 17) throw "unexpected PKSMART COM decoded trailer";
+        fixedImage = rawImage; originalCS = psp; originalIP = 0x100; originalSS = psp; originalSP = 0xfffe;
+        DEBUGGER.setHardwareBreakpoint(loadBase, originalEntry, 1); return;
+    }
+    if (DEBUGGER.readU8(finalAddress) == 0x8c) {
+        requireMemory(finalAddress, [0x8c,0xdb,0x8e,0xc3,0x8b,0xeb,0x8d,0x9f]);
+        requireMemory(finalAddress + 10, [0x8e,0xd3,0xbc]); requireMemory(finalAddress + 15, [0x8d,0xae]);
+        requireMemory(finalAddress + 19, [0x55,0xb8]); requireMemory(finalAddress + 23, [0x50,0x33,0xc0,0xcb]);
+        if (decodedEnd != finalAddress + 27) throw "unexpected PKSMART zero-relocation decoded trailer";
+        originalSS = psp + DEBUGGER.readU16(finalAddress + 8); originalSP = DEBUGGER.readU16(finalAddress + 13);
+        originalCS = psp + DEBUGGER.readU16(finalAddress + 17); originalIP = DEBUGGER.readU16(finalAddress + 21);
+        if (originalCS < loadSegment || originalCS > 0xffff || originalSS > 0xffff || originalCS * 16 + originalIP >= finalAddress)
+            throw "PKSMART zero-relocation entry or stack exceeds its original module/address space";
+        fixedImage = rawImage; DEBUGGER.setRelocationsComplete(); DEBUGGER.setHardwareBreakpoint(originalCS * 16 + originalIP, originalEntry, 1); return;
+    }
+    if (decodedEnd < finalAddress + 0x50) throw "PKSMART relocation finalizer is truncated";
+    requireMemory(finalAddress, [0xbe]); requireMemory(finalAddress + 3, [0xbf]);
+    requireMemory(finalAddress + 6, [0x8c,0xdb,0x53,0x83,0xc3,0x10,0x8b,0xeb,0x8d,0x97]);
+    requireMemory(finalAddress + 0x12, [0x0e,0x1f,0xad,0x8b,0xc8,0xad,3,0xd8,0x8e,0xc3,0x26,1,0x2d,0x33,0xc0,0xac,0x3c,5,0x73,8,0x0a,0xc0,0x74,1,0x4e,0xad,0x86,0xe0,3,0xf8,0x73,3,0x80,0xc7,0x10,0xe2,0xe3,0xac,0x0a,0xc0,0x74,0xd8,0x1f,0x1e,7,0x8d,0xae]);
+    requireMemory(finalAddress + 0x43, [0x8e,0xd5,0xbc]); requireMemory(finalAddress + 0x48, [0x52,0xb8]); requireMemory(finalAddress + 0x4c, [0x50,0x33,0xc0,0xcb]);
+    originalCS = loadSegment + DEBUGGER.readU16(finalAddress + 0x10); originalIP = DEBUGGER.readU16(finalAddress + 0x4a);
+    originalSS = loadSegment + DEBUGGER.readU16(finalAddress + 0x41); originalSP = DEBUGGER.readU16(finalAddress + 0x46);
+    if (originalCS > 0xffff || originalSS > 0xffff || originalCS * 16 + originalIP < loadBase || originalCS * 16 + originalIP >= finalAddress)
+        throw "PKSMART restored entry or stack segment exceeds its original module/address space";
+    metadataAt = finalBase + DEBUGGER.readU16(finalAddress + 1);
+    if (metadataAt != finalAddress + 0x50) throw "PKSMART relocation metadata overlaps its finalizer";
+    var segment = loadSegment, offset = DEBUGGER.readU16(finalAddress + 4), previous = -2, done = false;
+    while (!done) {
+        var count = metadata(2); segment += metadata(2);
+        if (!count || segment > 0xffff || count > MAX_RELOCATIONS - fixups.length) throw "invalid PKSMART relocation group count or segment";
+        var i = 0;
+        while (i < count) {
+            var rva = (segment - loadSegment) * 16 + offset;
+            if (rva < 0 || rva > imageSize - 2 || rva < previous + 2) throw "PKSMART relocation lies outside its image or overlaps";
+            fixups.push({rva:rva, original:rawImage.read(rva, 2)}); DEBUGGER.addRelocation(rva, 16); previous = rva;
+            var delta = metadata(1); if (delta < 5) { if (!delta) delta = metadata(1); delta = delta * 256 + metadata(1); }
+            offset += delta; if (offset > 0xffff) { offset -= 0x10000; segment += 0x1000; }
+            if (segment > 0xffff) throw "PKSMART relocation cursor wraps its segment";
+            i++;
+        }
+        var end = metadata(1); if (end == 0xff) done = true; else if (end) throw "invalid PKSMART relocation-group terminator";
+    }
+    if (metadataAt > decodedEnd || decodedEnd - metadataAt != 2) throw "PKSMART relocation stream does not consume its complete decoded metadata";
+    DEBUGGER.setHardwareBreakpoint(finalAddress + 0x3c, relocated, 1);
+}
+function metadata(width) {
+    if (metadataAt < finalAddress + 0x50 || metadataAt > decodedEnd - width || metadataAt - finalAddress > MAX_METADATA_SIZE - width)
+        throw "PKSMART relocation metadata exceeds its decoded bounds";
+    var value = width == 1 ? DEBUGGER.readU8(metadataAt) : DEBUGGER.readU16(metadataAt); metadataAt += width; return value;
+}
+function relocated() {
+    var expected = {}, i = 0;
+    while (i < fixups.length) {
+        var word = (fixups[i].original + loadSegment) & 0xffff;
+        expected["b" + fixups[i].rva] = word % 256; expected["b" + (fixups[i].rva + 1)] = word >> 8; i++;
+    }
+    fixedImage = DEBUGGER.dump(loadBase, imageSize);
+    if (fixedImage == null || fixedImage.size() != imageSize) throw "cannot read the complete PKSMART relocated module";
+    i = 0; while (i < imageSize) { var b = expected["b" + i]; if (typeof b == "undefined") b = rawImage.read(i, 1); if (fixedImage.read(i, 1) != b) throw "PKSMART relocation phase changed bytes outside its complete fixup set"; i++; }
+    DEBUGGER.setRelocationsComplete(); DEBUGGER.setHardwareBreakpoint(originalCS * 16 + originalIP, originalEntry, 1);
+}
+function stackWord(offset, value) {
+    offset &= 0xffff; var at = originalSS * 16 + offset;
+    if (offset > 0xfffe || at > 0x9fffe || DEBUGGER.readU16(at) != value) throw "invalid PKSMART final far-return stack footprint";
+    var i = 0; while (i < 2) { if (at + i >= loadBase && at + i < finalAddress) DEBUGGER.writeU8(at + i, fixedImage.read(at + i - loadBase, 1)); i++; }
+}
+function originalEntry() {
+    if (DEBUGGER.reg("cs") != originalCS || DEBUGGER.reg("ip_offset") != originalIP || DEBUGGER.reg("ss") != originalSS || DEBUGGER.reg("sp") != originalSP || DEBUGGER.reg("ds") != psp || DEBUGGER.reg("es") != psp)
+        throw "PKSMART actual original entry/stack differs from its complete metadata";
+    if (EXPECT_COM) { stackWord(0xfffe, 0); stackWord(0xfffc, psp); stackWord(0xfffa, 0x100); }
+    else { stackWord(originalSP - 2, originalCS); stackWord(originalSP - 4, originalIP); }
+    var current = DEBUGGER.dump(loadBase, imageSize), i = 0;
+    if (current == null || current.size() != imageSize) throw "cannot read PKSMART original-entry image";
+    while (i < imageSize) { if (current.read(i, 1) != fixedImage.read(i, 1)) throw "PKSMART final transfer changed bytes outside its checked stack footprint"; i++; }
+    var output = EXPECT_COM ? current : DEBUGGER.dumpAndRebuildAsMZ(loadSegment, imageSize, minAlloc, maxAlloc);
+    if (output == null || !output.save(OUTFILE)) throw "cannot save the complete PKSMART reconstruction";
+    saved = true; DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", relocations=" + fixups.length + ", OEP=" + hex(DEBUGGER.ip()));
+    if (!EXPECT_COM) DEBUGGER.log("PKSMART original maximum allocation is unavailable; normalized to 0xffff");
+    DEBUGGER.stop();
+}
+function exited() { if (!saved) throw "PKSMART target exited before its complete original entry"; }

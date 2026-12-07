@@ -1,0 +1,90 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "Pocket Soft SELFEX (DOS)", version: "1.1"};
+}
+
+function getDescription() {
+    return "Runs Pocket Soft's DOS SELFEX stub to extract an embedded RTA archive.";
+}
+
+function asciiBytes(text) {
+    return text.split("").map(function (character) { return character.charCodeAt(0); });
+}
+
+function packedSize(offset) {
+    return Binary.readU8(offset) + 256 * Binary.readU8(offset + 1) +
+        65536 * Binary.readU8(offset + 2) + 16777216 * Binary.readU8(offset + 3);
+}
+
+function readMemberNames(offset, size) {
+    var names = [];
+    while (offset < size && names.length < 65535) {
+        var length = Binary.readU8(offset++);
+        if (length === 0) return offset === size ? names : [];
+        if (length >= size - offset) return [];
+        var name = "";
+        for (var i = 0; i < length; ++i) {
+            var character = Binary.readU8(offset++);
+            if (character < 32 || character > 126) return [];
+            name += String.fromCharCode(character);
+        }
+        offset += 1 + Binary.readU8(offset);
+        if (offset > size - 13) return [];
+        var packed = packedSize(offset + 9);
+        offset += 13;
+        if (packed > size - offset) return [];
+        names.push(name.toUpperCase());
+        offset += packed;
+    }
+    return [];
+}
+
+// Start the target-specific workflow.
+function init() {
+    var size = Binary.size();
+    if (size < 64 || Binary.readU8(0) !== 77 || Binary.readU8(1) !== 90 || PE.isPE())
+        throw "Expected an MS-DOS Pocket Soft SELFEX executable";
+    var last = Binary.readU8(2) + 256 * Binary.readU8(3);
+    var pages = Binary.readU8(4) + 256 * Binary.readU8(5);
+    var imageEnd = (pages - 1) * 512 + (last || 512);
+    var banner = asciiBytes("DOS Self-Extracting Unarchival Utility");
+    if (imageEnd < 64 || imageEnd + 5 > size ||
+        Binary.findBytes(imageEnd, 4, [0x4b, 0x4a, 0x64, 0]) !== imageEnd ||
+        Binary.findBytes(0, imageEnd, banner) < 0)
+        throw "Expected a Pocket Soft SELFEX stub with an RTA archive";
+
+    var legacy = Binary.findBytes(0, imageEnd, asciiBytes("Pocket Soft, Inc., 1994-1995.")) >= 0;
+    var names = legacy ? readMemberNames(imageEnd + 4, size) : [];
+    var completed = 0;
+    var partialLine = "";
+    var outputFailed = false;
+    function checkLine(line) {
+        if (/Fatal |out of memory/i.test(line)) outputFailed = true;
+        var match = /^Extracting (.+) - Done\.[ \t]*$/.exec(line);
+        if (!match) return;
+        if (completed === names.length || match[1].toUpperCase() !== names[completed]) outputFailed = true;
+        else ++completed;
+    }
+    if (names.length) DEBUGGER.onOutput(function (text, stream) {
+        if (stream !== 1 || outputFailed) return;
+        var lines = (partialLine + text).split(/[\r\n]/);
+        partialLine = lines.pop();
+        if (partialLine.length > 1024) outputFailed = true;
+        for (var i = 0; i < lines.length; ++i) checkLine(lines[i]);
+    });
+
+    DEBUGGER.onExit(function () {
+        var status = DEBUGGER.exitCode();
+        if (status === 255 && names.length) {
+            checkLine(partialLine);
+            if (!outputFailed && completed === names.length) {
+                DEBUGGER.log("Legacy SELFEX reported completion for all " + completed + " RTA members (DOS status 255).");
+                return;
+            }
+        }
+        if (status !== 0) throw "SELFEX exited with DOS status " + status;
+    });
+    DEBUGGER.create(function () {});
+}

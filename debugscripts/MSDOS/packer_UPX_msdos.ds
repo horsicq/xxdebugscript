@@ -1,0 +1,370 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Execute a classic UPX DOS/MZ loader and rebuild its original EXE.
+ * The copied decoder exposes the original relocation stream before fixing
+ * its segment words. Capture that stream, then stop at the restored CS:IP.
+ * Layouts follow UPX 4.2.4 p_exe.cpp and i086-dos16.exe.S.
+ * Ordinary MZ programs are supported; DOS device-driver entry is rejected.
+ * Output: unpacked.exe in the HOST working directory; use external scratch.
+ */
+var OUTFILE = "unpacked.exe", MAX_IMAGE_SIZE = 0x90000;
+var MAX_RELOCATIONS = 0xffff, MAX_COPY_STEPS = 0x100000;
+var headerBytes = 0, declaredSize = 0, flags = 0, method = 0;
+var packedSS = 0, packedSP = 0, originalCS = 0, originalIP = 0;
+var originalSS = 0, originalSP = 0, minAlloc = 0, maxAlloc = 0;
+var uncompressedLength = 0, uncompressedAdler = 0, decoderLength = 0;
+var loadSegment = 0, loadBase = 0, copiedCS = 0, copySteps = 0;
+var imageSize = 0, sites = [], originalWords = [];
+var verifiedImage = null, transferChecked = false;
+var relocationsReady = false, rebuilt = false;
+var RELOCATION_LEA = "8D B5 ?? ?? AD 5B 91 AD 92";
+
+function getScriptInfo() {
+    return { name:  "UPX (MS-DOS MZ)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported UPX MS-DOS MZ executables and rebuilds their headers, load image, and segment relocations.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_OVERLAY=false; MAX_IMAGE_SIZE=0x90000; MAX_RELOCATIONS=0xffff; MAX_COPY_STEPS=0x100000;';
+}
+
+function fileValue(offset, width) {
+    if (offset < 0 || offset % 1 || width < 1 || offset > Binary.size() - width)
+        throw "UPX MZ metadata exceeds the input file";
+    var value = 0, multiplier = 1, i = 0;
+    while (i < width) {
+        value += Binary.readU8(offset + i) * multiplier;
+        multiplier *= 256;
+        i++;
+    }
+    return value;
+}
+
+function adlerFile(offset, length) {
+    var a = 1, b = 0, i = 0;
+    while (i < length) {
+        a = (a + fileValue(offset + i, 1)) % 65521;
+        b = (b + a) % 65521;
+        i++;
+    }
+    return b * 65536 + a;
+}
+
+function imageSnapshot() {
+    var image = DEBUGGER.dump(loadBase, uncompressedLength);
+    if (image == null || image.size() != uncompressedLength)
+        throw "cannot read the complete decompressed MZ image";
+    var a = 1, b = 0, i = 0;
+    while (i < uncompressedLength) {
+        a = (a + image.read(i, 1)) % 65521;
+        b = (b + a) % 65521;
+        i++;
+    }
+    if (b * 65536 + a != uncompressedAdler)
+        throw "invalid UPX MZ decompressed-data checksum";
+    return image;
+}
+
+function requireInteger(value, low, high, name) {
+    if (typeof value != "number" || value % 1 || value < low || value > high)
+        throw name + " must be an integer from " + low + " to " + high;
+}
+
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    MAX_RELOCATIONS = DEBUGGER.getOption("MAX_RELOCATIONS");
+    MAX_COPY_STEPS = DEBUGGER.getOption("MAX_COPY_STEPS");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean") throw "ADD_OVERLAY must be a boolean";
+    requireInteger(MAX_IMAGE_SIZE, 512, 0x90000, "MAX_IMAGE_SIZE");
+    requireInteger(MAX_RELOCATIONS, 0, 65535, "MAX_RELOCATIONS");
+    requireInteger(MAX_COPY_STEPS, 1, 0x1000000, "MAX_COPY_STEPS");
+    if (Binary.size() < 64 || fileValue(0, 2) != 0x5a4d)
+        throw "expected a DOS MZ executable; COM files use upx_com.ds";
+    var lastPage = fileValue(2, 2), pages = fileValue(4, 2);
+    if (!pages || lastPage >= 512) throw "invalid MZ declared file size";
+    declaredSize = pages * 512 - (lastPage ? 512 - lastPage : 0);
+    headerBytes = fileValue(8, 2) * 16;
+    if (headerBytes < 32 || headerBytes > declaredSize || declaredSize > Binary.size() ||
+        declaredSize > 0x100000 || fileValue(26, 2) != 0)
+        throw "invalid or unsupported packed MZ header";
+    if (fileValue(20, 2) != 0 || fileValue(22, 2) != 0)
+        throw "UPX MZ device-driver or nonstandard entry is unsupported";
+    packedSS = fileValue(14, 2);
+    packedSP = fileValue(16, 2);
+    originalSS = packedSS;
+    originalSP = packedSP;
+    minAlloc = fileValue(10, 2);
+    maxAlloc = fileValue(12, 2);
+
+    var cursor = declaredSize - 1;
+    flags = fileValue(cursor, 1);
+    if (flags >= 64) throw "unsupported UPX MZ footer flags";
+    if (flags & 32) { cursor -= 2; maxAlloc = fileValue(cursor, 2); }
+    if (flags & 16) { cursor -= 2; minAlloc = fileValue(cursor, 2); }
+    if (flags & 8) { cursor -= 2; originalSP = fileValue(cursor, 2); }
+    if (flags & 4) { cursor -= 2; originalSS = fileValue(cursor, 2); }
+    if (cursor < headerBytes + 5 || maxAlloc < minAlloc) throw "invalid UPX MZ footer metadata";
+    if (flags & 2) {
+        if (fileValue(6, 2) != 1 || fileValue(24, 2) != 28 || fileValue(cursor - 5, 1) != 0xea)
+            throw "inconsistent UPX MZ far-jump relocation";
+        var entryFixup = fileValue(28, 2) + fileValue(30, 2) * 16;
+        if (headerBytes + entryFixup != cursor - 2)
+            throw "UPX MZ entry relocation does not name its final far jump";
+        originalIP = fileValue(cursor - 4, 2);
+        originalCS = fileValue(cursor - 2, 2);
+    } else {
+        if (fileValue(6, 2) != 0) throw "unexpected packed MZ relocations";
+        originalIP = fileValue(28, 2);
+        originalCS = fileValue(30, 2);
+    }
+
+    var headerOffset = -1, i = headerBytes;
+    var limit = declaredSize - 27;
+    if (limit > headerBytes + 4096) limit = headerBytes + 4096;
+    while (i <= limit) {
+        if (fileValue(i, 4) == 0x21585055) {
+            if (headerOffset >= 0) throw "ambiguous UPX MZ pack headers";
+            headerOffset = i;
+        }
+        i++;
+    }
+    if (headerOffset < 0) throw "missing modern UPX MZ pack header";
+    var version = fileValue(headerOffset + 4, 1);
+    method = fileValue(headerOffset + 6, 1);
+    if (version < 10 || version > 13 || fileValue(headerOffset + 5, 1) != 3 ||
+        (method != 3 && method != 6 && method != 9 && method != 14) ||
+        fileValue(headerOffset + 25, 1) != 0)
+        throw "unsupported UPX MZ version, method or filter";
+    var sum = 0;
+    i = 4;
+    while (i < 26) { sum += fileValue(headerOffset + i, 1); i++; }
+    if (sum % 251 != fileValue(headerOffset + 26, 1)) throw "invalid UPX MZ header checksum";
+    uncompressedLength = fileValue(headerOffset + 16, 3);
+    var compressedLength = fileValue(headerOffset + 19, 3);
+    var compressedOffset = headerOffset + 27;
+    uncompressedAdler = fileValue(headerOffset + 8, 4);
+    if (uncompressedLength < 512 || uncompressedLength > MAX_IMAGE_SIZE || compressedLength < 2 ||
+        compressedLength >= uncompressedLength || (compressedOffset - headerBytes) % 16 ||
+        compressedOffset > cursor - compressedLength)
+        throw "invalid UPX MZ compressed or uncompressed bounds";
+    decoderLength = cursor - compressedOffset - compressedLength;
+    // LZMA's decoder is itself compressed before the pack header; NRV
+    // decoders follow the compressed program bytes as an uncompressed tail.
+    if (method == 14 ? decoderLength != 0 : decoderLength < 8 || decoderLength > 65536)
+        throw "unsupported UPX MZ decoder size";
+    if (adlerFile(compressedOffset, compressedLength) != fileValue(headerOffset + 12, 4))
+        throw "invalid UPX MZ compressed-data checksum";
+    DEBUGGER.onExit(targetExited);
+    DEBUGGER.create(created);
+}
+
+function created() { DEBUGGER.setEntryPointBreakpoint(atPackedEntry); }
+
+function targetExited() {
+    if (!rebuilt) throw "UPX MZ target exited before its original entry was rebuilt";
+}
+
+function atPackedEntry() {
+    loadSegment = DEBUGGER.reg("cs") & 65535;
+    loadBase = loadSegment * 16;
+    copiedCS = DEBUGGER.reg("ss") & 65535;
+    if (loadSegment != ((DEBUGGER.reg("ds") + 16) & 65535) ||
+        DEBUGGER.reg("ds") != DEBUGGER.reg("es") ||
+        copiedCS != (loadSegment + packedSS) % 65536 ||
+        (DEBUGGER.reg("sp") & 65535) != packedSP || copiedCS == loadSegment ||
+        loadBase + uncompressedLength > 0x100000)
+        throw "unsupported DOS MZ launch or copied-decoder layout";
+    DEBUGGER.clearRelocations();
+    DEBUGGER.onStep(copyStep);
+    DEBUGGER.step();
+}
+
+function copyStep() {
+    copySteps++;
+    if (copySteps > MAX_COPY_STEPS) throw "UPX MZ decoder copy exceeded MAX_COPY_STEPS";
+    if ((DEBUGGER.reg("cs") & 65535) != copiedCS) { DEBUGGER.step(); return; }
+    DEBUGGER.onStep(null);
+    var start = DEBUGGER.ip();
+    var size = method == 14 ? 65536 - (start - copiedCS * 16) : decoderLength;
+    if (start < copiedCS * 16 || size < 9 || start + size > 0x100000 ||
+        start + size > copiedCS * 16 + 65536)
+        throw "invalid copied UPX MZ decoder bounds";
+    if ((flags & 1) || !(flags & 2)) {
+        // NORELOC needs a snapshot after decompression; a far-return path
+        // also needs every relocation checked before its final stack writes.
+        var postamble = finalTransferSignature((flags & 1) != 0);
+        var finalAt = DEBUGGER.findSignature(postamble, start, size);
+        if (!finalAt || DEBUGGER.findSignature(postamble, finalAt + 1, start + size - finalAt - 1))
+            throw "missing or ambiguous copied UPX MZ final-transfer epilogue";
+        DEBUGGER.setHardwareBreakpoint(finalAt + ((flags & 1) ? 1 : 0), beforeFinalTransfer, 1);
+    }
+    if (flags & 1) return;
+    var at = DEBUGGER.findSignature(RELOCATION_LEA, start, size);
+    if (!at) throw "UPX MZ relocation epilogue was not found in the copied decoder";
+    if (at + 9 < start + size && DEBUGGER.findSignature(RELOCATION_LEA, at + 1, start + size - at - 1))
+        throw "ambiguous UPX MZ relocation epilogues";
+    DEBUGGER.setHardwareBreakpoint(at + 4, captureRelocations, 1);
+}
+
+function finalTransferSignature(includePopBP) {
+    var bytes = includePopBP ? [0x5d, 7, 6, 0x1f] : [7, 6, 0x1f];
+    if (flags & 4) bytes = bytes.concat([0x8d, 0x86, originalSS % 256, originalSS >> 8, 0x8e, 0xd0]);
+    if (flags & 8) bytes = bytes.concat([0xbc, originalSP % 256, originalSP >> 8]);
+    if (flags & 2) {
+        var cs = (loadSegment + originalCS) % 65536;
+        bytes = bytes.concat([0xea, originalIP % 256, originalIP >> 8, cs % 256, cs >> 8]);
+    } else {
+        if (originalCS) bytes = bytes.concat([0x81, 0xc5, originalCS % 256, originalCS >> 8]);
+        bytes = bytes.concat([0x55, 0xb8, originalIP % 256, originalIP >> 8, 0x50, 0xcb]);
+    }
+    var digits = "0123456789ABCDEF", signature = "", i = 0;
+    while (i < bytes.length) {
+        if (i) signature += " ";
+        signature += digits[(bytes[i] >> 4) & 15] + digits[bytes[i] & 15];
+        i++;
+    }
+    return signature;
+}
+
+function recordRelocation(image, segment, offset) {
+    var rva = segment * 16 + offset;
+    if (offset < 0 || offset >= 65536 || segment > 65535 || rva > imageSize - 2 ||
+        sites.length >= MAX_RELOCATIONS || (sites.length && rva <= sites[sites.length - 1] + 1))
+        throw "invalid, overlapping or excessive UPX MZ relocation";
+    sites.push(rva);
+    originalWords.push(image.read(rva, 2));
+    DEBUGGER.addRelocation(rva, 16);
+}
+
+function captureRelocations() {
+    if ((DEBUGGER.reg("bp") & 65535) != loadSegment) throw "UPX MZ relocation base changed";
+    var image = imageSnapshot();
+    verifiedImage = image;
+    var relocSize = image.read(uncompressedLength - 2, 2);
+    if (relocSize < 11 || relocSize > 0x6000 || relocSize >= uncompressedLength)
+        throw "invalid UPX MZ relocation stream size";
+    imageSize = uncompressedLength - relocSize;
+    var stream = (DEBUGGER.reg("ds") & 65535) * 16 + (DEBUGGER.reg("si") & 65535);
+    if (stream != loadBase + imageSize) throw "UPX MZ relocation stream pointer disagrees with its trailer";
+    var cursor = imageSize, end = uncompressedLength - 2;
+    var ones = image.read(cursor, 2), segHigh = image.read(cursor + 2, 2), segment = 0;
+    cursor += 4;
+    if (!ones || ones > 0x6000) throw "invalid UPX MZ relocation control count";
+    while (ones) {
+        if (cursor > end - 4) throw "truncated UPX MZ relocation group";
+        var offset = image.read(cursor, 2);
+        segment += image.read(cursor + 2, 2);
+        cursor += 4;
+        var doReloc = true;
+        while (ones && offset < 65536) {
+            if (doReloc) recordRelocation(image, segment, offset);
+            doReloc = true;
+            if (cursor >= end) throw "truncated UPX MZ relocation code";
+            var code = image.read(cursor, 1);
+            cursor++;
+            if (!code) {
+                var scan = segment * 16 + offset;
+                while (scan <= imageSize - 5 &&
+                    (image.read(scan, 1) != 0x9a || image.read(scan + 3, 2) > segHigh)) scan++;
+                if (scan > imageSize - 5) throw "UPX MZ far-call relocation search exceeded the image";
+                offset = scan - segment * 16 + 3;
+            } else if (code == 1) {
+                offset += 254;
+                if (offset < 65536) ones--;
+                doReloc = false;
+            } else offset += code;
+        }
+    }
+    if (cursor != end || DEBUGGER.relocationCount() != sites.length)
+        throw "UPX MZ relocation stream did not end exactly at its trailer";
+    DEBUGGER.setRelocationsComplete();
+    relocationsReady = true;
+    DEBUGGER.log("captured all " + sites.length + " DOS segment relocations");
+    if (flags & 2) armOriginalEntry();
+}
+
+function beforeFinalTransfer() {
+    if (flags & 1) {
+        imageSize = uncompressedLength;
+        verifiedImage = imageSnapshot();
+        DEBUGGER.setRelocationsComplete();
+        relocationsReady = true;
+    }
+    if (!relocationsReady) throw "UPX MZ final transfer preceded relocation recovery";
+    verifyRuntimeImage(false);
+    transferChecked = true;
+    armOriginalEntry();
+}
+
+function farReturnByte(address) {
+    if (flags & 2) return -1;
+    var stack = ((loadSegment + originalSS) % 65536) * 16;
+    var ipAt = stack + (originalSP + 65536 - 4) % 65536;
+    var csAt = stack + (originalSP + 65536 - 2) % 65536;
+    if (address == ipAt) return originalIP % 256;
+    if (address == ipAt + 1) return originalIP >> 8;
+    var cs = (loadSegment + originalCS) % 65536;
+    if (address == csAt) return cs % 256;
+    if (address == csAt + 1) return cs >> 8;
+    return -1;
+}
+
+function verifyRuntimeImage(allowFarReturn) {
+    if (verifiedImage == null) throw "missing verified UPX MZ payload snapshot";
+    var current = DEBUGGER.dump(loadBase, imageSize);
+    if (current == null || current.size() != imageSize) throw "cannot verify the complete runtime MZ image";
+    var relocation = 0, offset = 0, patchAddresses = [], patchBytes = [];
+    while (offset < imageSize) {
+        while (relocation < sites.length && offset >= sites[relocation] + 2) relocation++;
+        var expected = verifiedImage.read(offset, 1);
+        if (relocation < sites.length && offset >= sites[relocation]) {
+            var relocatedWord = (originalWords[relocation] + loadSegment) % 65536;
+            expected = offset == sites[relocation] ? relocatedWord % 256 : relocatedWord >> 8;
+        }
+        var actual = current.read(offset, 1);
+        var stackByte = allowFarReturn ? farReturnByte(loadBase + offset) : -1;
+        if (stackByte >= 0) {
+            if (actual != stackByte) throw "UPX MZ far-return stack bytes disagree with the restored entry";
+            if (actual != expected) { patchAddresses.push(loadBase + offset); patchBytes.push(expected); }
+        } else if (actual != expected) {
+            throw "UPX MZ runtime payload differs from its verified image at " + hex(offset);
+        }
+        offset++;
+    }
+    // EXERETIP's PUSH CS / PUSH IP / RETF leaves four stack bytes behind.
+    // Every original relocation was checked before this transfer; restore
+    // only its verified footprint, retaining relocated words for the helper.
+    offset = 0;
+    while (offset < patchAddresses.length) {
+        if (!DEBUGGER.writeU8(patchAddresses[offset], patchBytes[offset]))
+            throw "cannot restore the UPX MZ far-return stack footprint";
+        offset++;
+    }
+}
+
+function armOriginalEntry() {
+    var rva = originalCS * 16 + originalIP;
+    if (rva >= imageSize) throw "UPX MZ original entry exceeds its unpacked image";
+    DEBUGGER.setHardwareBreakpoint(loadBase + rva, saveUnpacked, 1);
+}
+
+function saveUnpacked() {
+    if (!relocationsReady || (DEBUGGER.reg("cs") & 65535) != (loadSegment + originalCS) % 65536 ||
+        (DEBUGGER.reg("ss") & 65535) != (loadSegment + originalSS) % 65536 ||
+        (DEBUGGER.reg("sp") & 65535) != originalSP ||
+        DEBUGGER.ip() != loadBase + originalCS * 16 + originalIP)
+        throw "UPX MZ original entry or stack does not match its metadata";
+    if (!(flags & 2) && !transferChecked) throw "UPX MZ far return was not checked before its stack writes";
+    verifyRuntimeImage(!(flags & 2));
+    var output = DEBUGGER.dumpAndRebuildAsMZ(loadSegment, imageSize, minAlloc, maxAlloc);
+    if (output == null || !output.save(OUTFILE)) throw "cannot save the rebuilt DOS MZ executable";
+    rebuilt = true;
+    DEBUGGER.log("wrote " + OUTFILE + " (" + output.size() + " bytes), OEP=" + hex(DEBUGGER.ip()));
+    DEBUGGER.stop();
+}

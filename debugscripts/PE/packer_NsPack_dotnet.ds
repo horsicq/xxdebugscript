@@ -1,0 +1,79 @@
+// Author: hors <horsicq@gmail.com>
+/* Static inverse of the verified NsPack 3.6 mixed-mode managed loader.
+ * The native decoder and API resolver are recognized, never executed. */
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "NsPack (.NET)", version: "1.0.0"};
+}
+function getDescription() {
+    return "Extracts the original managed executable from the verified NsPack 3.6 mixed-mode LZMA loader; recognizes its native payload descriptor and restores the standard LZMA transport header.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; MAX_OUTPUT=0x10000000;';
+}
+function need(ok, why) {
+    if (!ok) throw "NsPack .NET: " + why;
+}
+function exactBody(method, text) {
+    if (method.length * 2 != text.length) return false;
+    for (var i = 0; i < method.length; i++) {
+        if (DotNet.codeRead(method, i, 1) != parseInt(text.substr(i * 2, 2), 0x10)) return false;
+    }
+    return true;
+}
+function nativePattern(at, text) {
+    for (var i = 0; i < text.length; i += 2) {
+        var pair = text.substr(i, 2);
+        if (pair != "??" && DotNet.read(at + i / 2, 1) != parseInt(pair, 0x10)) return false;
+    }
+    return true;
+}
+// Start the target-specific workflow.
+function init() {
+    var filename = DEBUGGER.getOption("OUTFILE"), maximum = DEBUGGER.getOption("MAX_OUTPUT");
+    need(typeof filename == "string" && filename.length > 0, "OUTFILE must be nonempty");
+    need(typeof maximum == "number" && maximum % 1 == 0 && maximum >= 0x100 && maximum <= 0x10000000,
+        "MAX_OUTPUT must be an integer from 0x100 to 0x10000000");
+    var image = DotNet.open(false), methods = {}, names = ["main", "GetoriginalSize", "GetoriginalData", "LzmaBlockUnPack"], i, j;
+    need(PE.getMachine() == 0x14c && DotNet.read(image.opt, 2) == 0x10b && DotNet.read(image.cli + 0x10, 4) == 0,
+        "expected NsPack mixed-mode PE32");
+    for (i = 1; i < image.methods.length; i++) {
+        var method = image.methods[i];
+        if (method.owner != 1) continue;
+        for (j = 0; j < names.length; j++) {
+            if (DotNet.stringIs(method.name, names[j])) { need(methods[names[j]] == null, "ambiguous native loader method"); methods[names[j]] = method; }
+        }
+    }
+    for (i = 0; i < names.length; i++) need(methods[names[i]] != null, "missing " + names[i]);
+    need(exactBody(methods.main, NSPACK_MAIN) && DotNet.read(image.cli + 0x14, 4) == 0x06000000 + methods.main.rid,
+        "unsupported NsPack managed entry");
+    need((methods.GetoriginalSize.impl & 7) == 5 && (methods.GetoriginalData.impl & 7) == 5 &&
+        (methods.LzmaBlockUnPack.impl & 7) == 5, "unsupported NsPack native method kinds");
+    var sizeAt = DotNet.rva(methods.GetoriginalSize.rva, 6), dataAt = DotNet.rva(methods.GetoriginalData.rva, 0x3a);
+    need(DotNet.read(sizeAt, 1) == 0xb8 && DotNet.read(sizeAt + 5, 1) == 0xc3, "unsupported native size getter");
+    var size = DotNet.read(sizeAt + 1, 4);
+    need(size >= 0x100 && size <= maximum, "native output size exceeds MAX_OUTPUT");
+    need(nativePattern(dataAt, "837c240400750333c0c3a1????????a3????????8b0d????????5150ff74240c890d????????68????????e8????????83c410f7d81bc0f7d8c3"),
+        "unsupported native payload getter");
+    var blockAt = DotNet.rva(methods.LzmaBlockUnPack.rva, 0xb8);
+    need(nativePattern(blockAt, NSPACK_BLOCK), "unsupported native LZMA adapter");
+    var relative = DotNet.read(dataAt + 0x2c, 4);
+    if (relative >= 0x80000000) relative -= 0x100000000;
+    need(methods.GetoriginalData.rva + 0x30 + relative == methods.LzmaBlockUnPack.rva, "payload getter selects a different decoder");
+    var base = DotNet.read(image.opt + 0x1c, 4), address = DotNet.read(dataAt + 0x27, 4);
+    need(address >= base, "native payload VA precedes image base");
+    var at = DotNet.rva(address - base, 0x0d), length = DotNet.read(at + 5, 4);
+    need(DotNet.read(at + 9, 4) == size && length >= 5 && length <= 0x10000000 - 0x0d, "invalid native LZMA descriptor");
+    DotNet.rva(address - base, length + 0x0d);
+    var compressed = Binary.slice(at, length + 0x0d);
+    need(compressed != null && compressed.write(5, size, 4) && compressed.write(9, 0, 4), "cannot normalize LZMA descriptor");
+    var result = compressed.decompressLzma(maximum);
+    need(result != null && result.size() == size && result.isPE(), "invalid NsPack LZMA payload");
+    var info = result.assemblyInfo();
+    need(info != null && info.entryToken != 0 && !result.isNetTypePresent("", "_CRangeDecoder"), "payload lacks its original managed entry");
+    need(result.save(filename), "cannot save output");
+    DEBUGGER.log("NsPack .NET wrote " + filename + " (" + result.size() + " bytes)");
+}
+
+var NSPACK_MAIN = "280b0000068d160000010c08281700000a08168f1600000113081108280c0000062c6f08281600000a130611066f1300000a6f1400000a6f1500000a130511058d17000001130411052c37281200000a1307281200000a6f1500000a0b0717598d1e0000010d170a17072f11090617591107069aa20617580a060732ef11041609a211066f1300000a141104281100000a26162a";
+var NSPACK_BLOCK = "558bec83ec0c578b7d088a0f80f9e18d470d8945f8720733c0e99700000033d280f92d53568955fc721432e48ac1b32df6f30fb6c08945fc80c1d34875fa80f909895508721432e48ac1b309f6f30fb6c089450880c1f74875fa8b45080fb6f18d0c06bb00030000d3e36a0468001000008d9c1b6c0e00005352ff5510ff77098945f4ff750cff7705ff75f8ff75fcff7508565350e8fefbffff83c42433f685c075014668008000006a00ff75f4ff55148bc65e5b5fc9c3";

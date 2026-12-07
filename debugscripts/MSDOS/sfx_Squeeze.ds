@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+function getScriptInfo() {
+    return { name: "SQZ SFX (DOS)", version: "1.0" };
+}
+
+function getDescription() {
+    return "Runs a DOS SQZ self-extractor. Pass x after the executable to preserve member paths.";
+}
+
+// Start the target-specific workflow.
+function init() {
+    var size = Binary.size();
+    if (size < 64 || Binary.readU8(0) !== 77 || Binary.readU8(1) !== 90 || PE.isPE())
+        throw "Expected an MS-DOS MZ self-extractor";
+    var last = Binary.readU8(2) + 256 * Binary.readU8(3);
+    var pages = Binary.readU8(4) + 256 * Binary.readU8(5);
+    var imageEnd = (pages - 1) * 512 + (last || 512);
+    if (imageEnd < 64 || imageEnd + 6 > size)
+        throw "The DOS load image has an invalid size";
+    // The SQZ archive marker follows the declared DOS load image.
+    if (Binary.findBytes(imageEnd, 6, [72, 76, 83, 81, 90, 49]) !== imageEnd)
+        throw "Expected a DOS SQZ self-extractor";
+    DEBUGGER.onExit(function () {
+        var status = DEBUGGER.exitCode();
+        if (status !== 0) throw "The self-extractor exited with DOS status " + status;
+    });
+    DEBUGGER.create(function () {});
+}

@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name: "Eschalon EPSF project dump", version: "1.0.0" };
+}
+
+function getDescription() {
+    return "Runs an Eschalon Setup 3 package with its native /DUMP switch and preserves the guest-written project and setup runtime.";
+}
+
+function fileValue(offset, width) {
+    if (offset < 0 || offset > Binary.size() - width) throw "Truncated EPSF carrier";
+    var value = 0;
+    for (var i = 0; i < width; ++i) value += Binary.readU8(offset + i) * Math.pow(256, i);
+    return value;
+}
+
+function verifyCarrier() {
+    if (fileValue(0, 2) !== 0x5a4d) throw "Expected an Eschalon PE32 carrier";
+    var pe = fileValue(0x3c, 4), optional = pe + 24;
+    if (fileValue(pe, 4) !== 0x4550 || fileValue(pe + 4, 2) !== 0x14c || fileValue(optional, 2) !== 0x10b)
+        throw "Expected an Eschalon x86 PE32 carrier";
+    var count = fileValue(pe + 6, 2), table = optional + fileValue(pe + 20, 2);
+    if (count < 1 || count > 96 || table > Binary.size() - count * 40) throw "Invalid EPSF carrier section table";
+    var overlay = fileValue(optional + 60, 4);
+    for (var i = 0; i < count; ++i) {
+        var section = table + i * 40, rawSize = fileValue(section + 16, 4);
+        if (rawSize) overlay = Math.max(overlay, fileValue(section + 20, 4) + rawSize);
+    }
+    if (fileValue(overlay, 4) !== 0x46535045 || fileValue(overlay + 4, 2) !== 3)
+        throw "Expected an Eschalon Setup 3 EPSF overlay";
+}
+
+function guestString(address, limit) {
+    var text = "";
+    if (address < 0x10000) return text;
+    for (var i = 0; i < limit; ++i) {
+        var byte = DEBUGGER.readU8(address + i);
+        if (!byte) return text;
+        text += String.fromCharCode(byte);
+    }
+    return text;
+}
+
+function observeProject() {
+    if (DEBUGGER.pointerSize() !== 4) throw "Expected a Win32 Eschalon guest";
+    var projectPath = "c:\\windows\\desktop\\dumped.spj", project = 0, bytes = 0, signature = "";
+
+    DEBUGGER.hookApi("kernel32.dll!GetCommandLineA", 0, function (call) {
+        DEBUGGER.setBreakpointOnce(call.returnAddress, function () {
+            if (!/(^|\s)\/DUMP(\s|$)/i.test(guestString(DEBUGGER.reg("eax"), 4096)))
+                throw "Pass /DUMP to the guest installer to export its setup project";
+        });
+    });
+    DEBUGGER.hookApi("kernel32.dll!CreateFileA", 7, function (call) {
+        var file = guestString(call.args[0], 260).replace(/\//g, "\\").toLowerCase();
+        if (file !== projectPath || !(call.args[1] & 0x40000000)) return;
+        DEBUGGER.setBreakpointOnce(call.returnAddress, function () {
+            project = DEBUGGER.reg("eax");
+            if (project === 0xffffffff) throw "The guest could not create C:\\Windows\\Desktop\\Dumped.spj";
+        });
+    });
+    DEBUGGER.hookApi("kernel32.dll!WriteFile", 5, function (call) {
+        if (!project || call.args[0] !== project) return;
+        var prefix = "";
+        for (var i = 0; i < Math.min(call.args[2], 4 - signature.length); ++i)
+            prefix += String.fromCharCode(DEBUGGER.readU8(call.args[1] + i));
+        DEBUGGER.setBreakpointOnce(call.returnAddress, function () {
+            if (!DEBUGGER.reg("eax") || !call.args[3]) throw "The guest could not write its Eschalon setup project";
+            var written = DEBUGGER.readU32(call.args[3]);
+            signature += prefix.slice(0, written);
+            bytes += written;
+        });
+    });
+    DEBUGGER.hookApi("kernel32.dll!CloseHandle", 1, function (call) {
+        if (!project || call.args[0] !== project) return;
+        DEBUGGER.setBreakpointOnce(call.returnAddress, function () {
+            if (!DEBUGGER.reg("eax") || signature !== "TPF0" || bytes <= 4)
+                throw "The guest did not finish writing a Delphi setup project";
+            DEBUGGER.log("Guest wrote " + bytes + " bytes to C:\\Windows\\Desktop\\Dumped.spj");
+            DEBUGGER.stop();
+        });
+    });
+}
+
+function init() {
+    verifyCarrier();
+    DEBUGGER.onExit(function () { throw "The guest exited before writing its Eschalon setup project"; });
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(observeProject); });
+}

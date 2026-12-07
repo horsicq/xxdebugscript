@@ -1,0 +1,140 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute a recognized PeX Windows unpacking stub and rebuild at its OEP.
+ * Generated output belongs in an external working directory.
+ */
+var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000;
+var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
+var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
+var sectionHeaders=[],stubIndex=-1,initialSP=0,initialReturn=0,initialRegisters=[];
+var preservedRegisters=["ebx","ecx","edx","esi","edi","ebp"];
+function getScriptInfo() {
+    return { name:  "PeX (Windows)", version: "1.1.0"};
+}
+
+function getDescription() {
+    return "Executes supported PeX PE32 loaders, validates the restored entry frame, recovers exact exports behind PeX import wrappers, and rebuilds the PE for a fresh process.";
+}
+
+function getDefaultOptions() {
+ return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x100000;';
+}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
+ if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE!==MAX_SCAN_SIZE || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<0x10 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from 0x10 to 0x100000";
+ if(!PE.isPE()) throw "expected a Windows PE image";
+ var machine=PE.getMachine();
+ if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported PeX PE machine";
+ checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+}
+function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
+function earlyExit(){if(!saved) throw "PeX target exited before its original entry was rebuilt";}
+function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "PeX metadata outside image";}
+function u8(address){need(address,1);return DEBUGGER.readU8(address);}
+function u32(address){need(address,4);return DEBUGGER.readU32(address);}
+function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ initialSP=DEBUGGER.reg("esp");initialReturn=DEBUGGER.readU32(initialSP);
+ var ri=0;while(ri<preservedRegisters.length){initialRegisters[ri]=DEBUGGER.reg(preservedRegisters[ri]);ri++;}
+ var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
+ var size=DEBUGGER.readU32(optional+56);
+ if(size<0x1000 || size>0x10000000 || base+size>0x100000000) throw "unsupported PeX image bounds";
+ imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "PeX execution width mismatch";
+ sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid PeX sections";need(table,sectionCount*40);
+ var i=0;while(i<sectionCount){var p=table+i*40;sectionHeaders[i]=p;var amount=u32(p+8),raw=u32(p+16);if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);ends[i]=starts[i]+amount;names[i]=PE.getSectionName(i);
+ if(starts[i]<base || ends[i]>imageEnd || ends[i]<starts[i]) throw "invalid PeX section range";
+ if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];stubIndex=i;}i++;}
+ locate();
+}
+function armEntry(address){
+ need(address,1);if(address==entry) throw "PeX handoff points back to packed entry";
+ originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+}
+function saveOriginal(){
+ if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "PeX did not reach its original entry";
+ validateFrame();
+ restoreImportWrappers();
+ // PeX erased original section attributes. Only the section whose code was
+ // actually reached is marked executable; no claim of original flags is made.
+ var flags=u32(sectionHeaders[0]+36);
+ DEBUGGER.writeU32(sectionHeaders[0]+36,(flags|0x20000020)>>>0);
+ var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+ if(dump==null || !dump.save(OUTFILE)) throw "cannot save PeX rebuilt PE";
+ saved=true;DEBUGGER.log("PeX wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+}
+function checkFamily(){if(wordSize!=4) throw "expected a PeX PE32 image";}
+var transfer=0, finishPrefix=0, prefixWatches=[], transferWatch=0, writeCount=0, transferHits=0;
+var finishSignature="68 ?? ?? ?? ?? EB 01 C7 58 40 50 C3";
+function locate(){
+ if(!stubStart || stubEnd-entry>MAX_SCAN_SIZE) throw "unsupported PeX stub bounds";
+ need(entry,0x100);
+ if(entry>stubEnd-0x100 || u8(entry)!=0xe9 || u32(entry+1)!=0xf5 || DEBUGGER.findSignature("50 65 58 20 28 63 29",entry,0x100)==null) throw "unsupported PeX entry/banner";
+ // The inserted INT3/JMP-ESP sequence establishes the exception decoder.
+ var at=DEBUGGER.findSignature("68 CC FF E2 9A FF E4 69 FF A5 ?? ?? ?? ??",entry,stubEnd-entry);
+ if(at==null) throw "unsupported PeX final-transfer stub";
+ need(entry,0x80);var index=0;
+ while(index<16){prefixWatches[index]=DEBUGGER.setWriteWatch(entry+index*8,8,atDecodedPrefix,0);index++;}
+}
+function atDecodedPrefix(){
+ writeCount++;if(writeCount>0x10000)throw "PeX finishing code exceeded prefix-write bound";
+ var at=DEBUGGER.findSignature(finishSignature,entry,0x80);
+ if(at==null)return;
+ if(DEBUGGER.findSignature(finishSignature,at+1,entry+0x80-at-1)!=null)throw "ambiguous PeX finishing code";
+ var index=0;while(index<16){DEBUGGER.removeBreakpoint(prefixWatches[index]);index++;}
+ finishPrefix=at;transfer=at+11;
+ transferWatch=DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,0);
+}
+function atTransfer(){
+ // Several CALL/POP obfuscation steps share this RET. Only its executed
+ // payload return is the final handoff; earlier targets remain in the prefix.
+ if(++transferHits>0x10000)throw "PeX final-return bound exceeded";
+ if(DEBUGGER.ip()!=transfer || DEBUGGER.findSignature(finishSignature,finishPrefix,0xc)!=finishPrefix)throw "PeX finishing code changed";
+ var sp=DEBUGGER.reg("esp"),address=DEBUGGER.readU32(sp);
+ if(address>=entry && address<entry+0x80)return;
+ if(address<starts[0] || address>=ends[0] || address>=stubStart) throw "invalid PeX decoded original entry";
+ if(sp!=initialSP-4 || DEBUGGER.readU32(sp+4)!=initialReturn || DEBUGGER.reg("eax")!=address)throw "PeX final return frame is inconsistent";
+ DEBUGGER.removeBreakpoint(transferWatch);
+ armEntry(address);
+}
+function validateFrame(){
+ if(DEBUGGER.reg("esp")!=initialSP || DEBUGGER.readU32(initialSP)!=initialReturn || DEBUGGER.reg("eax")!=originalEntry)throw "PeX original entry frame was not restored";
+ var i=0;while(i<preservedRegisters.length){if(DEBUGGER.reg(preservedRegisters[i])!=initialRegisters[i])throw "PeX did not restore "+preservedRegisters[i];i++;}
+}
+function exactExport(address){
+ if(address<0x1000 || address>0xfffffffa || address>=base&&address<imageEnd)return null;
+ var name=DEBUGGER.symbolName(address,true);
+ if(typeof name!="string" || name.indexOf("!")<1)return null;
+ return DEBUGGER.resolveApi(name)===address?name:null;
+}
+function restoreImportWrappers(){
+ var repairs=[],bindings=[],scanned=0,i=0;
+ while(i<sectionCount){
+  if(i!=stubIndex){
+   var first=starts[i]+((4-starts[i]%4)%4),end=ends[i];
+   scanned+=end>first?end-first:0;if(scanned>MAX_SCAN_SIZE)throw "PeX import scan exceeds MAX_SCAN_SIZE";
+   var slot=first;while(slot<=end-4){
+    var value=u32(slot),target=value,name=null,wrapper=false;
+    if(value>=stubStart && value<=stubEnd-0xd && u8(value)==0xeb && u8(value+1)==1){
+     if(u8(value+3)!=0x68 || u8(value+8)!=0xe9)throw "malformed PeX import wrapper";
+     target=u32(value+4);var jump=(value+0xd+signed32(u32(value+9)))%0x100000000;if(jump<0)jump+=0x100000000;
+     if(u8(value+2)!=(target&0xff) || target>0xfffffffa || jump!=target+5)throw "inconsistent PeX import wrapper target";
+     name=exactExport(target);if(name==null)throw "PeX import wrapper lacks an exact qualified export";wrapper=true;
+    }else name=exactExport(target);
+    if(name!=null){bindings.push({rva:slot-base,target:target,symbol:name,wrapped:wrapper});if(wrapper)repairs.push({slot:slot,target:target});}
+    slot+=4;
+   }
+  }
+  i++;
+ }
+ if(!bindings.length)throw "PeX restored export bindings were not found";
+ // Validate every candidate before committing import repair. The native
+ // rebuilder then emits the real module/name ownership at these IAT RVAs.
+ i=0;while(i<repairs.length){DEBUGGER.writeU32(repairs[i].slot,repairs[i].target);if(u32(repairs[i].slot)!=repairs[i].target)throw "PeX import repair write failed";i++;}
+ DEBUGGER.log("PeX import recovery "+JSON.stringify({normalized:repairs.length,bindings:bindings}));
+}

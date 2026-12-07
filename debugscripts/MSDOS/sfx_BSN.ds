@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+function getScriptInfo() {
+    return { name: "BSN SFX (DOS)", version: "1.0" };
+}
+
+function getDescription() {
+    return "Runs a DOS BSA/BSN self-extractor in the guest working directory.";
+}
+
+// Start the target-specific workflow.
+function init() {
+    var size = Binary.size();
+    if (size < 64 || Binary.readU8(0) !== 77 || Binary.readU8(1) !== 90 || PE.isPE())
+        throw "Expected an MS-DOS MZ self-extractor";
+    var last = Binary.readU8(2) + 256 * Binary.readU8(3);
+    var pages = Binary.readU8(4) + 256 * Binary.readU8(5);
+    var imageEnd = (pages - 1) * 512 + (last || 512);
+    if (imageEnd < 64 || imageEnd + 13 > size)
+        throw "The DOS load image has an invalid size";
+    // The tested stub layouts have one or three padding bytes. The archive
+    // has a BSG header, a two-byte version, and a BSA member header.
+    var bsg = Binary.findBytes(imageEnd + 1, 6, [255, 66, 83, 71]);
+    if ((bsg !== imageEnd + 1 && bsg !== imageEnd + 3) ||
+        Binary.readU8(bsg + 4) !== 0 || Binary.readU8(bsg + 5) > 1 ||
+        Binary.findBytes(bsg + 6, 4, [255, 66, 83, 65]) !== bsg + 6)
+        throw "Expected a DOS BSA/BSN self-extractor";
+    DEBUGGER.onExit(function () {
+        var status = DEBUGGER.exitCode();
+        if (status !== 0) throw "The self-extractor exited with DOS status " + status;
+    });
+    DEBUGGER.create(function () {});
+}

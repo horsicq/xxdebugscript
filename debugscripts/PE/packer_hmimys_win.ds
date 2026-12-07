@@ -1,0 +1,60 @@
+// Author: hors <horsicq@gmail.com>
+/* Hmimys Packer 1.0/1.2/1.3: API-resolving loader living in the raw-data
+ * section; it decompresses the payload into the big zero-raw section
+ * (VA 0x1000 range) and transfers there. Single-step until EIP first enters
+ * the payload section; that instruction is the OEP. */
+var OUTFILE="unpacked.exe";
+var base=0,imageEnd=0,entry=0,oep=0,saved=false,targetStart=0,targetEnd=0;
+var sections=[];
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "Hmimys Packer (Windows PE32)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Steps the Hmimys loader until execution enters the decompressed payload section, then rebuilds PE32 imports at the reached OEP.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";';
+}
+function bounded(v,lo,hi,n){if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;}
+function u32(a){if(a<base||a>imageEnd-4)throw "Hmimys metadata outside image";return DEBUGGER.readU32(a);}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ if(typeof OUTFILE!="string"||!OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ if(!PE.isPE()||PE.getMachine()!=0x14c)throw "Hmimys requires an x86 PE32 image";
+ DEBUGGER.onExit(function(){if(!saved)throw "Hmimys exited before its payload entry";});
+ DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ var nt=base+DEBUGGER.readU32(base+0x3c),opt=nt+24;
+ if(DEBUGGER.pointerSize()!=4||DEBUGGER.readU16(opt)!=0x10b)throw "Hmimys execution width mismatch";
+ var size=DEBUGGER.readU32(opt+56);bounded(size,0x1000,0x10000000,"image size");
+ if(base+size>0x100000000)throw "Hmimys image address overflow";imageEnd=base+size;
+ var count=DEBUGGER.readU16(nt+6),table=opt+DEBUGGER.readU16(nt+20);
+ bounded(count,1,96,"section count");var i=0,payload=0,loader=0;
+ while(i<count){var p=table+i*40,rva=u32(p+12),vs=u32(p+8),rs=u32(p+16);
+  if(rva>size||vs>size-rva)throw "invalid Hmimys section extent";
+  var rec={start:base+rva,end:base+rva+(vs>rs?vs:rs),vs:vs,rs:rs,name:PE.getSectionName(i)};
+  sections.push(rec);
+  if(entry>=rec.start&&entry<rec.end)loader=rec;
+  if(rs===0&&vs>=0x1000&&(entry<rec.start||entry>=rec.end))
+   if(!payload||rec.vs>payload.vs)payload=rec;
+  i++;}
+ if(loader==null)throw "Hmimys entry outside any section";
+ if(payload==null)throw "unsupported Hmimys layout (no zero-raw payload section)";
+ targetStart=payload.start;targetEnd=payload.end;
+ DEBUGGER.log("Hmimys loader="+hex(loader.start)+".."+hex(loader.end)+" payload="+hex(targetStart)+".."+hex(targetEnd));
+ DEBUGGER.onStep(watchStep);DEBUGGER.step();
+}
+function watchStep(){
+ var ip=DEBUGGER.ip();
+ if(ip>=targetStart&&ip<targetEnd){
+  oep=ip;DEBUGGER.log("Hmimys entered payload at OEP="+hex(oep));
+  var output=DEBUGGER.dumpAndRebuildAsPE(oep);
+  if(output==null||!output.save(OUTFILE))throw "cannot save rebuilt Hmimys image";
+  saved=true;DEBUGGER.log("Hmimys wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(oep));DEBUGGER.stop();return;
+ }
+ DEBUGGER.onStep(watchStep);DEBUGGER.step();
+}

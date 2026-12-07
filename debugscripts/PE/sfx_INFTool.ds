@@ -1,0 +1,96 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name: "INFTool self-extracting installer", version: "1.1.0" };
+}
+
+function getDescription() {
+    return "Preserves INFTool bootstrap files or completes the native guest installation.";
+}
+
+function getDefaultOptions() {
+    return 'DIALOG_TITLE=""; PRESERVE_BOOTSTRAP=true; SAVE_REGISTRY=false; REGISTRY_DIRECTORY=""; TIMEOUT_MS=180000;';
+}
+
+function isGuestDirectory(path) {
+    return /^[Cc]:[\\/]/.test(path) && !path.slice(3).split(/[\\/]+/).some(function (part) {
+        return part === "." || part === ".." || /[:*?"<>|]/.test(part);
+    });
+}
+
+function init() {
+    var title = DEBUGGER.getOption("DIALOG_TITLE");
+    var preserve = DEBUGGER.getOption("PRESERVE_BOOTSTRAP");
+    var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
+    var registryDirectory = DEBUGGER.getOption("REGISTRY_DIRECTORY");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof title !== "string" || typeof preserve !== "boolean" ||
+        typeof saveRegistry !== "boolean" || typeof registryDirectory !== "string")
+        throw "Invalid INFTool wizard options";
+    if (saveRegistry && preserve) throw "Registry export requires a completed installation";
+    if (registryDirectory && !isGuestDirectory(registryDirectory)) throw "REGISTRY_DIRECTORY must be an absolute guest directory";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+
+    WINDOWS.useMemoryRegistry();
+    title = title.trim();
+    var started = false, directory = "", createdDirectory = false, installCompleted = false, finished = false;
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (preserve || !installCompleted || !finished || exitCode !== 0)
+                throw "INFTool exited with status " + exitCode + " before completing the requested operation";
+            if (saveRegistry) WINDOWS.exportRegistry(registryDirectory || directory || "C:/");
+            return true;
+        }
+        var active = objects.filter(function (object) { return object.visible && object.active; });
+        var dialog = active.filter(function (object) { return object.role === "dialog"; })[0];
+        if (!dialog) return undefined;
+        var controls = active.filter(function (object) { return object.parentUuid === dialog.uuid; });
+        var buttons = controls.filter(function (object) { return object.role === "button" && object.enabled; });
+        if (!buttons.length) return undefined;
+        if (title ? dialog.title === title : /^welcome to the .+ setup$/i.test(dialog.title)) {
+            var install = buttons.filter(function (button) { return button.controlId === 1 && /^&?install$/i.test(button.title); })[0];
+            if (!started && install) { title = dialog.title; started = true; return install.uuid; }
+            var finish = buttons.filter(function (button) { return button.controlId === 2 && /^&?finish$/i.test(button.title); })[0];
+            var complete = controls.some(function (item) { return item.role === "label" && /click the.*finish.*button/i.test(item.title); });
+            if (started && finish && complete) {
+                if (preserve) return true;
+                if (!installCompleted) throw "INFTool reached Finish without confirming the native installation";
+                if (!finished) { finished = true; return finish.uuid; }
+            }
+            return undefined;
+        }
+        if (preserve && started && dialog.title === "Error" && buttons.some(function (button) { return button.controlId === 1; }) &&
+            controls.some(function (item) { return item.role === "label" && item.title === "Couldn't initialize installation."; })) return true;
+        var labels = controls.filter(function (item) { return item.role === "label" && item.title; });
+        var asksDirectory = labels.some(function (item) { return item.controlId === 2102 && /\bwhere do you want to install\b/i.test(item.title); });
+        if (started && asksDirectory) {
+            if (preserve) return true;
+            if (directory) return undefined;
+            var destination = controls.filter(function (item) { return item.role === "edit" && item.controlId === 2100 && item.enabled; })[0];
+            var confirm = buttons.filter(function (item) { return item.controlId === 1 && /^&?ok$/i.test(item.title); })[0];
+            if (destination && isGuestDirectory(destination.title) && confirm) {
+                directory = destination.title;
+                return confirm.uuid;
+            }
+        }
+        if (directory && labels.some(function (item) {
+            var prompt = /^The folder '([^']+)' does not exist\.\s+Do you want to create it\?$/i.exec(item.title);
+            return prompt && prompt[1].toLowerCase() === directory.toLowerCase();
+        })) {
+            if (createdDirectory) return undefined;
+            var create = buttons.filter(function (item) { return item.controlId === 6 && /^&?yes$/i.test(item.title); })[0];
+            if (create) { createdDirectory = true; return create.uuid; }
+        }
+        if (started && directory && labels.some(function (item) {
+            return /^(installation (done|complete|completed successfully))\b/i.test(item.title);
+        })) {
+            if (installCompleted) return undefined;
+            var close = buttons.filter(function (item) { return item.controlId === 1 && /^&?ok$/i.test(item.title); })[0];
+            if (close) { installCompleted = true; return close.uuid; }
+        }
+        throw "INFTool requires input in guest dialog '" + dialog.title + "' " +
+            labels.map(function (item) { return item.title; }).join(" ");
+    }, timeout);
+}

@@ -1,0 +1,55 @@
+// Author: hors <horsicq@gmail.com>
+/* ELITE2.00S COM: execute its backward copy and DLV decoder; capture only
+ * after the real terminator restores the saved entry context. */
+var OUTFILE="unpacked.com",MAX_IMAGE_SIZE=0xfeff;
+var psp=0,loadBase=0,copyBase=0,copySize=0,decoderEntry=0,imageSize=0,snapshot=null,ready=false,saved=false;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "ELITE (MS-DOS COM)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Executes the supported ELITE2.00S COM DLV decoder and saves the complete headerless original only at its restored entry.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.com";MAX_IMAGE_SIZE=0xfeff;';
+}
+function value(at,n){if(at<0 || at>Binary.size()-n)throw "ELITE COM metadata exceeds file";var v=0,m=1,i=0;while(i<n){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
+function unique(pattern,base,size){var at=DEBUGGER.findSignature(pattern,base,size);if(at==null)throw "unsupported ELITE COM decoder";if(at+1<base+size && DEBUGGER.findSignature(pattern,at+1,base+size-at-1)!=null)throw "ambiguous ELITE COM decoder";return at;}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ if(typeof MAX_IMAGE_SIZE!="number" || MAX_IMAGE_SIZE%1 || MAX_IMAGE_SIZE<1 || MAX_IMAGE_SIZE>0xfeff)throw "invalid MAX_IMAGE_SIZE";
+ if(Binary.size()<512 || Binary.size()>0xfeff || value(0,4)!=0x9c9001eb || value(8,1)!=0xb9 || value(11,1)!=0xbf || value(14,1)!=0xbe || value(25,1)!=0x68)throw "expected a supported ELITE COM wrapper";
+ copySize=value(9,2);var end=value(12,2),source=value(15,2);decoderEntry=value(26,2);
+ if(copySize!=Binary.size()-40 || source!=Binary.size()+255 || end+1<copySize || end>=0xffe8)throw "invalid ELITE COM backward-copy extent";
+ copyBase=end+1-copySize;
+ if(copyBase<0x100+Binary.size() || decoderEntry<copyBase || decoderEntry>copyBase+copySize-16)throw "invalid ELITE COM copied decoder geometry";
+ DEBUGGER.onExit(function(){if(!saved)throw "ELITE COM exited before original capture";});DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(entry);});
+}
+function entry(){
+ psp=DEBUGGER.reg("cs");loadBase=psp*16+0x100;
+ if(DEBUGGER.ip()!=loadBase || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("ss")!=psp || DEBUGGER.reg("sp")!=0xfffe || psp*16+copyBase+copySize>0xa0000)throw "unsupported ELITE COM launch mapping";
+ if(unique("EB 01 90 9C 06 1E 60 FD B9 ?? ?? BF ?? ?? BE ?? ?? F3 A4 8B F7 46 BF 00 01 68 ?? ?? FC C3",loadBase,30)!=loadBase)throw "unsupported ELITE COM copy prelude";
+ copyBase+=psp*16;decoderEntry+=psp*16;
+ DEBUGGER.setHardwareBreakpoint(decoderEntry,decoder,1);
+}
+function decoder(){
+ if(DEBUGGER.reg("cs")!=psp || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("si")!=copyBase-psp*16 || DEBUGGER.reg("di")!=0x100)throw "ELITE COM copied decoder context mismatch";
+ unique("D1 D5 FE CE 75 06 8B 2C 46 46 B6 10 C3",copyBase,copySize);
+ var finish=unique("FB 61 1F 07 9D 68 00 01 C3",copyBase,copySize);
+ DEBUGGER.setHardwareBreakpoint(finish,decoded,1);
+}
+function decoded(){
+ imageSize=(DEBUGGER.reg("es")&65535)*16+(DEBUGGER.reg("di")&65535)-loadBase;
+ if(DEBUGGER.reg("cs")!=psp || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || imageSize<1 || imageSize>MAX_IMAGE_SIZE || loadBase+imageSize>copyBase)throw "ELITE COM output exceeds its bound";
+ snapshot=DEBUGGER.dump(loadBase,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot ELITE COM image";
+ ready=true;DEBUGGER.setHardwareBreakpoint(loadBase,save,1);
+}
+function save(){
+ if(!ready || DEBUGGER.ip()!=loadBase || DEBUGGER.reg("cs")!=psp || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("ss")!=psp || DEBUGGER.reg("sp")!=0xfffe)throw "ELITE COM entry context was not restored";
+ var live=DEBUGGER.dump(loadBase,imageSize),i=0;if(live==null || live.size()!=imageSize)throw "cannot verify ELITE COM image";
+ while(i<imageSize){if(live.read(i,1)!=snapshot.read(i,1))throw "ELITE COM bytes changed after decoder termination";i++;}
+ if(!live.save(OUTFILE))throw "cannot save ELITE COM image";
+ saved=true;DEBUGGER.log("ELITE wrote "+OUTFILE+" ("+imageSize+" COM bytes)");DEBUGGER.stop();
+}

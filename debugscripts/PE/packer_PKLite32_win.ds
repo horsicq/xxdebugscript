@@ -1,0 +1,87 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute a recognized PKLite32 Windows unpacking stub and rebuild at its OEP.
+ * Generated output belongs in an external working directory.
+ */
+var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000;
+var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
+var starts=[], ends=[], names=[], flags=[], sectionCount=0, originalEntry=0, saved=false;
+function getScriptInfo() {
+    return { name:  "PKLite32 (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported PKLite32 Windows PE32 files and rebuilds the restored PE image and imports.";
+}
+
+function getDefaultOptions() {
+ return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x100000;';
+}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
+ if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from16 to1048576";
+ if(!PE.isPE()) throw "expected a Windows PE image";
+ var machine=PE.getMachine();
+ if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported PKLite32 PE machine";
+ checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+}
+function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
+function earlyExit(){if(!saved) throw "PKLite32 target exited before its original entry was rebuilt";}
+function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "PKLite32 metadata outside image";}
+function u8(address){need(address,1);return DEBUGGER.readU8(address);}
+function u32(address){need(address,4);return DEBUGGER.readU32(address);}
+function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
+ var size=DEBUGGER.readU32(optional+56);
+ if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported PKLite32 image bounds";
+ imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "PKLite32 execution width mismatch";
+ sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid PKLite32 sections";need(table,sectionCount*40);
+ var i=0;while(i<sectionCount){var p=table+i*40;var virtualSize=u32(p+8),amount=virtualSize,raw=u32(p+16);if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);names[i]=PE.getSectionName(i);flags[i]=u32(p+36);
+ if(starts[i]<base || starts[i]>imageEnd || virtualSize>imageEnd-starts[i]) throw "invalid PKLite32 section range";
+ if(amount>imageEnd-starts[i])amount=imageEnd-starts[i];ends[i]=starts[i]+amount;
+ if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ locate();
+}
+function armEntry(address){
+ need(address,1);if(address==entry) throw "PKLite32 handoff points back to packed entry";
+ originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+}
+function saveOriginal(){
+ if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "PKLite32 did not reach its original entry";
+ var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+ if(dump==null || !dump.save(OUTFILE)) throw "cannot save PKLite32 rebuilt PE";
+ saved=true;DEBUGGER.log("PKLite32 wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+}
+/* Recognized PKLite32 CALL-to-decoder / E9-to-payload entry layout. */
+function checkFamily(){if(wordSize!=4 || !PE.isSectionNamePresent(".pklstb"))throw "expected a PKLite32 PE32 image";}
+var transfer=0,initialSP=0,decoder=0,initialNonvolatile=[];
+function locate(){
+ if(!stubStart || stubEnd-stubStart>MAX_SCAN_SIZE)throw "unsupported PKLite32 loader bounds";
+ var sig="68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 68 00 00 00 00 E8 ?? ?? ?? ?? E9 ?? ?? ?? ??";
+ if(DEBUGGER.findSignature(sig,entry,25)!=entry)throw "unsupported PKLite32 entry/transfer layout";
+ decoder=entry+20+signed32(u32(entry+16));
+ if(decoder!=u32(entry+6) || decoder<stubStart || decoder>=stubEnd)throw "PKLite32 decoder call disagrees with its saved position argument";
+ var metadata=u32(entry+1);if(metadata<stubStart || metadata>=stubEnd)throw "PKLite32 metadata is outside loader";
+ if(u32(metadata)!=0x11223344)throw "PKLite32 decoder metadata signature mismatch";
+ transfer=entry+20;originalEntry=transfer+5+signed32(u32(transfer+1));
+ var i=0,valid=false;
+ while(i<sectionCount){if(originalEntry>=starts[i] && originalEntry<ends[i] && ends[i]<=stubStart && (flags[i]&0x20000000))valid=true;i++;}
+ if(!valid || originalEntry==entry)throw "PKLite32 final jump is outside an executable payload section";
+ initialSP=DEBUGGER.reg("esp");initialNonvolatile=[DEBUGGER.reg("ebx"),DEBUGGER.reg("ebp"),DEBUGGER.reg("esi"),DEBUGGER.reg("edi")];
+ DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
+ DEBUGGER.log("PKLite32 decoder="+hex(decoder)+" final transfer="+hex(transfer)+" destination="+hex(originalEntry));
+}
+function atTransfer(){
+ if(DEBUGGER.ip()!=transfer || u8(transfer)!=0xe9 || transfer+5+signed32(u32(transfer+1))!=originalEntry)throw "PKLite32 final jump changed";
+ if(DEBUGGER.reg("esp")!=initialSP || DEBUGGER.reg("eax")!=1)throw "PKLite32 decoder did not return with its successful restored frame";
+ if(DEBUGGER.reg("ebx")!=initialNonvolatile[0] || DEBUGGER.reg("ebp")!=initialNonvolatile[1] || DEBUGGER.reg("esi")!=initialNonvolatile[2] || DEBUGGER.reg("edi")!=initialNonvolatile[3])throw "PKLite32 decoder did not preserve nonvolatile registers";
+ DEBUGGER.log("PKLite32 decoder returned naturally, EAX=1 ESP="+hex(initialSP));
+ DEBUGGER.setHardwareBreakpoint(originalEntry,saveOriginal,1);
+}

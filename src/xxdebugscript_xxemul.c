@@ -1,0 +1,871 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com> */
+
+/* Direct emulator adapter. Breakpoints are instruction-address checks and
+ * data-access hooks, so no xxdebug object or guest INT3 patching is needed. */
+#include "xxdebugscript/xxdebugscript_xxemul.h"
+#include "xxdebugscript_pe_exports.h"
+#include <xxemul/xxemul_config.h>
+#include <xxemul/xxemul_elf.h>
+#include <xxfclib/js/xx_js.h>
+
+#include <math.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum emul_phase {
+    EMUL_IDLE,
+    EMUL_CREATED,
+    EMUL_READY,
+    EMUL_RUNNING,
+    EMUL_EXITING,
+    EMUL_DONE
+};
+
+typedef struct emul_breakpoint {
+    uint32_t id;
+    xxdebugscript_bp_type type;
+    uint64_t address;
+    uint32_t size;
+} emul_breakpoint;
+
+typedef struct emul_target {
+    xxemul *emulator;
+    int owns_emulator;
+    int process_prepared;
+    uint64_t instruction_limit, instruction_count;
+    int hooks_installed;
+    enum emul_phase phase;
+    xxdebugscript_format format;
+    int step_mode;
+    int break_on_entry;
+    uint64_t image_entry; /* Image entry/first ELF initializer, before loader startup. */
+    int capture_output;
+    int exit_code;
+    int skip_breakpoint;
+    uint64_t skip_address;
+    uint32_t next_id;
+    emul_breakpoint *breakpoints;
+    size_t breakpoint_count;
+    size_t breakpoint_capacity;
+    int watch_hit;
+    uint32_t watch_id;
+    char *output;
+    size_t output_size;
+    size_t output_capacity;
+    int output_stream;
+    int output_failed;
+    char *reported_output;
+    xxdebugscript_event pending;
+    int has_pending;
+    int trace_enabled;
+    char symbol[256];
+} emul_target;
+
+static uint16_t read16(const unsigned char *p)
+{
+    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t read32(const unsigned char *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* A zero AEP in a DLL denotes no entry procedure, not executable headers. */
+static int entryless_pe_dll(xxemul *emulator)
+{
+    uint8_t dos[64], pe[44];
+    uint64_t base = xxemul_get_region_address(emulator);
+    uint32_t nt;
+    if (xxemul_read_memory(emulator, base, dos, sizeof(dos)) != XXEMUL_STATUS_OK || dos[0] != 'M' || dos[1] != 'Z') return 0;
+    nt = read32(dos + 0x3c);
+    if (base > UINT64_MAX - nt - sizeof(pe) || xxemul_read_memory(emulator, base + nt, pe, sizeof(pe)) != XXEMUL_STATUS_OK || memcmp(pe, "PE\0\0", 4u)) return 0;
+    return (read16(pe + 22u) & 0x2000u) && read32(pe + 40u) == 0u;
+}
+
+static xxdebugscript_status map_status(xxemul_status status)
+{
+    switch (status) {
+        case XXEMUL_STATUS_OK: return XXDEBUGSCRIPT_OK;
+        case XXEMUL_STATUS_INVALID_ARGUMENT: return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+        case XXEMUL_STATUS_OUT_OF_MEMORY: return XXDEBUGSCRIPT_E_OUT_OF_MEMORY;
+        case XXEMUL_STATUS_ADDRESS_FAULT: return XXDEBUGSCRIPT_E_ACCESS;
+        case XXEMUL_STATUS_IO_ERROR: return XXDEBUGSCRIPT_E_IO;
+        case XXEMUL_STATUS_INVALID_IMAGE:
+        case XXEMUL_STATUS_UNSUPPORTED_IMAGE: return XXDEBUGSCRIPT_E_BAD_IMAGE;
+        default: return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    }
+}
+
+static xxdebugscript_mode current_mode(const xxemul *emulator)
+{
+    switch (xxemul_get_mode(emulator)) {
+        case XXEMUL_MODE_X86_16: return XXDEBUGSCRIPT_MODE_X86_16;
+        case XXEMUL_MODE_X86_32: return XXDEBUGSCRIPT_MODE_X86_32;
+        case XXEMUL_MODE_X86_64: return XXDEBUGSCRIPT_MODE_X86_64;
+        case XXEMUL_MODE_ARM_A32: return XXDEBUGSCRIPT_MODE_ARM_A32;
+        case XXEMUL_MODE_ARM_T32: return XXDEBUGSCRIPT_MODE_ARM_T32;
+        case XXEMUL_MODE_ARM_A64: return XXDEBUGSCRIPT_MODE_ARM64;
+        case XXEMUL_MODE_MIPS32: return XXDEBUGSCRIPT_MODE_MIPS32;
+        case XXEMUL_MODE_MIPS32_BE: return XXDEBUGSCRIPT_MODE_MIPS32_BE;
+        case XXEMUL_MODE_MIPS64: return XXDEBUGSCRIPT_MODE_MIPS64;
+        case XXEMUL_MODE_MIPS64_BE: return XXDEBUGSCRIPT_MODE_MIPS64_BE;
+        default: return XXDEBUGSCRIPT_MODE_UNKNOWN;
+    }
+}
+
+static uint64_t current_address(emul_target *target)
+{
+    uint64_t address = 0;
+    xxemul_get_current_address(target->emulator, &address);
+    return address;
+}
+
+static int suffix_com(const char *path)
+{
+    size_t size = strlen(path);
+    const char *end = size >= 4 ? path + size - 4 : "";
+    return end[0] == '.' && (end[1] == 'c' || end[1] == 'C') && (end[2] == 'o' || end[2] == 'O') && (end[3] == 'm' || end[3] == 'M');
+}
+
+static xxdebugscript_format detect_format(const char *path)
+{
+    unsigned char header[64], optional[26];
+    size_t size;
+    xxdebugscript_format format = XXDEBUGSCRIPT_FORMAT_AUTO;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return format;
+    size = fread(header, 1, sizeof(header), file);
+    if (size >= 20 && !memcmp(header, "\177ELF", 4)) {
+        uint16_t machine = header[5] == 2 ? (uint16_t)((header[18] << 8) | header[19]) : read16(header + 18);
+        if (header[4] == 1 && (machine == 3 || machine == 40 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF32;
+        else if (header[4] == 2 && (machine == 62 || machine == 183 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF64;
+    } else if (size >= 2 && ((header[0] == 'M' && header[1] == 'Z') || (header[0] == 'Z' && header[1] == 'M'))) {
+        format = XXDEBUGSCRIPT_FORMAT_MZ;
+        if (size >= sizeof(header) && read32(header + 60) <= 0x7fffffffu && fseek(file, (long)read32(header + 60), SEEK_SET) == 0 &&
+            fread(optional, 1, sizeof(optional), file) == sizeof(optional) && !memcmp(optional, "PE\0\0", 4)) {
+            uint16_t machine = read16(optional + 4), magic = read16(optional + 24);
+            /* Machine fallback mirrors the xxemul_pe loader: an unrecognized
+             * machine word with a sane optional-header magic is treated as
+             * x86 per the magic (e.g. GlobalPtr.exe: machine 0x0200, x64). */
+            int known_machine = machine == 0x14c || machine == 0x1c0 || machine == 0x1c2 || machine == 0x1c4 || machine == 0x8664 || machine == 0xaa64;
+            format = (machine == 0x14c || machine == 0x1c0 || machine == 0x1c2 || machine == 0x1c4) && magic == 0x10b ? XXDEBUGSCRIPT_FORMAT_PE32
+                     : (machine == 0x8664 || machine == 0xaa64) && magic == 0x20b ? XXDEBUGSCRIPT_FORMAT_PE64
+                     : !known_machine && magic == 0x10b ? XXDEBUGSCRIPT_FORMAT_PE32
+                     : !known_machine && magic == 0x20b ? XXDEBUGSCRIPT_FORMAT_PE64
+                     : XXDEBUGSCRIPT_FORMAT_AUTO;
+        }
+    } else if (size >= 8 && read32(header) == 0xfeedfacfu) {
+        format = XXDEBUGSCRIPT_FORMAT_MACHO64;
+    } else if (size >= 8 && read32(header) == 0xfeedfaceu) {
+        format = XXDEBUGSCRIPT_FORMAT_MACHO32;
+    } else if (suffix_com(path)) {
+        format = XXDEBUGSCRIPT_FORMAT_COM;
+    }
+    fclose(file);
+    return format;
+}
+
+static xxemul_image_format image_format(xxdebugscript_format format)
+{
+    switch (format) {
+        case XXDEBUGSCRIPT_FORMAT_COM: return XXEMUL_IMAGE_COM;
+        case XXDEBUGSCRIPT_FORMAT_MZ: return XXEMUL_IMAGE_MZ;
+        case XXDEBUGSCRIPT_FORMAT_PE32: return XXEMUL_IMAGE_PE32;
+        case XXDEBUGSCRIPT_FORMAT_PE64: return XXEMUL_IMAGE_PE64;
+        case XXDEBUGSCRIPT_FORMAT_ELF32: return XXEMUL_IMAGE_ELF32;
+        case XXDEBUGSCRIPT_FORMAT_ELF64: return XXEMUL_IMAGE_ELF64;
+        case XXDEBUGSCRIPT_FORMAT_MACHO32: return XXEMUL_IMAGE_MACHO32;
+        case XXDEBUGSCRIPT_FORMAT_MACHO64: return XXEMUL_IMAGE_MACHO64;
+        case XXDEBUGSCRIPT_FORMAT_LX: return XXEMUL_IMAGE_OS2_LX;
+        default: return 0;
+    }
+}
+
+static void capture_output(void *context, int stream, const void *bytes, size_t size)
+{
+    emul_target *target = (emul_target *)context;
+    size_t capacity;
+    char *output;
+    if (!target->capture_output) {
+        FILE *file = stream == 2 ? stderr : stdout;
+        fwrite(bytes, 1, size, file);
+        fflush(file);
+        return;
+    }
+    if (size > SIZE_MAX - target->output_size) {
+        target->output_failed = 1;
+        return;
+    }
+    if (target->output_size + size > target->output_capacity) {
+        capacity = target->output_capacity ? target->output_capacity : 256;
+        while (capacity < target->output_size + size) {
+            if (capacity > SIZE_MAX / 2) {
+                capacity = target->output_size + size;
+                break;
+            }
+            capacity *= 2;
+        }
+        output = (char *)realloc(target->output, capacity);
+        if (output == NULL) {
+            target->output_failed = 1;
+            return;
+        }
+        target->output = output;
+        target->output_capacity = capacity;
+    }
+    if (size) memcpy(target->output + target->output_size, bytes, size);
+    target->output_size += size;
+    target->output_stream = stream;
+}
+
+static void watch_memory(void *context, uint64_t address, size_t size, int is_write)
+{
+    emul_target *target = (emul_target *)context;
+    size_t index;
+    if (target->watch_hit || !size) return;
+    for (index = 0; index < target->breakpoint_count; ++index) {
+        const emul_breakpoint *bp = &target->breakpoints[index];
+        if (bp->type != XXDEBUGSCRIPT_BP_HW_ACCESS && !(bp->type == XXDEBUGSCRIPT_BP_HW_WRITE && is_write)) continue;
+        if (address <= bp->address ? bp->address - address >= size : address - bp->address >= bp->size) continue;
+        target->watch_hit = 1;
+        target->watch_id = bp->id;
+        return;
+    }
+}
+
+static void install_hooks(emul_target *target)
+{
+    xxemul_set_output_callback(target->emulator, capture_output, target);
+    xxemul_set_memory_hook(target->emulator, watch_memory, target);
+    xxemul_set_debug_traps(target->emulator, 1);
+    target->hooks_installed = 1;
+}
+
+static void clear_hooks(emul_target *target)
+{
+    if (target->emulator != NULL && target->hooks_installed) {
+        xxemul_set_output_callback(target->emulator, NULL, NULL);
+        xxemul_set_memory_hook(target->emulator, NULL, NULL);
+        xxemul_set_debug_traps(target->emulator, 0);
+    }
+    target->hooks_installed = 0;
+}
+
+static void emul_destroy(void *context)
+{
+    emul_target *target = (emul_target *)context;
+    if (target == NULL) return;
+    clear_hooks(target);
+    if (target->owns_emulator) xxemul_destroy(target->emulator);
+    free(target->breakpoints);
+    free(target->output);
+    free(target->reported_output);
+    free(target);
+}
+
+static xxdebugscript_status emul_launch(void *context, const xxdebugscript_launch_options *options)
+{
+    emul_target *target = (emul_target *)context;
+    xxemul_status status;
+    const char *self[1];
+    const char *const *argv;
+    int argc;
+    uint64_t mapped_entry = 0u;
+    if (options == NULL || options->path == NULL || options->argc < 0 || (options->argc && options->argv == NULL)) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    if (target->phase != EMUL_IDLE) return XXDEBUGSCRIPT_E_STATE;
+    if (options->flags & ~(XXDEBUGSCRIPT_LAUNCH_BREAK_ON_ENTRY | XXDEBUGSCRIPT_LAUNCH_CAPTURE_OUTPUT)) return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    if (target->process_prepared) {
+        if (options->format != XXDEBUGSCRIPT_FORMAT_AUTO && options->format != target->format)
+            return XXDEBUGSCRIPT_E_BAD_IMAGE;
+    } else {
+        target->format = options->format == XXDEBUGSCRIPT_FORMAT_AUTO ? detect_format(options->path) : options->format;
+    }
+    if (!image_format(target->format)) return XXDEBUGSCRIPT_E_BAD_IMAGE;
+    if (target->emulator == NULL) {
+        target->emulator = xxemul_create_image_file_at(image_format(target->format), options->path, options->image_base, &status);
+        if (target->emulator == NULL) return map_status(status);
+        target->owns_emulator = 1;
+    }
+    if (options->image_base) {
+        if (target->format == XXDEBUGSCRIPT_FORMAT_COM || target->format == XXDEBUGSCRIPT_FORMAT_MZ) {
+            xxemul_x86_state registers;
+            if (xxemul_get_x86_state(target->emulator, &registers) != XXEMUL_STATUS_OK ||
+                (((uint64_t)registers.segment[XXEMUL_X86_DS] + 0x10u) << 4) != options->image_base)
+                return XXDEBUGSCRIPT_E_STATE;
+        } else if (xxemul_get_region_address(target->emulator) != options->image_base) return XXDEBUGSCRIPT_E_STATE;
+    }
+    if (current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_UNKNOWN) return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    argv = options->argv;
+    argc = options->argc;
+    if (!argc) {
+        self[0] = options->path;
+        argv = self;
+        argc = 1;
+    }
+    if (target->format == XXDEBUGSCRIPT_FORMAT_PE32 || target->format == XXDEBUGSCRIPT_FORMAT_PE64) {
+        if (!entryless_pe_dll(target->emulator))
+            mapped_entry = target->process_prepared ? target->image_entry : current_address(target);
+    }
+    if (!target->process_prepared) {
+        status = xxemul_start_process(target->emulator, image_format(target->format), options->path,
+                                      options->working_directory ? options->working_directory : ".", argc, argv);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+    }
+    target->image_entry = (target->format == XXDEBUGSCRIPT_FORMAT_PE32 || target->format == XXDEBUGSCRIPT_FORMAT_PE64) ? mapped_entry : current_address(target);
+#if XXEMUL_ENABLE_ELF
+    if (target->format == XXDEBUGSCRIPT_FORMAT_ELF32 || target->format == XXDEBUGSCRIPT_FORMAT_ELF64) {
+        uint64_t initializer = 0;
+        if (xxemul_elf_primary_get_entry(target->emulator, &initializer) == XXEMUL_STATUS_OK) {
+            if (target->format == XXDEBUGSCRIPT_FORMAT_ELF32 && xxemul_get_arch(target->emulator) == XXEMUL_ARCH_ARM) initializer &= ~UINT64_C(1);
+            target->image_entry = initializer;
+        }
+    }
+#endif
+    target->capture_output = (options->flags & XXDEBUGSCRIPT_LAUNCH_CAPTURE_OUTPUT) != 0;
+    target->break_on_entry = (options->flags & XXDEBUGSCRIPT_LAUNCH_BREAK_ON_ENTRY) != 0;
+    install_hooks(target);
+    target->phase = EMUL_CREATED;
+    return XXDEBUGSCRIPT_OK;
+}
+
+static xxdebugscript_status emul_resume(void *context, int step)
+{
+    emul_target *target = (emul_target *)context;
+    if (target->phase != EMUL_READY) return XXDEBUGSCRIPT_E_STATE;
+    target->step_mode = step != 0;
+    target->phase = EMUL_RUNNING;
+    return XXDEBUGSCRIPT_OK;
+}
+
+static xxdebugscript_status emul_terminate(void *context, int exit_code)
+{
+    emul_target *target = (emul_target *)context;
+    if (target->phase == EMUL_IDLE || target->phase == EMUL_DONE) return XXDEBUGSCRIPT_E_STATE;
+    target->exit_code = exit_code;
+    target->phase = EMUL_EXITING;
+    target->has_pending = 0;
+    return XXDEBUGSCRIPT_OK;
+}
+
+static void fill_created(emul_target *target, xxdebugscript_event *event)
+{
+    event->kind = XXDEBUGSCRIPT_EVENT_CREATED;
+    event->address = current_address(target);
+    event->entry = target->image_entry;
+    event->image_base = xxemul_get_region_address(target->emulator);
+    event->image_size = xxemul_get_region_size(target->emulator);
+    event->mode = current_mode(target->emulator);
+}
+
+static int try_exec(emul_target *target, xxdebugscript_event *event)
+{
+    xxemul_status status;
+    xxemul *successor;
+    if (target->format != XXDEBUGSCRIPT_FORMAT_ELF32 && target->format != XXDEBUGSCRIPT_FORMAT_ELF64) return 0;
+    successor = xxemul_create_exec_successor(target->emulator, &status);
+    if (successor == NULL) return 0;
+    clear_hooks(target);
+    if (target->owns_emulator) xxemul_destroy(target->emulator);
+    target->emulator = successor;
+    target->image_entry = current_address(target);
+    target->owns_emulator = 1;
+    target->format = (current_mode(successor) == XXDEBUGSCRIPT_MODE_X86_64 || current_mode(successor) == XXDEBUGSCRIPT_MODE_ARM64) ? XXDEBUGSCRIPT_FORMAT_ELF64
+                                                                                                                                   : XXDEBUGSCRIPT_FORMAT_ELF32;
+    target->breakpoint_count = 0;
+    target->skip_breakpoint = 0;
+    install_hooks(target);
+    /* The common interface has no exec event. Refresh the main-image view
+     * without calling the script's create callback a second time. */
+    event->kind = XXDEBUGSCRIPT_EVENT_NONE;
+    event->address = current_address(target);
+    return 1;
+}
+
+static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *event)
+{
+    emul_target *target = (emul_target *)context;
+    if (event == NULL) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    memset(event, 0, sizeof(*event));
+    if (target->phase == EMUL_CREATED) {
+        fill_created(target, event);
+        target->phase = EMUL_READY;
+        return XXDEBUGSCRIPT_OK;
+    }
+    if (target->phase == EMUL_EXITING) {
+        event->kind = XXDEBUGSCRIPT_EVENT_EXITED;
+        event->exit_code = target->exit_code;
+        event->address = current_address(target);
+        target->phase = EMUL_DONE;
+        return XXDEBUGSCRIPT_OK;
+    }
+    if (target->phase != EMUL_RUNNING) return XXDEBUGSCRIPT_E_STATE;
+    if (target->has_pending) {
+        *event = target->pending;
+        target->has_pending = 0;
+    } else
+        for (;;) {
+            xxemul_step_info info;
+            xxemul_status status;
+            uint64_t address = current_address(target);
+            size_t index;
+            int stop = 0;
+            int skip = target->skip_breakpoint && target->skip_address == address;
+            target->skip_breakpoint = 0;
+            for (index = 0; !skip && index < target->breakpoint_count; ++index) {
+                const emul_breakpoint *bp = &target->breakpoints[index];
+                uint64_t range_end = bp->address + (bp->size ? bp->size : 1u);
+                if (address >= bp->address && address < range_end && (bp->type == XXDEBUGSCRIPT_BP_SOFTWARE || bp->type == XXDEBUGSCRIPT_BP_HW_EXECUTE)) {
+                    event->kind = XXDEBUGSCRIPT_EVENT_BREAKPOINT;
+                    event->address = address;
+                    event->breakpoint_id = bp->id;
+                    target->skip_breakpoint = 1;
+                    target->skip_address = address;
+                    if (address == target->image_entry) target->break_on_entry = 0;
+                    target->phase = EMUL_READY;
+                    return XXDEBUGSCRIPT_OK;
+                }
+            }
+            if (target->break_on_entry && address == target->image_entry) {
+                target->break_on_entry = 0;
+                event->kind = XXDEBUGSCRIPT_EVENT_BREAKPOINT;
+                event->address = address;
+                target->phase = EMUL_READY;
+                return XXDEBUGSCRIPT_OK;
+            }
+            if (target->instruction_limit && target->instruction_count == target->instruction_limit) {
+                event->kind = XXDEBUGSCRIPT_EVENT_EXCEPTION;
+                event->address = address;
+                event->text = "guest instruction limit reached";
+                break;
+            }
+            if (target->instruction_limit) ++target->instruction_count;
+            memset(&info, 0, sizeof(info));
+            target->watch_hit = 0;
+            status = xxemul_step(target->emulator, &info);
+#if XXEMUL_ENABLE_WINDOWS
+            if (target->trace_enabled && status == XXEMUL_STATUS_OK) xxemul_windows_trace_record(target->emulator);
+#endif
+            event->address = current_address(target);
+            if (target->output_failed) return XXDEBUGSCRIPT_E_OUT_OF_MEMORY;
+            if (status == XXEMUL_STATUS_OK || status == XXEMUL_STATUS_BREAKPOINT) {
+                if (target->watch_hit) {
+                    event->kind = XXDEBUGSCRIPT_EVENT_WATCHPOINT;
+                    event->breakpoint_id = target->watch_id;
+                    stop = 1;
+                } else if (status == XXEMUL_STATUS_BREAKPOINT) {
+                    /* A guest int3 that reaches here had no guest SEH handler
+                     * (the engine delivers EXCEPTION_BREAKPOINT to the stub's
+                     * handler first and only returns BREAKPOINT unhandled).
+                     * Protector stubs use such int3s as anti-debug/flow
+                     * markers (FishPE 1.02+ class); the core already advanced
+                     * ip past the trap, so keep running. Real decoder int3s
+                     * (PeX/JDPack class) never reach this branch: their SEH
+                     * consumes the exception inside the engine step. */
+                    continue;
+                } else if (target->step_mode) {
+                    event->kind = XXDEBUGSCRIPT_EVENT_STEP;
+                    stop = 1;
+                }
+            } else if (status == XXEMUL_STATUS_HALTED) {
+                if (!try_exec(target, event)) {
+                    target->exit_code = xxemul_process_exit_code(target->emulator);
+                    event->kind = XXDEBUGSCRIPT_EVENT_EXITED;
+                    event->exit_code = target->exit_code;
+                }
+                stop = 1;
+            } else if (status == XXEMUL_STATUS_INPUT_REQUIRED) {
+                event->kind = XXDEBUGSCRIPT_EVENT_INPUT_REQUIRED;
+                stop = 1;
+            } else {
+                event->kind = XXDEBUGSCRIPT_EVENT_EXCEPTION;
+                event->address = address;
+                event->text = xxemul_status_string(status);
+                stop = 1;
+            }
+            if (target->output_size) {
+                if (stop) {
+                    target->pending = *event;
+                    target->has_pending = 1;
+                }
+                free(target->reported_output);
+                target->reported_output = target->output;
+                memset(event, 0, sizeof(*event));
+                event->kind = XXDEBUGSCRIPT_EVENT_OUTPUT;
+                event->address = current_address(target);
+                event->text = target->reported_output;
+                event->text_size = target->output_size;
+                event->stream = target->output_stream;
+                target->output = NULL;
+                target->output_size = target->output_capacity = 0;
+                target->phase = EMUL_READY;
+                return XXDEBUGSCRIPT_OK;
+            }
+            if (stop) break;
+        }
+    target->phase = event->kind == XXDEBUGSCRIPT_EVENT_EXITED ? EMUL_DONE : EMUL_READY;
+    return XXDEBUGSCRIPT_OK;
+}
+
+static xxdebugscript_status emul_read(void *context, uint64_t address, void *buffer, size_t size, size_t *done)
+{
+    emul_target *target = (emul_target *)context;
+    size_t count;
+    if (done == NULL || (size && buffer == NULL)) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    *done = 0;
+    if (target->emulator == NULL) return XXDEBUGSCRIPT_E_STATE;
+    if (size > UINT64_MAX - address) return XXDEBUGSCRIPT_E_ACCESS;
+    if (!size || xxemul_read_memory(target->emulator, address, buffer, size) == XXEMUL_STATUS_OK) {
+        *done = size;
+        return XXDEBUGSCRIPT_OK;
+    }
+    for (count = 0; count < size; ++count)
+        if (xxemul_read_memory(target->emulator, address + count, (unsigned char *)buffer + count, 1) != XXEMUL_STATUS_OK) break;
+    *done = count;
+    return count ? XXDEBUGSCRIPT_OK : XXDEBUGSCRIPT_E_ACCESS;
+}
+
+static xxdebugscript_status emul_write(void *context, uint64_t address, const void *buffer, size_t size, size_t *done)
+{
+    emul_target *target = (emul_target *)context;
+    size_t count;
+    if (done == NULL || (size && buffer == NULL)) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    *done = 0;
+    if (target->emulator == NULL) return XXDEBUGSCRIPT_E_STATE;
+    if (size > UINT64_MAX - address) return XXDEBUGSCRIPT_E_ACCESS;
+    if (!size || xxemul_write_memory(target->emulator, address, buffer, size) == XXEMUL_STATUS_OK) {
+        *done = size;
+        return XXDEBUGSCRIPT_OK;
+    }
+    for (count = 0; count < size; ++count)
+        if (xxemul_write_memory(target->emulator, address + count, (const unsigned char *)buffer + count, 1) != XXEMUL_STATUS_OK) break;
+    *done = count;
+    return count ? XXDEBUGSCRIPT_OK : XXDEBUGSCRIPT_E_ACCESS;
+}
+
+static xxdebugscript_status emul_get_mode(void *context, xxdebugscript_mode *mode)
+{
+    emul_target *target = (emul_target *)context;
+    if (mode == NULL) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    if (target->emulator == NULL) return XXDEBUGSCRIPT_E_STATE;
+    *mode = current_mode(target->emulator);
+    return *mode == XXDEBUGSCRIPT_MODE_UNKNOWN ? XXDEBUGSCRIPT_E_UNSUPPORTED : XXDEBUGSCRIPT_OK;
+}
+
+static xxdebugscript_status emul_get_registers(void *context, xxdebugscript_registers *registers)
+{
+    emul_target *target = (emul_target *)context;
+    size_t index;
+    if (registers == NULL) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    if (target->emulator == NULL) return XXDEBUGSCRIPT_E_STATE;
+    memset(registers, 0, sizeof(*registers));
+    registers->mode = current_mode(target->emulator);
+    if (registers->mode == XXDEBUGSCRIPT_MODE_MIPS64 || registers->mode == XXDEBUGSCRIPT_MODE_MIPS64_BE) {
+        xxemul_mips64_state mips;
+        xxemul_status status = xxemul_get_mips64_state(target->emulator, &mips);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        for (index = 0; index < 32; ++index) registers->gpr[index] = mips.gpr[index];
+        registers->pc = registers->ip = mips.pc;
+        registers->sp = mips.gpr[29];
+        registers->hi = mips.hi;
+        registers->lo = mips.lo;
+        return XXDEBUGSCRIPT_OK;
+    }
+    if (registers->mode == XXDEBUGSCRIPT_MODE_MIPS32 || registers->mode == XXDEBUGSCRIPT_MODE_MIPS32_BE) {
+        xxemul_mips_state mips;
+        xxemul_status status = xxemul_get_mips_state(target->emulator, &mips);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        for (index = 0; index < 32; ++index) registers->gpr[index] = mips.gpr[index];
+        registers->pc = registers->ip = mips.pc;
+        registers->sp = mips.gpr[29];
+        registers->hi = mips.hi;
+        registers->lo = mips.lo;
+    } else if (registers->mode == XXDEBUGSCRIPT_MODE_ARM64 || registers->mode == XXDEBUGSCRIPT_MODE_ARM_A32 || registers->mode == XXDEBUGSCRIPT_MODE_ARM_T32) {
+        xxemul_arm_state arm;
+        xxemul_status status = xxemul_get_arm_state(target->emulator, &arm);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        memcpy(registers->gpr, arm.gpr, sizeof(arm.gpr));
+        registers->pc = arm.pc;
+        registers->sp = arm.sp;
+        registers->flags = arm.pstate;
+        registers->fpsr = arm.fpsr;
+        registers->fpcr = arm.fpcr;
+        registers->ip = arm.pc;
+        if (registers->mode != XXDEBUGSCRIPT_MODE_ARM64) {
+            for (index = 0; index < 16; ++index) registers->gpr[index] &= UINT32_MAX;
+            registers->gpr[13] = arm.sp & UINT32_MAX;
+            registers->gpr[15] = arm.pc & UINT32_MAX;
+            if (registers->mode == XXDEBUGSCRIPT_MODE_ARM_T32) registers->flags |= 0x20u;
+            else registers->flags &= ~UINT64_C(0x20);
+        }
+    } else {
+        xxemul_x86_state x86;
+        xxemul_status status = xxemul_get_x86_state(target->emulator, &x86);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        for (index = 0; index < XXEMUL_X86_GPR_COUNT; ++index) registers->gpr[index] = x86.gpr[index];
+        registers->ip = x86.ip;
+        registers->pc = current_address(target);
+        registers->sp = x86.gpr[XXEMUL_X86_RSP];
+        registers->flags = x86.flags;
+        for (index = 0; index < 6; ++index) registers->segments[index] = x86.segment[index];
+    }
+    return XXDEBUGSCRIPT_OK;
+}
+
+static xxdebugscript_status emul_set_registers(void *context, const xxdebugscript_registers *registers)
+{
+    emul_target *target = (emul_target *)context;
+    size_t index;
+    if (registers == NULL) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    if (target->emulator == NULL || xxemul_is_halted(target->emulator)) return XXDEBUGSCRIPT_E_STATE;
+    if (current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_MIPS64 || current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_MIPS64_BE) {
+        xxemul_mips64_state mips;
+        if (registers->mode && registers->mode != current_mode(target->emulator)) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+        for (index = 0; index < 32; ++index) mips.gpr[index] = registers->gpr[index];
+        mips.gpr[29] = registers->sp;
+        mips.pc = registers->pc;
+        mips.hi = registers->hi;
+        mips.lo = registers->lo;
+        return map_status(xxemul_set_mips64_state(target->emulator, &mips));
+    }
+    if (current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_MIPS32 || current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_MIPS32_BE) {
+        xxemul_mips_state mips;
+        if (registers->mode && registers->mode != current_mode(target->emulator)) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+        for (index = 0; index < 32; ++index) mips.gpr[index] = (uint32_t)registers->gpr[index];
+        mips.gpr[29] = (uint32_t)registers->sp;
+        mips.pc = (uint32_t)registers->pc;
+        mips.hi = registers->hi;
+        mips.lo = registers->lo;
+        return map_status(xxemul_set_mips_state(target->emulator, &mips));
+    } else if (current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_ARM64 || current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_ARM_A32 ||
+               current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_ARM_T32) {
+        xxemul_arm_state arm;
+        xxemul_status status = xxemul_get_arm_state(target->emulator, &arm);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        memcpy(arm.gpr, registers->gpr, sizeof(arm.gpr));
+        arm.pc = registers->pc;
+        arm.sp = registers->sp;
+        arm.pstate = (uint32_t)registers->flags;
+        arm.fpsr = registers->fpsr;
+        arm.fpcr = registers->fpcr;
+        if (current_mode(target->emulator) != XXDEBUGSCRIPT_MODE_ARM64) {
+            for (index = 0; index < 16; ++index) arm.gpr[index] &= UINT32_MAX;
+            arm.pc &= UINT32_MAX;
+            arm.sp &= UINT32_MAX;
+        }
+        return map_status(xxemul_set_arm_state(target->emulator, &arm));
+    } else {
+        xxemul_x86_state x86;
+        xxemul_status status = xxemul_get_x86_state(target->emulator, &x86);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        for (index = 0; index < XXEMUL_X86_GPR_COUNT; ++index) x86.gpr[index] = registers->gpr[index];
+        x86.ip = registers->ip;
+        x86.flags = registers->flags;
+        if (current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_X86_16)
+            for (index = 0; index < 6; ++index) x86.segment[index] = registers->segments[index];
+        return map_status(xxemul_set_x86_state(target->emulator, &x86));
+    }
+}
+
+static xxdebugscript_status emul_set_breakpoint(void *context, xxdebugscript_bp_type type, uint64_t address, uint32_t size, uint32_t *id)
+{
+    emul_target *target = (emul_target *)context;
+    emul_breakpoint *entries, *entry;
+    size_t capacity;
+    if (id == NULL || !size) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    if (target->phase == EMUL_IDLE || target->phase == EMUL_DONE) return XXDEBUGSCRIPT_E_STATE;
+    if (type != XXDEBUGSCRIPT_BP_SOFTWARE && type != XXDEBUGSCRIPT_BP_HW_EXECUTE && type != XXDEBUGSCRIPT_BP_HW_WRITE && type != XXDEBUGSCRIPT_BP_HW_ACCESS)
+        return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    if (target->next_id == UINT32_MAX) return XXDEBUGSCRIPT_E_OUT_OF_MEMORY;
+    if (target->breakpoint_count == target->breakpoint_capacity) {
+        capacity = target->breakpoint_capacity ? target->breakpoint_capacity * 2 : 8;
+        if (capacity < target->breakpoint_capacity || capacity > SIZE_MAX / sizeof(*entries)) return XXDEBUGSCRIPT_E_OUT_OF_MEMORY;
+        entries = (emul_breakpoint *)realloc(target->breakpoints, capacity * sizeof(*entries));
+        if (entries == NULL) return XXDEBUGSCRIPT_E_OUT_OF_MEMORY;
+        target->breakpoints = entries;
+        target->breakpoint_capacity = capacity;
+    }
+    entry = &target->breakpoints[target->breakpoint_count++];
+    entry->id = ++target->next_id;
+    entry->type = type;
+    entry->address = address;
+    entry->size = size;
+    *id = entry->id;
+    return XXDEBUGSCRIPT_OK;
+}
+
+static xxdebugscript_status emul_remove_breakpoint(void *context, uint32_t id)
+{
+    emul_target *target = (emul_target *)context;
+    size_t index;
+    for (index = 0; index < target->breakpoint_count; ++index) {
+        if (target->breakpoints[index].id != id) continue;
+        memmove(&target->breakpoints[index], &target->breakpoints[index + 1], (target->breakpoint_count - index - 1) * sizeof(*target->breakpoints));
+        --target->breakpoint_count;
+        return XXDEBUGSCRIPT_OK;
+    }
+    return XXDEBUGSCRIPT_E_NOT_FOUND;
+}
+
+static const char *emul_symbol_name(void *context, uint64_t address)
+{
+    emul_target *target = (emul_target *)context;
+    const char *name;
+    unsigned char dos[64], optional[144], directory[40], bytes[4];
+    uint64_t base, rva;
+    uint32_t nt, export_rva, export_size, name_count, functions, names, ordinals, index;
+    if (target->emulator == NULL) return NULL;
+    name = xxemul_symbol_qualified_name(target->emulator, address);
+    if (name != NULL) return name;
+    base = xxemul_get_region_address(target->emulator);
+    if (address < base || address - base > UINT32_MAX || xxemul_read_memory(target->emulator, base, dos, sizeof(dos)) != XXEMUL_STATUS_OK || memcmp(dos, "MZ", 2))
+        return NULL;
+    nt = read32(dos + 60);
+    if (nt > 0x100000u || base > UINT64_MAX - nt - sizeof(optional) || xxemul_read_memory(target->emulator, base + nt, optional, sizeof(optional)) != XXEMUL_STATUS_OK ||
+        memcmp(optional, "PE\0\0", 4))
+        return NULL;
+    index = read16(optional + 24) == 0x20b ? 136u : read16(optional + 24) == 0x10b ? 120u : 0u;
+    if (!index) return NULL;
+    export_rva = read32(optional + index);
+    export_size = read32(optional + index + 4);
+    if (!export_rva || xxemul_read_memory(target->emulator, base + export_rva, directory, sizeof(directory)) != XXEMUL_STATUS_OK) return NULL;
+    rva = address - base;
+    if (rva >= export_rva && rva - export_rva < export_size) return NULL;
+    name_count = read32(directory + 24);
+    functions = read32(directory + 28);
+    names = read32(directory + 32);
+    ordinals = read32(directory + 36);
+    if (name_count > 65536u) return NULL;
+    for (index = 0; index < name_count; ++index) {
+        uint16_t ordinal;
+        uint32_t name_rva, function_rva;
+        size_t length;
+        if (xxemul_read_memory(target->emulator, base + ordinals + (uint64_t)index * 2, bytes, 2) != XXEMUL_STATUS_OK) return NULL;
+        ordinal = read16(bytes);
+        if (ordinal >= read32(directory + 20)) continue;
+        if (xxemul_read_memory(target->emulator, base + functions + (uint64_t)ordinal * 4, bytes, 4) != XXEMUL_STATUS_OK) return NULL;
+        function_rva = read32(bytes);
+        if (function_rva != rva) continue;
+        if (xxemul_read_memory(target->emulator, base + names + (uint64_t)index * 4, bytes, 4) != XXEMUL_STATUS_OK) return NULL;
+        name_rva = read32(bytes);
+        for (length = 0; length < sizeof(target->symbol) - 1; ++length) {
+            if (xxemul_read_memory(target->emulator, base + name_rva + length, target->symbol + length, 1) != XXEMUL_STATUS_OK) return NULL;
+            if (!target->symbol[length]) return target->symbol;
+        }
+        return NULL;
+    }
+    return NULL;
+}
+
+static xxdebugscript_status emul_resolve_symbol(void *context, const char *module, const char *name, uint64_t *address)
+{
+    emul_target *target = (emul_target *)context;
+    uint64_t teb = 0u;
+    unsigned width, segment;
+    xxemul_status status;
+    if (address) *address = 0u;
+    if (!target || !target->emulator || !address) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    if (xxemul_get_mode(target->emulator) == XXEMUL_MODE_X86_32) {
+        width = 4u;
+        segment = XXEMUL_X86_FS;
+    } else if (xxemul_get_mode(target->emulator) == XXEMUL_MODE_X86_64) {
+        width = 8u;
+        segment = XXEMUL_X86_GS;
+    } else return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    status = xxemul_x86_get_segment_base(target->emulator, segment, &teb);
+    if (status != XXEMUL_STATUS_OK) return map_status(status);
+    return xxdebugscript_pe_resolve(emul_read, context, teb, width, module, name, address);
+}
+
+static const xxdebugscript_target_ops emul_ops = {XXDEBUGSCRIPT_TARGET_ABI,
+                                                  emul_destroy,
+                                                  emul_launch,
+                                                  emul_wait_event,
+                                                  emul_resume,
+                                                  emul_terminate,
+                                                  emul_read,
+                                                  emul_write,
+                                                  emul_get_registers,
+                                                  emul_set_registers,
+                                                  emul_get_mode,
+                                                  emul_set_breakpoint,
+                                                  emul_remove_breakpoint,
+                                                  emul_symbol_name,
+                                                  NULL,
+                                                  NULL,
+                                                  emul_resolve_symbol};
+
+xxdebugscript_status xxdebugscript_target_from_xxemul(xxdebugscript_target *target, xxemul *emulator)
+{
+    emul_target *context;
+    if (target == NULL) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    memset(target, 0, sizeof(*target));
+    context = (emul_target *)calloc(1, sizeof(*context));
+    if (context) context->trace_enabled = getenv("XXEMUL_WIN_TRACE") != NULL;
+    if (context == NULL) return XXDEBUGSCRIPT_E_OUT_OF_MEMORY;
+    context->emulator = emulator;
+    target->ops = &emul_ops;
+    target->context = context;
+    return XXDEBUGSCRIPT_OK;
+}
+
+static JSVal emul_script_key(JSCtx *js, JSVal self, int argc, JSVal *argv, void *user)
+{
+    emul_target *target = user;
+    (void)self;
+    if (argc != 1 || argv[0].tag != JT_NUM)
+        return js_throw(js, "key expects one DOS ASCII byte");
+    double ascii = js_to_number(js, argv[0]);
+    if (!isfinite(ascii) || ascii < 0 || ascii > 255 || ascii != (uint8_t)ascii)
+        return js_throw(js, "key expects one DOS ASCII byte");
+    if (!target->emulator || (target->format != XXDEBUGSCRIPT_FORMAT_COM && target->format != XXDEBUGSCRIPT_FORMAT_MZ))
+        return js_bool(0);
+    return js_bool(xxemul_dos_push_key(target->emulator, (uint8_t)ascii, 0) == XXEMUL_STATUS_OK);
+}
+
+static xxdebug_script *new_script_for_emulator(xxdebugscript_target *target, const char *target_path)
+{
+    xxdebug_script *script = xxdebug_script_new_target(target, target_path);
+    if (!script) {
+        xxdebugscript_target_dispose(target);
+        return NULL;
+    }
+    JSCtx *js = xxdebug_script_context(script);
+    JSVal global = js_global(js);
+    JSVal debugger = js_get(js, global, "DEBUGGER");
+    js_def_method(js, debugger, "key", emul_script_key, 1, target->context);
+    js_release(js, debugger);
+    js_release(js, global);
+    return script;
+}
+
+xxdebug_script *xxdebug_script_new_emul(xxemul *emulator, const char *target_path)
+{
+    xxdebugscript_target target;
+    if (xxdebugscript_target_from_xxemul(&target, emulator) != XXDEBUGSCRIPT_OK) return NULL;
+    return new_script_for_emulator(&target, target_path);
+}
+
+xxdebug_script *xxdebug_script_new_emul_limited(const char *target_path, uint64_t instruction_limit)
+{
+    xxdebugscript_target target;
+    if (xxdebugscript_target_from_xxemul(&target, NULL) != XXDEBUGSCRIPT_OK) return NULL;
+    ((emul_target *)target.context)->instruction_limit = instruction_limit;
+    return new_script_for_emulator(&target, target_path);
+}
+
+xxdebug_script *xxdebug_script_new_emul_process(xxemul *emulator, const char *target_path,
+                                                xxdebugscript_format format, uint64_t pe_entry, uint64_t instruction_limit)
+{
+    xxdebugscript_target target;
+    if (!emulator || !image_format(format) ||
+        xxdebugscript_target_from_xxemul(&target, emulator) != XXDEBUGSCRIPT_OK) return NULL;
+    emul_target *context = target.context;
+    context->process_prepared = 1;
+    context->format = format;
+    context->image_entry = pe_entry;
+    context->instruction_limit = instruction_limit;
+    return new_script_for_emulator(&target, target_path);
+}

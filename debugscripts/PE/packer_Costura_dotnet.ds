@@ -1,0 +1,143 @@
+// Author: hors <horsicq@gmail.com>
+/* Extracts managed Costura dependencies and disconnects the validated automatic
+ * resolver registration. Unused helper code/resources stay in the main PE. */
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "Costura .NET dependency unpacker", version: "1.0.0" };
+}
+
+function getDescription() {
+    return "Restores managed Costura DLL/PDB resources as external files and disables the tested Costura 6.2 module-initializer registration; retains unused helpers and embedded resources.";
+}
+
+function getDefaultOptions() {
+    return 'OUTDIR="unpacked_costura"; OUTFILE="unpacked.exe"; MAX_OUTPUT=0x10000000;';
+}
+
+function need(ok, message) {
+    if (!ok) throw "Costura: " + message;
+}
+
+function lower(text) {
+    var result = "";
+    for (var i = 0; i < text.length; i++) {
+        var ch = text.charCodeAt(i);
+        result += String.fromCharCode(ch >= 0x41 && ch <= 0x5a ? ch + 0x20 : ch);
+    }
+    return result;
+}
+
+function safeName(text) {
+    need(typeof text == "string" && text.length > 0 && text.length <= 0x100, "invalid output name");
+    need(text != "." && text != ".." && text.charAt(text.length - 1) != "." &&
+        text.charAt(text.length - 1) != " ", "unsafe output name");
+    for (var i = 0; i < text.length; i++) {
+        var ch = text.charCodeAt(i);
+        need(ch >= 0x20 && ch != 0x7f && '<>:"/\\|?*'.indexOf(text.charAt(i)) < 0, "unsafe output name");
+    }
+    return text;
+}
+
+function append(files, name, bytes) {
+    var normalized = lower(name);
+    for (var i = 0; i < files.length; i++) {
+        need(lower(files[i].name) != normalized, "duplicate output name");
+    }
+    files.push({ name: name, bytes: bytes });
+}
+
+function registration(image) {
+    var attach = 0, cctor = null;
+    var pattern = [0x7f, -1, -1, -1, 0x04, 0x17, 0x28, -1, -1, -1, 0x0a,
+        0x17, 0x33, 0x01, 0x2a, 0x02, 0x2c, 0x27, 0x28, -1, -1, -1, 0x0a,
+        0x0a, 0x06, 0x7e, -1, -1, -1, 0x04, 0x25, 0x2d, 0x13, 0x26, 0x14,
+        0xfe, 0x06, -1, -1, -1, 0x06, 0x73, -1, -1, -1, 0x0a, 0x25,
+        0x80, -1, -1, -1, 0x04, 0x6f, -1, -1, -1, 0x0a, 0x2a];
+    need(image.rows[6] <= 0x10000, "too many methods");
+    for (var i = 1; i <= image.rows[6]; i++) {
+        var method = image.methods[i], type = image.types[method.owner];
+        if (method.owner == 1 && DotNet.stringIs(method.name, ".cctor") &&
+            DotNet.signature(method.sig, [0, 0, 1])) {
+            need(cctor == null, "duplicate module initializer");
+            cctor = method;
+        }
+        if (DotNet.stringIs(type.ns, "Costura") && DotNet.stringIs(type.name, "AssemblyLoader") &&
+            DotNet.stringIs(method.name, "Attach") && DotNet.signature(method.sig, [0, 1, 1, 2]) &&
+            !method.extra && DotNet.match(method, pattern)) {
+            need(!attach, "duplicate attachment method");
+            attach = i;
+        }
+    }
+    need(attach && cctor != null, "unsupported Costura loader");
+    var site = null;
+    for (var j = 1; j < cctor.il.length; j++) {
+        var instruction = cctor.il[j], argument = cctor.il[j - 1];
+        if (instruction.op == 0x28 && instruction.value == 0x06000000 + attach) {
+            var value = DotNet.integer(cctor, argument);
+            need((value == 0 || value == 1) && argument.at + argument.width == instruction.at,
+                "unsupported attachment argument");
+            need(site == null, "multiple attachment calls");
+            DotNet.safeSpan(cctor, argument.at, instruction.at + instruction.width);
+            site = { at: cctor.code + argument.at, size: argument.width + instruction.width };
+        }
+    }
+    need(site != null, "automatic attachment is not installed");
+    return site;
+}
+
+// Start the target-specific workflow.
+function init() {
+    var directory = DEBUGGER.getOption("OUTDIR"), mainName = DEBUGGER.getOption("OUTFILE");
+    var maximum = DEBUGGER.getOption("MAX_OUTPUT");
+    need(typeof directory == "string" && directory.length > 0, "OUTDIR must be a nonempty string");
+    safeName(mainName);
+    need(typeof maximum == "number" && maximum > 0 && maximum <= 0x10000000 &&
+        maximum == Math.floor(maximum), "invalid MAX_OUTPUT");
+    var image = DotNet.open(true), site = registration(image), resources = DotNet.resources();
+    var files = [], symbols = [], names = [], total = Binary.size();
+    need(total <= maximum, "main image exceeds MAX_OUTPUT");
+    for (var i = 0; i < resources.length; i++) {
+        var resource = resources[i], key = lower(resource.name);
+        if (key.substr(0, 7) != "costura" || key == "costura.metadata") continue;
+        need(key.substr(0, 8) == "costura.", "native Costura resources are unsupported");
+        need(resource.implementation == 0, "external resource is unsupported");
+        var compressed = key.substr(key.length - 11) == ".compressed";
+        if (compressed) key = key.substr(0, key.length - 11);
+        var bytes = Binary.slice(resource.offset, resource.size);
+        need(bytes != null, "cannot read dependency resource");
+        if (compressed) bytes = bytes.decompressDeflate(maximum - total);
+        need(bytes != null && bytes.size() > 0 && bytes.size() <= maximum - total, "invalid or oversized dependency");
+        total += bytes.size();
+        if (key.substr(key.length - 4) == ".pdb") {
+            symbols.push({ key: key.substr(0, key.length - 4), bytes: bytes });
+            continue;
+        }
+        need(key.substr(key.length - 4) == ".dll", "unsupported Costura resource kind");
+        var assembly = bytes.assemblyInfo();
+        need(assembly != null, "dependency is not a managed assembly");
+        var fileName = safeName(assembly.name) + ".dll";
+        if (assembly.culture.length > 0) fileName = safeName(assembly.culture) + "/" + fileName;
+        append(files, fileName, bytes);
+        names.push({ key: key.substr(0, key.length - 4), file: fileName.substr(0, fileName.length - 4) });
+    }
+    need(files.length > 0, "no managed Costura dependencies");
+    for (i = 0; i < symbols.length; i++) {
+        var found = false;
+        for (var j = 0; j < names.length; j++) {
+            if (symbols[i].key == names[j].key) {
+                append(files, names[j].file + ".pdb", symbols[i].bytes);
+                found = true;
+                break;
+            }
+        }
+        need(found, "symbol resource has no matching managed assembly");
+    }
+    var main = Binary.copy();
+    need(main != null, "cannot copy main image");
+    for (i = 0; i < site.size; i++) need(main.write(site.at + i, 0, 1), "cannot disable resolver attachment");
+    append(files, mainName, main);
+    for (i = 0; i < files.length; i++) {
+        need(files[i].bytes.saveTo(directory, files[i].name), "cannot save " + files[i].name);
+    }
+    DEBUGGER.log("wrote " + files.length + " files to " + directory + "; automatic Costura resolver disabled; unused helpers/resources retained");
+}

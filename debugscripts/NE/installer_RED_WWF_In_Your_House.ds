@@ -1,0 +1,84 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name: "Win16 WWF In Your House 1.00 CD installer", version: "1.0.0" };
+}
+
+function getDescription() {
+    return "Runs the original WWF In Your House wINSTALL wizard for a full installation on a guest D: drive.";
+}
+
+function getDefaultOptions() {
+    return 'REQUIRE_PROGRAM_GROUP=true; MAX_BATCHES=300;';
+}
+
+function match(dialog, caption, fragment) {
+    return dialog && dialog.caption === caption && dialog.controls.some(function (item) {
+        return item.visible && item.classAtom === 0x82 && item.text.indexOf(fragment) >= 0;
+    });
+}
+
+function press(dialog, id, label) {
+    return dialog.controls.some(function (item) {
+        return item.visible && item.enabled && item.classAtom === 0x80 && item.id === id && item.text === label;
+    }) && GUEST.click(id);
+}
+
+function init() {
+    var required = DEBUGGER.getOption("REQUIRE_PROGRAM_GROUP");
+    var batches = DEBUGGER.getOption("MAX_BATCHES");
+    if (typeof required !== "boolean" || typeof batches !== "number" || batches % 1 || batches < 1 || batches > 1000)
+        throw "Expected a Boolean REQUIRE_PROGRAM_GROUP and an integer MAX_BATCHES from 1 to 1000";
+    var steps = [
+        ["wINSTALL Message", "This program will install WWF In Your House Version 1.00"],
+        ["wINSTALL Message", "Your system has the following..."],
+        ["Select Options:", "requirements for WWF In Your House.", "Yes"],
+        ["wINSTALL Message", "can be installed three seperate ways"],
+        ["Select Group(s):", "Please select an installation type.", "FULL INSTALL"],
+        ["Select Drive:", "Which disk drive do you wish to use for WWF In Your House?", "Drive D:"],
+        ["Which subdirectory ([Enter] = \\ACCLAIM\\WWFIYH)", "will be installed to the \\ACCLAIM\\WWFIYH subdirectory."],
+        ["Select Options:", "You have selected to do a FULL installation of WWF In Your House", "CONTINUE"],
+        ["wINSTALL Message", "will now be installed to your"]
+    ];
+    var stage = 0, acknowledgedMissing = false, acknowledgedFinish = false, acknowledgedExit = false;
+    for (var batch = 0; batch < batches; ++batch) {
+        var state = GUEST.run(25000000);
+        if (state === "exited") {
+            if (stage !== steps.length || !acknowledgedFinish || !acknowledgedExit || GUEST.exitCode() !== 0)
+                throw "WWF installer ended at stage " + stage + " with status " + GUEST.exitCode();
+            return;
+        }
+        if (state === "running") continue;
+        if (state !== "waiting") throw "Unexpected WWF guest state " + state;
+        var dialog = GUEST.resourceDialog();
+        if (stage < steps.length && match(dialog, steps[stage][0], steps[stage][1])) {
+            if (stage === 6 && !dialog.controls.some(function (item) {
+                return item.visible && item.enabled && item.id === 1002 && item.classAtom === 0x81 &&
+                    item.text === "\\ACCLAIM\\WWFIYH";
+            })) throw "WWF destination differs from the native default";
+            if (steps[stage][2] && !GUEST.select(1001, steps[stage][2])) throw "Cannot select WWF option " + steps[stage][2];
+            if (!press(dialog, 1, "&Ok")) throw "Cannot advance WWF at " + dialog.caption;
+            ++stage;
+            continue;
+        }
+        if (stage === steps.length && !required && !acknowledgedMissing &&
+            match(dialog, "wINSTALL Error", "Program Manager not present") && press(dialog, 1, "&Ok")) {
+            acknowledgedMissing = true;
+            continue;
+        }
+        if (stage === steps.length && !acknowledgedFinish && dialog && dialog.controls.some(function (item) {
+            return item.visible && item.classAtom === 0x82 && item.text.indexOf("Installation Complete!") >= 0;
+        }) && press(dialog, 1, "&Ok")) {
+            acknowledgedFinish = true;
+            continue;
+        }
+        if (acknowledgedFinish && !acknowledgedExit &&
+            match(dialog, "wINSTALL Exiting", "This installation program will now exit.") && press(dialog, 1, "&Ok")) {
+            acknowledgedExit = true;
+            continue;
+        }
+        throw "WWF installer paused at " + JSON.stringify(dialog || GUEST.dialog());
+    }
+    throw "WWF installer exceeded MAX_BATCHES";
+}

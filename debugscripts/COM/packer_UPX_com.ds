@@ -1,0 +1,173 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Execute the classic UPX dos/com NRV2B-16 loader, then save the original
+ * COM bytes without its PSP. Modern 22-byte UPX headers provide the exact
+ * original length. Validate the filtered image at the decoder's end marker,
+ * then let the real call/jump filter finish before the return to CS:0100.
+ * Source layouts: UPX p_com.cpp and stub/src/i086-dos16.com.S (4.2.4).
+ */
+var OUTFILE = "unpacked.com", MAX_IMAGE_SIZE = 0xff00;
+var originalLength = 0, compressedLength = 0, headerOffset = 0, filterId = 0;
+var uncompressedAdler = 0, compressedOffset = 0, decoderOffset = 0;
+var copyDestination = 0, decoderLength = 0, packedEntry = 0;
+var decoderWatch = 0, markerHits = 0, rebuilt = false;
+
+function getScriptInfo() {
+    return { name:  "UPX (MS-DOS COM)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported UPX MS-DOS COM programs and saves the original program bytes without the PSP.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.com"; MAX_IMAGE_SIZE=0xff00;';
+}
+
+function fileValue(offset, width) {
+    if (offset < 0 || width < 1 || offset > Binary.size() - width)
+        throw "UPX COM metadata exceeds the input file";
+    var value = 0, multiplier = 1, i = 0;
+    while (i < width) {
+        value += Binary.readU8(offset + i) * multiplier;
+        multiplier *= 256;
+        i++;
+    }
+    return value;
+}
+
+function requireByte(offset, expected) {
+    if (fileValue(offset, 1) != expected) throw "unsupported UPX COM loader layout";
+}
+
+function adlerFile(offset, length) {
+    var a = 1, b = 0, i = 0;
+    while (i < length) {
+        a = (a + fileValue(offset + i, 1)) % 65521;
+        b = (b + a) % 65521;
+        i++;
+    }
+    return b * 65536 + a;
+}
+
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof MAX_IMAGE_SIZE != "number" || MAX_IMAGE_SIZE % 1 || MAX_IMAGE_SIZE < 1024 || MAX_IMAGE_SIZE > 65280)
+        throw "MAX_IMAGE_SIZE must be an integer from 1024 to 65280";
+    if (Binary.size() < 64 || Binary.size() > MAX_IMAGE_SIZE) throw "unsupported UPX COM file size";
+
+    requireByte(0, 0x81); requireByte(1, 0xfc);
+    requireByte(4, 0x77); requireByte(5, 2); requireByte(6, 0xcd); requireByte(7, 0x20);
+    requireByte(8, 0xb9); requireByte(11, 0xbe); requireByte(14, 0xbf);
+    var fixed = [0xbb, 0, 0x80, 0xfd, 0xf3, 0xa4, 0xfc, 0x87, 0xf7, 0x83, 0xee];
+    var i = 0;
+    while (i < fixed.length) { requireByte(17 + i, fixed[i]); i++; }
+    if (fileValue(9, 2) != Binary.size() || fileValue(12, 2) != Binary.size() + 256)
+        throw "UPX COM copy bounds do not match the packed file";
+    copyDestination = fileValue(15, 2);
+    var stackReserve = fileValue(2, 2) - copyDestination;
+    if (stackReserve != 0x60 && stackReserve != 0x56) throw "unsupported UPX COM stack reserve";
+
+    var cursor = 29;
+    if (fileValue(cursor, 2) == 0xed19) cursor += 2; /* optional sbb bp,bp */
+    requireByte(cursor, 0x57); cursor++;
+    var filterReturn = fileValue(cursor, 1) == 0x57;
+    if (filterReturn) cursor++;
+    requireByte(cursor, 0xe9);
+    headerOffset = cursor + 3;
+    if (headerOffset + 22 >= 128 || fileValue(headerOffset, 4) != 0x21585055)
+        throw "missing modern UPX COM pack header";
+    var version = fileValue(headerOffset + 4, 1);
+    if (version < 10 || version > 13 || fileValue(headerOffset + 5, 1) != 1 ||
+        fileValue(headerOffset + 6, 1) != 4)
+        throw "unsupported UPX COM header version, format or compression method";
+    var sum = 0;
+    i = 4;
+    while (i < 21) { sum += fileValue(headerOffset + i, 1); i++; }
+    if (sum % 251 != fileValue(headerOffset + 21, 1)) throw "invalid UPX COM header checksum";
+    originalLength = fileValue(headerOffset + 16, 2);
+    compressedLength = fileValue(headerOffset + 18, 2);
+    filterId = fileValue(headerOffset + 20, 1);
+    uncompressedAdler = fileValue(headerOffset + 8, 4);
+    if (originalLength < 1024 || originalLength > MAX_IMAGE_SIZE || Binary.size() >= originalLength ||
+        compressedLength < 2 || compressedLength >= originalLength || filterId > 6 || filterReturn != (filterId != 0))
+        throw "invalid UPX COM original length, compressed length or filter";
+
+    compressedOffset = headerOffset + 22;
+    decoderOffset = compressedOffset + compressedLength;
+    decoderLength = Binary.size() - decoderOffset;
+    if (decoderLength < 32 || decoderLength >= 256 ||
+        copyDestination < 256 + originalLength + decoderLength || copyDestination + stackReserve > 65534 ||
+        fileValue(28, 1) != (256 - compressedOffset) % 256)
+        throw "invalid UPX COM decoder relocation bounds";
+    var displacement = fileValue(cursor + 1, 2);
+    if (displacement >= 32768) displacement -= 65536;
+    if ((256 + headerOffset + displacement + 65536) % 65536 != copyDestination - decoderLength + 1)
+        throw "UPX COM initial transfer does not target the relocated decoder";
+
+    /* The NRV2B-16 marker is JCXZ immediately after call getbit_cx. Its zero
+     * value denotes the end of the stream, before any optional unfilter. */
+    requireByte(decoderOffset, 0xa4); requireByte(decoderOffset + 1, 0xe8);
+    requireByte(decoderOffset + 4, 0x72); requireByte(decoderOffset + 5, 0xfa);
+    requireByte(decoderOffset + 6, 0x41); requireByte(decoderOffset + 7, 0xe8);
+    requireByte(decoderOffset + 10, 0xe3); requireByte(decoderOffset + 12, 0x73);
+    requireByte(decoderOffset + 14, 0x83); requireByte(decoderOffset + 15, 0xe9); requireByte(decoderOffset + 16, 3);
+    var doneDisplacement = fileValue(decoderOffset + 11, 1);
+    if (doneDisplacement >= 128) doneDisplacement -= 256;
+    var done = decoderOffset + 12 + doneDisplacement;
+    if (done < decoderOffset || done >= Binary.size()) throw "UPX COM end marker targets outside the decoder";
+    if (!filterId) requireByte(done, 0xc3);
+    else if (filterId % 3 == 0) requireByte(done, 0x5e);
+    else { requireByte(done, 0xb0); requireByte(done + 1, filterId % 3 == 1 ? 0xe8 : 0xe9); requireByte(done + 2, 0x5f); }
+    if (adlerFile(compressedOffset, compressedLength) != fileValue(headerOffset + 12, 4))
+        throw "invalid UPX COM compressed-data checksum";
+
+    DEBUGGER.onExit(targetExited);
+    DEBUGGER.create(onCreate);
+}
+
+function onCreate() { DEBUGGER.setEntryPointBreakpoint(onEntry); }
+
+function onEntry() {
+    packedEntry = DEBUGGER.ip();
+    if (packedEntry < 256 || packedEntry % 16 || packedEntry + 65280 > 1048576 ||
+        DEBUGGER.findSignature("81 FC ?? ?? 77 02 CD 20", packedEntry, 8) != packedEntry)
+        throw "unsupported COM entry mapping";
+    var marker = packedEntry - 256 + copyDestination - decoderLength + 10;
+    decoderWatch = DEBUGGER.setHardwareBreakpoint(marker, atEndMarker);
+}
+
+function atEndMarker() {
+    markerHits++;
+    if (markerHits > originalLength) throw "UPX COM end marker exceeded its iteration bound";
+    if ((DEBUGGER.reg("cx") & 65535) != 0) return;
+    if ((DEBUGGER.reg("di") & 65535) != (256 + originalLength) % 65536)
+        throw "UPX COM decompressed length does not match its header";
+    var filtered = DEBUGGER.dump(packedEntry, originalLength);
+    if (filtered == null || filtered.size() != originalLength) throw "cannot read the complete decompressed COM image";
+    var a = 1, b = 0, i = 0;
+    while (i < originalLength) {
+        a = (a + filtered.read(i, 1)) % 65521;
+        b = (b + a) % 65521;
+        i++;
+    }
+    if (b * 65536 + a != uncompressedAdler) throw "invalid UPX COM decompressed-data checksum";
+    DEBUGGER.removeBreakpoint(decoderWatch);
+    DEBUGGER.setHardwareBreakpoint(packedEntry, atOriginalEntry, 1);
+}
+
+function atOriginalEntry() {
+    var output = DEBUGGER.dump(packedEntry, originalLength);
+    if (output == null || output.size() != originalLength || !output.save(OUTFILE))
+        throw "cannot save the complete unpacked COM image";
+    rebuilt = true;
+    DEBUGGER.log("wrote " + OUTFILE + " (" + originalLength + " bytes), OEP=" + hex(DEBUGGER.ip()));
+    DEBUGGER.stop();
+}
+
+function targetExited() {
+    if (!rebuilt) throw "UPX COM target exited before saving its original image";
+}

@@ -1,0 +1,239 @@
+// Author: hors <horsicq@gmail.com>
+/* Static inverse of the verified CliSecure 3.2 and native-wrapped 4.5 profiles.
+ * No protected entry point, native runtime DLL or external CLR is executed. */
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "CliSecure .NET method restorer", version: "1.0.0" };
+}
+function getDescription() {
+    return "Restores CliSecure 3.2 relocated CIL and XOR strings, or the tested 4.5 hidden CLI and XOR method bodies; removes the verified 3.2 native initializer and rebuilds the 4.5 CLR bootstrap with a base relocation. Preserves obfuscated names and unused protector bytes.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; DECRYPT_STRINGS=true; MAX_IMAGE=0x10000000;';
+}
+function need(ok, message) { if (!ok) throw "CliSecure: " + message; }
+function put(bytes, at, value, width) { need(bytes.write(at, value, width), "output write failed"); }
+function ascii(bytes, at, value) {
+    for (var i = 0; i < value.length; i++) put(bytes, at + i, value.charCodeAt(i), 1);
+    put(bytes, at + value.length, 0, 1);
+}
+function span(bytes, at, count) {
+    need(at >= 0 && count >= 0 && at <= bytes.size() && count <= bytes.size() - at, "file extent exceeds input");
+}
+function requireUnsigned(image) {
+    var dirs = image.opt + (DotNet.read(image.opt, 2) == 0x20b ? 0x70 : 0x60);
+    need(!(DotNet.read(image.cli + 0x10, 4) & 8) && DotNet.read(image.cli + 0x20, 4) == 0 && DotNet.read(image.cli + 0x24, 4) == 0 &&
+        image.rows[32] == 1 && !(DotNet.read(DotNet.row(32, 1) + 0x0c, 4) & 1) &&
+        DotNet.read(dirs + 0x20, 4) == 0 && DotNet.read(dirs + 0x24, 4) == 0,
+        "signed, delay-signed or certificate-bearing input is unsupported");
+}
+function clrDirectory(bytes) {
+    need(bytes.size() >= 0x100 && bytes.read(0, 2) == 0x5a4d, "expected a PE image");
+    var pe = bytes.read(0x3c, 4); span(bytes, pe, 0xf8);
+    need(bytes.read(pe, 4) == 0x4550 && bytes.read(pe + 4, 2) == 0x14c &&
+        bytes.read(pe + 20, 2) >= 0xe0 && bytes.read(pe + 24, 2) == 0x10b,
+        "only PE32 i386 profiles are supported");
+    var opt = pe + 24, dirs = opt + 96;
+    need(bytes.read(opt + 92, 4) == 0x10, "unsupported PE directories");
+    var hidden = bytes.read(dirs + 14 * 8, 4) == 0;
+    if (hidden) {
+        need(bytes.read(dirs + 14 * 8 + 4, 4) == 0 && bytes.read(dirs + 6 * 8, 4) != 0 &&
+            bytes.read(dirs + 6 * 8 + 4, 4) == 0x48, "hidden CLI directory profile not found");
+        put(bytes, dirs + 14 * 8, bytes.read(dirs + 6 * 8, 4), 4);
+        put(bytes, dirs + 14 * 8 + 4, 0x48, 4);
+        put(bytes, dirs + 6 * 8, 0, 8);
+    }
+    return hidden;
+}
+function importMethod(image, moduleName, importName) {
+    var result = 0, stringWidth = image.stringWidth;
+    for (var i = 1; i <= image.rows[28]; i++) {
+        var at = DotNet.row(28, i), scope = DotNet.read(at + 2 + DotNet.coded(1, [4, 6]) + stringWidth, DotNet.idx(26));
+        if (!scope || scope > image.rows[26]) continue;
+        var name = DotNet.read(at + 2 + DotNet.coded(1, [4, 6]), stringWidth);
+        var mod = DotNet.read(DotNet.row(26, scope), stringWidth);
+        if (!DotNet.stringIs(mod, moduleName) || !DotNet.stringIs(name, importName)) continue;
+        var forwarded = DotNet.read(at + 2, DotNet.coded(1, [4, 6]));
+        need((forwarded & 1) == 1 && forwarded > 1 && !result, "ambiguous native initializer import");
+        result = Math.floor(forwarded / 2);
+        need(result <= image.rows[6] && (image.methods[result].flags & 0x2010) == 0x2010 &&
+            DotNet.signature(image.methods[result].sig, [0, 1, 1, 0x18]), "unexpected native initializer signature");
+    }
+    need(result, "native initializer import missing"); return result;
+}
+function disconnectInitializer(image, output, recovered) {
+    var init32 = importMethod(image, "CliSecureRd.dll", "_Initialize");
+    var init64 = importMethod(image, "CliSecureRd64.dll", "_Initialize64");
+    need(image.rows[28] == 2, "unexpected native imports in the 3.2 profile");
+    var pattern = [0x7e,-1,-1,-1,-1,0x17,0xfe,1,0x2d,0x4b,0x73,-1,-1,-1,-1,0x25,0x6f,-1,-1,-1,-1,0x17,0x30,2,0x26,0x2a,0x16,0x6f,-1,-1,-1,-1,0x6f,-1,-1,-1,-1,0x6f,-1,-1,-1,-1,0x0a,0x28,-1,-1,-1,-1,0x1a,0xfe,1,0x2c,0x0e,0x12,0,0x28,-1,-1,-1,-1,0x28,-1,-1,-1,-1,0x2b,0x0c,0x12,0,0x28,-1,-1,-1,-1,0x28,-1,-1,-1,-1,0x17,0x80,-1,-1,-1,-1,0x2a];
+    var helper = null;
+    for (var i = 1; i <= image.rows[6]; i++) {
+        var m = image.methods[i];
+        if (m.rva && !m.extra && (m.flags & 0x10) && DotNet.signature(m.sig, [0, 0, 1]) && DotNet.match(m, pattern)) {
+            need(helper == null, "ambiguous runtime initializer"); helper = m;
+        }
+    }
+    need(helper != null && !recovered[helper.rid], "verified native runtime initializer missing");
+    need(DotNet.codeRead(helper, 61, 4) == 0x06000000 + init32 && DotNet.codeRead(helper, 75, 4) == 0x06000000 + init64,
+        "initializer calls do not match the native imports");
+    var members = [[11,"System.Diagnostics","StackTrace",".ctor"],[17,"System.Diagnostics","StackTrace","get_FrameCount"],
+        [28,"System.Diagnostics","StackTrace","GetFrame"],[33,"System.Diagnostics","StackFrame","GetMethod"],
+        [38,"System.Reflection","MethodBase","get_MethodHandle"],[44,"System","IntPtr","get_Size"],
+        [56,"System","RuntimeMethodHandle","get_Value"],[70,"System","RuntimeMethodHandle","get_Value"]];
+    for (i = 0; i < members.length; i++) {
+        var x = members[i]; need(DotNet.memberIs(DotNet.codeRead(helper, x[0], 4), x[1], x[2], x[3]), "unexpected runtime initializer member");
+    }
+    var guard = DotNet.codeRead(helper, 1, 4), field = DotNet.fieldToken(guard);
+    need(DotNet.codeRead(helper, 81, 4) == guard && image.fields[field].owner == helper.owner &&
+        DotNet.signature(image.fields[field].sig, [6, 2]), "unexpected initializer guard");
+    var count = 0;
+    for (i = 1; i <= image.rows[6]; i++) {
+        m = image.methods[i];
+        for (var j = 0; j < m.il.length; j++) {
+            x = m.il[j];
+            if (x.value != 0x06000000 + helper.rid || (x.op != 0x28 && x.op != 0xfe06 && x.op != 0x73 && x.op != 0x6f && x.op != 0x27)) continue;
+            need(x.op == 0x28 && x.at == 0 && DotNet.stringIs(m.name, ".cctor") && DotNet.signature(m.sig, [0, 0, 1]) &&
+                !m.extra && (recovered[i] || DotNet.match(m, [0x28,-1,-1,-1,-1,0x2a])), "unsupported reference to the native initializer");
+            DotNet.safeSpan(m, 0, 5);
+            for (var k = 0; k < 5; k++) put(output, m.code + k, 0, 1);
+            count++;
+        }
+    }
+    need(count > 0, "native initializer was not registered"); return count;
+}
+function decryptStrings(image, output) {
+    var pattern = [0x73,-1,-1,-1,-1,0x0a,0x16,0x0b,0x2b,0x1d,6,2,7,0x6f,-1,-1,-1,-1,0x20,0xff,0,0,0,0x61,0x28,-1,-1,-1,-1,0x6f,-1,-1,-1,-1,0x26,7,0x17,0x58,0x0b,7,2,0x6f,-1,-1,-1,-1,0xfe,4,0x0d,9,0x2d,0xd6,6,0x6f,-1,-1,-1,-1,0x0c,8,0x2a];
+    var decoder = null, i, j, m;
+    for (i = 1; i <= image.rows[6]; i++) {
+        m = image.methods[i];
+        if (m.rva && (m.flags & 0x10) && !m.extra && DotNet.signature(m.sig, [0, 1, 0x0e, 0x0e]) && DotNet.match(m, pattern)) {
+            need(decoder == null, "ambiguous string decoder"); decoder = m;
+        }
+    }
+    need(decoder != null, "supported XOR string decoder missing");
+    var members = [[1,"System.Text","StringBuilder",".ctor"],[14,"System","String","get_Chars"],
+        [25,"System","Convert","ToChar"],[30,"System.Text","StringBuilder","Append"],
+        [42,"System","String","get_Length"],[54,"System","Object","ToString"]];
+    for (i = 0; i < members.length; i++) {
+        var x = members[i]; need(DotNet.memberIs(DotNet.codeRead(decoder, x[0], 4), x[1], x[2], x[3]), "unexpected XOR decoder member");
+    }
+    var encrypted = {}, raw = {}, sites = [], strings = 0;
+    for (i = 1; i <= image.rows[6]; i++) {
+        m = image.methods[i];
+        for (j = 0; j < m.il.length; j++) {
+            var ins = m.il[j], next = j + 1 < m.il.length ? m.il[j + 1] : null;
+            if (ins.op == 0x72) {
+                var key = "s" + ins.value;
+                if (next != null && next.op == 0x28 && next.value == 0x06000000 + decoder.rid) {
+                    DotNet.safeSpan(m, ins.at, next.at + next.width);
+                    encrypted[key] = ins.value; sites.push(m.code + next.at);
+                } else raw[key] = true;
+            } else if (ins.value == 0x06000000 + decoder.rid &&
+                (ins.op == 0x28 || ins.op == 0x6f || ins.op == 0xfe06 || ins.op == 0x27)) {
+                need(j > 0 && m.il[j - 1].op == 0x72, "nonconstant string decoder argument is unsupported");
+            }
+        }
+    }
+    need(sites.length > 0, "no constant string decoder calls");
+    for (var key in encrypted) {
+        need(!raw[key], "encrypted user string also has a plaintext reference");
+        var token = encrypted[key], units = DotNet.userUnits(token), at = image.usHeap.at + token % 0x1000000;
+        var extent = DotNet.compressed(at, image.usHeap.at + image.usHeap.size), special = 0;
+        need(extent.value == units.length * 2 + 1, "unexpected user string size");
+        for (j = 0; j < units.length; j++) {
+            var ch = units[j] ^ 0xff, low = ch & 0xff;
+            put(output, at + extent.size + j * 2, ch, 2);
+            if (ch > 0xff || (low >= 1 && low <= 8) || (low >= 0x0e && low <= 0x1f) || low == 0x27 || low == 0x2d || low == 0x7f) special = 1;
+        }
+        put(output, at + extent.size + units.length * 2, special, 1); strings++;
+    }
+    for (i = 0; i < sites.length; i++) for (j = 0; j < 5; j++) put(output, sites[i] + j, 0, 1);
+    return { strings: strings, calls: sites.length };
+}
+function managedBootstrap(output, image, maximum) {
+    need(image.rows[28] == 0, "native P/Invoke methods are unsupported in the 4.5 profile");
+    var pe = output.read(0x3c, 4), opt = pe + 24, dirs = opt + 96;
+    var n = output.read(pe + 6, 2), table = opt + output.read(pe + 20, 2);
+    var fileAlign = image.fileAlign, sectionAlign = image.sectionAlign, end = 0, rawEnd = 0, firstRaw = maximum;
+    need(n > 0 && n < 0x60 && table + (n + 1) * 40 <= output.read(opt + 60, 4), "no room for CLR section header");
+    for (var i = 0; i < n; i++) {
+        var at = table + i * 40, size = output.read(at + 8, 4), rva = output.read(at + 12, 4);
+        var rawSize = output.read(at + 16, 4), raw = output.read(at + 20, 4);
+        span(output, raw, rawSize); if (rawSize && raw < firstRaw) firstRaw = raw;
+        var mapped = size > rawSize ? size : rawSize;
+        need(rva <= maximum && mapped <= maximum - rva, "section image exceeds bound");
+        if (rva + mapped > end) end = rva + mapped;
+        if (raw + rawSize > rawEnd) rawEnd = raw + rawSize;
+    }
+    need(rawEnd == output.size() && table + (n + 1) * 40 <= firstRaw, "unsupported overlay or section headers");
+    for (i = 0; i < 40; i++) need(output.read(table + n * 40 + i, 1) == 0, "new section header is occupied");
+    var va = DotNet.align(end, sectionAlign), raw = DotNet.align(output.size(), fileAlign), amount = DotNet.align(0x100, fileAlign);
+    need(va <= maximum - 0x100 && raw <= maximum - amount && output.resize(raw + amount), "new CLR section exceeds MAX_IMAGE");
+    var base = output.read(opt + 28, 4); need(base <= 0xffffffff - va - 0x68, "CLR bootstrap VA overflows");
+    at = table + n * 40; ascii(output, at, ".clrfix");
+    put(output, at + 8, 0x100, 4); put(output, at + 12, va, 4);
+    put(output, at + 16, amount, 4); put(output, at + 20, raw, 4); put(output, at + 36, 0xe0000060, 4);
+    put(output, raw, 0x25ff, 2); put(output, raw + 2, base + va + 0x68, 4);
+    put(output, raw + 0x20, va + 0x60, 4); put(output, raw + 0x2c, va + 0x90, 4); put(output, raw + 0x30, va + 0x68, 4);
+    put(output, raw + 0x60, va + 0x80, 4); put(output, raw + 0x68, va + 0x80, 4);
+    ascii(output, raw + 0x82, "_CorExeMain"); ascii(output, raw + 0x90, "mscoree.dll");
+    put(output, raw + 0xb0, va - va % 0x1000, 4); put(output, raw + 0xb4, 0x0c, 4);
+    put(output, raw + 0xb8, 0x3000 + (va + 2) % 0x1000, 2);
+    put(output, pe + 6, n + 1, 2); put(output, pe + 22, output.read(pe + 22, 2) & 0xdffe, 2);
+    put(output, opt + 4, output.read(opt + 4, 4) + amount, 4);
+    put(output, opt + 8, output.read(opt + 8, 4) + amount, 4);
+    put(output, opt + 16, va, 4); put(output, opt + 56, DotNet.align(va + 0x100, sectionAlign), 4); put(output, opt + 64, 0, 4);
+    var clear = [0, 3, 4, 6, 7, 8, 9, 10, 11, 13, 15];
+    for (i = 0; i < clear.length; i++) put(output, dirs + clear[i] * 8, 0, 8);
+    put(output, dirs + 8, va + 0x20, 4); put(output, dirs + 12, 0x28, 4);
+    put(output, dirs + 5 * 8, va + 0xb0, 4); put(output, dirs + 5 * 8 + 4, 0x0c, 4);
+    put(output, dirs + 12 * 8, va + 0x68, 4); put(output, dirs + 12 * 8 + 4, 8, 4);
+    put(output, image.cli + 16, output.read(image.cli + 16, 4) | 1, 4);
+}
+// Start the target-specific workflow.
+function init() {
+    var maximum = DEBUGGER.getOption("MAX_IMAGE"), outfile = DEBUGGER.getOption("OUTFILE");
+    var decrypt = DEBUGGER.getOption("DECRYPT_STRINGS");
+    need(typeof maximum == "number" && maximum == Math.floor(maximum) && maximum > 0 && maximum <= 0x10000000, "invalid MAX_IMAGE");
+    need(typeof outfile == "string" && outfile.length > 0 && typeof decrypt == "boolean", "invalid output options");
+    need(Binary.size() <= maximum, "input exceeds MAX_IMAGE");
+    var output = Binary.copy(); need(output != null, "cannot copy input");
+    var hidden = clrDirectory(output), image = DotNet.openBuffer(output);
+    requireUnsigned(image);
+    need(image.rows[0] == 1 && image.rows[6] > 0 && image.rows[6] <= 0x10000, "invalid method count");
+    var header = image.meta + image.metaSize, signature = [8,0x44,0x65,0xe1,0x8c,0x82,0x13,0x4c,0x9c,0x85,0xb4,0x17,0xda,0x51,0xad,0x25];
+    span(output, header, 0x28);
+    for (var i = 0; i < signature.length; i++) need(DotNet.read(header + i, 1) == signature[i], "supported code header missing");
+    var total = DotNet.read(header + 0x20, 4), count = DotNet.read(header + 0x24, 4), width = hidden ? 8 : 4;
+    need(count == image.rows[6] && total > 0 && total <= maximum - 0x28, "code header count or size mismatch");
+    var map = header + 0x28 + total; span(output, header, 0x28 + total + count * width);
+    var metaRva = DotNet.read(image.cli + 8, 4), recovered = {}, restored = 0, previous = 0x28;
+    for (i = 1; i <= count; i++) {
+        var relative = DotNet.read(map + (i - 1) * width, 4), m = image.methods[i];
+        if (!relative) { need(!hidden, "missing protected method offset"); continue; }
+        var amount = hidden ? DotNet.read(map + (i - 1) * width + 4, 4) : 0;
+        need(relative >= previous && relative >= 0x28 && relative < total + 0x28 &&
+            !((m.impl & 7) || (m.flags & 0x2000)), "invalid method body location or implementation");
+        if (hidden) {
+            need(amount > 0 && amount <= total + 0x28 - relative, "method body exceeds protected code range");
+            for (var j = 0; j < amount; j++) put(output, header + relative + j,
+                DotNet.read(header + relative + j, 1) ^ DotNet.read(header + 0x10 + (relative - 0x28 + j) % 0x10, 1), 1);
+            previous = relative + amount;
+        } else previous = relative + 1;
+        var rva = metaRva + image.metaSize + relative;
+        need(rva <= 0xffffffff && DotNet.rva(rva, hidden ? amount : 1) == header + relative, "protected method is not contiguous in the image");
+        put(output, DotNet.row(6, i), rva, 4); recovered[i] = true; restored++;
+    }
+    need(restored > 0, "no protected methods restored");
+    image = DotNet.openBuffer(output);
+    var disconnected = 0, strings = { strings: 0, calls: 0 };
+    if (!hidden) {
+        disconnected = disconnectInitializer(image, output, recovered);
+        if (decrypt) strings = decryptStrings(image, output);
+    } else managedBootstrap(output, image, maximum);
+    var finalImage = DotNet.openBuffer(output), info = output.assemblyInfo();
+    need(info != null && (info.flags & 1) && finalImage.rows[6] == count, "recovered managed image failed validation");
+    need(output.save(outfile), "cannot save restored executable");
+    DEBUGGER.log("wrote " + outfile + "; profile=" + (hidden ? "4.5" : "3.2") + "; restored methods=" + restored +
+        "; native initializer calls removed=" + disconnected + "; decrypted strings=" + strings.strings + "; decoder calls replaced=" + strings.calls);
+}

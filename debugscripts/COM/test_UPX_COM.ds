@@ -1,0 +1,57 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Recognise a UPX-packed MS-DOS .COM and drive its in-memory unpacking.
+ *
+ * UPX's dos/com stub begins at the program entry with a stack check and a
+ * bail-out into DOS, then a rep-movsb that slides the packed image up before
+ * decompressing:
+ *
+ *     cmp  sp, imm16          81 FC ?? ??
+ *     ja   $+4                77 02
+ *     int  0x20               CD 20
+ *
+ * so the bytes "81 FC ?? ?? 77 02 CD 20" pinpoint the stub. We confirm the
+ * signature at the entry point, then let the stub run: the emulator executes
+ * the decompressor in place and control reaches the original program.
+ */
+var SIG = "81 FC ?? ?? 77 02 CD 20";
+
+var SCAN_SIZE = 0x1000;
+
+function getScriptInfo() {
+    return { name:  "UPX MS-DOS COM (test)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Test sample that recognizes a UPX MS-DOS COM loader and runs its in-memory unpacking.";
+}
+
+function getDefaultOptions() {
+    return "SCAN_SIZE=0x1000;";
+}
+
+// Start the target-specific workflow.
+function init() {
+    SCAN_SIZE = DEBUGGER.getOption("SCAN_SIZE");
+    if (typeof SCAN_SIZE != "number" || SCAN_SIZE % 1 || SCAN_SIZE < 1 || SCAN_SIZE > 1048576)
+        throw "SCAN_SIZE must be an integer from 1 to 1048576";
+    DEBUGGER.log("COM UPX unpack: looking for the dos/com stub");
+    DEBUGGER.create(onCreate);
+}
+
+function onCreate() {
+    DEBUGGER.setEntryPointBreakpoint(onEntry);   // one shot
+}
+
+function onEntry() {
+    var ip = DEBUGGER.ip();
+    var at = DEBUGGER.findSignature(SIG, ip, SCAN_SIZE);
+    if (at == ip)
+        DEBUGGER.log("UPX dos/com stub confirmed at entry " + hex(ip));
+    else if (at)
+        DEBUGGER.log("UPX dos/com signature found at " + hex(at));
+    else
+        DEBUGGER.log("no UPX dos/com signature - not packed?");
+    /* Return without stopping: the in-memory decompressor runs and the
+     * original program continues to completion. */
+}

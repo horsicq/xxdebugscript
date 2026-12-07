@@ -1,0 +1,94 @@
+// Author: hors <horsicq@gmail.com>
+/* Tinyprog 3.x MZ wrapper: execute both decoding stages and capture only
+ * after the recognized final transfer reaches the restored MZ entry.
+ * Observe every executed SEG16 fixup before its ADD instruction, and require
+ * the real decoder terminator before marking the collection complete. */
+var OUTFILE="unpacked.exe",MAX_IMAGE_SIZE=0x90000,MAX_STUB_SIZE=0x1000,MAX_RELOCATIONS=0xffff;
+var psp=0,loadSegment=0,loadBase=0,declaredSize=0,headerSize=0,secondary=0,secondarySegment=0;
+var imageSize=0,originalEntry=0,originalCS=0,originalIP=0,originalSS=0,originalSP=0,minAlloc=0,maxAlloc=0;
+var snapshot=null,saved=false,decoded=false,relocationBreakpoint=0,fixups=[],seen={};
+function getScriptInfo() {
+    return { name: "TinyProg (MS-DOS MZ)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Executes recognized Tinyprog 3.x two-stage MZ loaders, records every applied segment fixup, and rebuilds the original MZ module at its restored entry.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_OVERLAY=false;MAX_IMAGE_SIZE=0x90000;MAX_STUB_SIZE=0x1000;MAX_RELOCATIONS=0xffff;';
+}
+function integer(v,lo,hi,name){if(typeof v!="number" || v%1 || v<lo || v>hi)throw name+" must be an integer from "+lo+" to "+hi;}
+function fileValue(at,width){if(at<0 || at>Binary.size()-width)throw "TinyProg file metadata exceeds input";var value=0,m=1,i=0;while(i<width){value+=Binary.readU8(at+i)*m;m*=256;i++;}return value;}
+function unique(pattern,base,size){var at=DEBUGGER.findSignature(pattern,base,size);if(at==null)throw "unsupported TinyProg decoding stage";if(at+1<base+size && DEBUGGER.findSignature(pattern,at+1,base+size-at-1)!=null)throw "ambiguous TinyProg decoding stage";return at;}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_STUB_SIZE=DEBUGGER.getOption("MAX_STUB_SIZE");MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean")throw "ADD_OVERLAY must be a boolean";
+ integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");integer(MAX_STUB_SIZE,512,65536,"MAX_STUB_SIZE");integer(MAX_RELOCATIONS,0,65535,"MAX_RELOCATIONS");
+ if(Binary.size()<128 || fileValue(0,2)!=0x5a4d)throw "expected TinyProg DOS MZ wrapper";
+ var pages=fileValue(4,2),last=fileValue(2,2);headerSize=fileValue(8,2)*16;declaredSize=(pages-1)*512+(last?last:512);
+ if(!pages || last>512 || headerSize<28 || headerSize>declaredSize || declaredSize>Binary.size() || declaredSize-headerSize<256 || fileValue(6,2) || fileValue(20,4) || fileValue(26,2))throw "unsupported TinyProg packed DOS header";
+ if(fileValue(headerSize,1)!=0xe9 || fileValue(headerSize+6,4)!=0x5a5400c3)throw "unsupported TinyProg first-stage marker";
+ DEBUGGER.onExit(targetExit);DEBUGGER.create(created);
+}
+function created(){DEBUGGER.setEntryPointBreakpoint(packedEntry);}
+function targetExit(){if(!saved)throw "TinyProg target exited before original image capture";}
+function packedEntry(){
+ psp=DEBUGGER.reg("ds")&65535;loadSegment=(psp+16)&65535;loadBase=loadSegment*16;
+ if(DEBUGGER.ip()!=loadBase || DEBUGGER.reg("cs")!=loadSegment || DEBUGGER.reg("es")!=psp || loadBase+declaredSize-headerSize>0xa0000)throw "unsupported TinyProg launch mapping";
+ var transfer=unique("C4 7C 1A 26 81 7D 02 C3 00 75 ?? FF 6C 1A",loadBase,Math.min(512,declaredSize-headerSize));
+ DEBUGGER.setHardwareBreakpoint(transfer+11,firstTransfer,1);
+}
+function firstTransfer(){
+ if(DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("cs")!=loadSegment)throw "TinyProg first-stage context mismatch";
+ var si=DEBUGGER.reg("si")&65535;
+ if(si>65536-30)throw "TinyProg first-stage pointer exceeds segment";
+ var metadata=psp*16+si,offset=DEBUGGER.readU16(metadata+26);
+ secondarySegment=DEBUGGER.readU16(metadata+28);secondary=secondarySegment*16+offset;
+ if(offset || secondarySegment!=DEBUGGER.reg("es") || (DEBUGGER.reg("di")&65535)!=0 || secondary<loadBase+declaredSize-headerSize || secondary+MAX_STUB_SIZE>0xa0000)throw "invalid TinyProg decoded-stub mapping";
+ DEBUGGER.setHardwareBreakpoint(secondary,secondaryEntry,1);
+}
+function secondaryEntry(){
+ if(DEBUGGER.reg("cs")!=secondarySegment || DEBUGGER.ip()!=secondary || DEBUGGER.readU8(secondary)!=0xeb || DEBUGGER.readU32(secondary+2)!=0x5a5400c3)throw "unsupported TinyProg decoded-stub marker";
+ var prelude=secondary+2+DEBUGGER.readU8(secondary+1);
+ if(prelude<secondary+48 || prelude>secondary+128 || DEBUGGER.readU32(prelude)!=0x0e50d88c || DEBUGGER.readU8(prelude+4)!=0x1f)throw "unsupported TinyProg decoded-stub prelude";
+ /* All segment fields are relative to the PSP before the guest adds it. */
+ if(DEBUGGER.readU16(secondary+6)!=1 || DEBUGGER.readU16(secondary+10)<16 || DEBUGGER.readU16(secondary+14)<16 || DEBUGGER.readU16(secondary+16)!=0x100 || DEBUGGER.readU16(secondary+18)!=0 || DEBUGGER.readU16(secondary+26)!=16 || DEBUGGER.readU16(secondary+28)!=16)throw "TinyProg original format is not a supported MZ image";
+ originalSP=DEBUGGER.readU16(secondary+8);originalSS=DEBUGGER.readU16(secondary+10)-16;
+ originalIP=DEBUGGER.readU16(secondary+12);originalCS=DEBUGGER.readU16(secondary+14)-16;
+ imageSize=DEBUGGER.readU32(secondary+36);minAlloc=DEBUGGER.readU16(secondary+40);maxAlloc=DEBUGGER.readU16(secondary+42);
+ originalEntry=(loadSegment+originalCS)*16+originalIP;
+ if(imageSize<1 || imageSize>MAX_IMAGE_SIZE || loadBase+imageSize>secondary || maxAlloc<minAlloc || originalEntry<loadBase || originalEntry>=loadBase+imageSize || loadBase+Math.ceil(imageSize/16)*16+minAlloc*16>0xa0000)throw "invalid TinyProg original MZ metadata";
+ DEBUGGER.clearRelocations();
+ var finish=unique("AD 0E 1F 33 06 22 00 75 ?? E8 ?? ?? 5A 8E C2",secondary,MAX_STUB_SIZE);
+ var reloc=unique("1E 8C C0 8E D8 01 0F 1F EB ??",secondary,MAX_STUB_SIZE);
+ var transfer=unique("FA 8E D3 8B E7 75 01 50 8E DA 33 DB FB 2E FF 2E 0C 00",secondary,MAX_STUB_SIZE);
+ relocationBreakpoint=DEBUGGER.setHardwareBreakpoint(reloc+5,segmentFixup);
+ DEBUGGER.setHardwareBreakpoint(finish,decompressed,1);
+ DEBUGGER.setHardwareBreakpoint(transfer+13,finalTransfer,1);
+}
+function segmentFixup(){
+ if(decoded || DEBUGGER.reg("cs")!=secondarySegment || (DEBUGGER.reg("cx")&65535)!=loadSegment || fixups.length>=MAX_RELOCATIONS)throw "invalid/excessive TinyProg segment relocation";
+ var at=(DEBUGGER.reg("ds")&65535)*16+(DEBUGGER.reg("bx")&65535)-loadBase;
+ if(at<0 || at>imageSize-2 || seen["r"+at] || seen["r"+(at-1)] || seen["r"+(at+1)])throw "TinyProg segment relocation is outside the module or overlaps another word";
+ seen["r"+at]=true;fixups.push({rva:at,word:DEBUGGER.readU16(loadBase+at)});DEBUGGER.addRelocation(at,16);
+}
+function decompressed(){
+ if(decoded || DEBUGGER.reg("cs")!=secondarySegment || DEBUGGER.reg("es")*16+(DEBUGGER.reg("di")&65535)!=loadBase+imageSize)throw "TinyProg decoded MZ length differs from metadata";
+ DEBUGGER.removeBreakpoint(relocationBreakpoint);
+ var i=0;while(i<fixups.length){var f=fixups[i];if(DEBUGGER.readU16(loadBase+f.rva)!=(f.word+loadSegment)%65536)throw "TinyProg segment fixup was not applied exactly once";i++;}
+ snapshot=DEBUGGER.dump(loadBase,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot TinyProg MZ image";
+ DEBUGGER.setRelocationsComplete();decoded=true;
+}
+function finalTransfer(){
+ if(!decoded || DEBUGGER.reg("cs")!=secondarySegment || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("ss")!=loadSegment+originalSS || (DEBUGGER.reg("sp")&65535)!=originalSP || DEBUGGER.readU16(secondary+12)!=originalIP || DEBUGGER.readU16(secondary+14)!=loadSegment+originalCS)throw "TinyProg MZ final-transfer context mismatch";
+ DEBUGGER.setHardwareBreakpoint(originalEntry,saveOriginal,1);
+}
+function saveOriginal(){
+ if(!decoded || DEBUGGER.ip()!=originalEntry || DEBUGGER.reg("cs")!=loadSegment+originalCS || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("ss")!=loadSegment+originalSS || (DEBUGGER.reg("sp")&65535)!=originalSP)throw "TinyProg original MZ entry/stack was not restored";
+ var live=DEBUGGER.dump(loadBase,imageSize),i=0;if(live==null || live.size()!=imageSize)throw "cannot verify TinyProg MZ image";
+ while(i<imageSize){if(live.read(i,1)!=snapshot.read(i,1))throw "TinyProg MZ image changed after decompression";i++;}
+ var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);
+ if(output==null || !output.save(OUTFILE))throw "cannot save TinyProg MZ image";
+ saved=true;DEBUGGER.log("TinyProg wrote "+OUTFILE+" ("+imageSize+" module bytes, "+fixups.length+" segment relocations), OEP="+hex(DEBUGGER.ip()));DEBUGGER.stop();
+}

@@ -1,0 +1,68 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name: "Win16 ARC v2 F-MACROW installer", version: "1.1.0" };
+}
+
+function getDescription() {
+    return "Installs the F-MACROW payload and can create its guest Program Manager group. FINISH_WIZARD dismisses the final readme and lets Setup launch F-MACROW.";
+}
+
+function getDefaultOptions() {
+    return 'CREATE_PROGRAM_GROUP=false; PROGRAM_GROUP="F-PROT"; FINISH_WIZARD=false; MAX_INSTRUCTIONS=600000000;';
+}
+
+function control(dialog, id, type, text) {
+    return dialog.controls.some(function (item) {
+        return item.id === id && item.classAtom === type && item.visible && item.enabled &&
+            (text === undefined || item.text === text);
+    });
+}
+
+function init() {
+    var create = DEBUGGER.getOption("CREATE_PROGRAM_GROUP");
+    var group = DEBUGGER.getOption("PROGRAM_GROUP");
+    var finish = DEBUGGER.getOption("FINISH_WIZARD");
+    var budget = DEBUGGER.getOption("MAX_INSTRUCTIONS");
+    if (typeof create !== "boolean" || typeof finish !== "boolean" ||
+        typeof budget !== "number" || budget % 1 || budget < 1 || budget > 1000000000)
+        throw "Expected Boolean CREATE_PROGRAM_GROUP and FINISH_WIZARD and an integer MAX_INSTRUCTIONS from 1 to 1000000000";
+    if (typeof group !== "string" || !group.trim() || group.length > 120 || /["(),\r\n]/.test(group))
+        throw "PROGRAM_GROUP must be a nonempty Program Manager group name";
+    var stage = 0;
+    while (budget > 0) {
+        var batch = Math.min(25000000, budget);
+        budget -= batch;
+        var state = GUEST.run(batch);
+        if (state === "exited") {
+            if (stage !== 3 || GUEST.exitCode() !== 0) throw "F-MACROW ended at stage " + stage + " with status " + GUEST.exitCode();
+            return;
+        }
+        if (state === "running") continue;
+        if (state !== "waiting") throw "Unexpected ARC v2 guest state " + state;
+        var dialog = GUEST.resourceDialog();
+        if (stage === 0 && dialog && (dialog.resourceId === 100 || dialog.resourceId === 110) &&
+            control(dialog, 100, 0x81) && control(dialog, 10, 0x80) &&
+            /F-MACROW/i.test(dialog.caption) && GUEST.click(10)) {
+            stage = 1;
+            continue;
+        }
+        if (stage === 1 && dialog && dialog.resourceId === 160 && control(dialog, 100, 0x85) &&
+            control(dialog, 1, 0x80, "&Create") && control(dialog, 2, 0x80, "&Skip") &&
+            (!create || GUEST.setText(100, group)) &&
+            GUEST.click(create ? 1 : 2)) {
+            stage = 2;
+            continue;
+        }
+        if (stage === 2 && dialog && dialog.resourceId === 180 && control(dialog, 100, 0x81) &&
+            control(dialog, 2, 0x80, "Cancel")) {
+            if (!finish) return;
+            if (!GUEST.click(2)) throw "Cannot dismiss the final F-MACROW readme";
+            stage = 3;
+            continue;
+        }
+        throw "F-MACROW installer paused at " + JSON.stringify(dialog || GUEST.dialog());
+    }
+    throw "F-MACROW exceeded MAX_INSTRUCTIONS";
+}

@@ -1,0 +1,63 @@
+// Author: hors <horsicq@gmail.com>
+/* Kkrunchy 0.17/0.23 i386: execute outer arithmetic decoder/import loader,
+ * then the decoded instruction-reassembly loop and its real final JZ to OEP.
+ * No guest writes, synthetic success or filename/hash-selected address. */
+var OUTFILE="unpacked.exe",MAX_SCAN_SIZE=0x200;
+var base=0,end=0,entry=0,state=0,stage=0,payload=0,branch=0,oep=0,sp=0,ret=0,saved=false;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "Kkrunchy (Windows i386)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Executes recognized Kkrunchy 0.17/0.23 outer and reassembly loaders, validates the consumed-source final handoff, and rebuilds the PE/imports at its actual OEP.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x200;';
+}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ if(typeof OUTFILE!="string"||!OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean"||typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean")throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
+ if(typeof MAX_SCAN_SIZE!="number"||MAX_SCAN_SIZE%1||MAX_SCAN_SIZE<0x100||MAX_SCAN_SIZE>0x1000)throw "MAX_SCAN_SIZE must be an integer from 0x100 to 0x1000";
+ if(!PE.isPE()||PE.getMachine()!=0x14c||!PE.isSectionNamePresent("kkrunchy"))throw "expected an i386 Kkrunchy image";
+ DEBUGGER.onExit(function(){if(!saved)throw "Kkrunchy exited before the validated OEP was rebuilt";});
+ DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+}
+function need(a,n){if(n<1||a<base||a>end-n)throw "Kkrunchy pointer outside image";}
+function u8(a){need(a,1);return DEBUGGER.readU8(a);}
+function u32(a){need(a,4);return DEBUGGER.readU32(a);}
+function s32(v){return v>=0x80000000?v-0x100000000:v;}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();var nt=base+DEBUGGER.readU32(base+0x3c);end=base+DEBUGGER.readU32(nt+24+56);
+ if(end<=base||end-base>0x10000000||DEBUGGER.pointerSize()!=4)throw "unsupported Kkrunchy image bounds";
+ if(u8(entry)!=0xbd||u8(entry+5)!=0xc7||u8(entry+6)!=0x45||u8(entry+7)!=0)throw "unsupported Kkrunchy outer entry";
+ var variant=u8(entry+12);if(variant==0xfc){if(u8(entry+13)!=0xff||u8(entry+14)!=0x4d||u8(entry+15)!=8)throw "unsupported Kkrunchy 0.17 state";}
+ else if(variant!=0xff||u8(entry+13)!=0x4d||u8(entry+14)!=8||u8(entry+15)!=0xc6)throw "unsupported Kkrunchy 0.23 state";
+ state=u32(entry+1);need(state,0x70);need(u32(entry+8),1);
+ var p=DEBUGGER.findSignature("BF ?? ?? ?? ?? 57",entry,0x60);if(p==null)throw "missing Kkrunchy outer destination";
+ if(DEBUGGER.findSignature("BF ?? ?? ?? ?? 57",p+1,entry+0x60-p-1)!=null)throw "ambiguous Kkrunchy outer destination";
+ stage=u32(p+1);need(stage,MAX_SCAN_SIZE);if(stage<=entry)throw "unsupported Kkrunchy stage ordering";
+ sp=DEBUGGER.reg("esp");ret=DEBUGGER.readU32(sp);
+ DEBUGGER.log("Kkrunchy outer="+hex(entry)+" decoded_loader="+hex(stage));DEBUGGER.setHardwareBreakpoint(stage,decoded,1);
+}
+function decoded(){
+ if(DEBUGGER.ip()!=stage||DEBUGGER.reg("esp")!=sp||DEBUGGER.readU32(sp)!=ret||DEBUGGER.reg("ebp")!=state)throw "Kkrunchy outer frame did not complete";
+ if(u8(stage)!=0xbf||u8(stage+5)!=0x89||u8(stage+6)!=0xfb||u8(stage+7)!=0x81||u8(stage+8)!=0xeb||u32(stage+9)!=4||u8(stage+13)!=0x89||u8(stage+14)!=0x5d)throw "unrecognized Kkrunchy decoded reassembler";
+ var offset=u8(stage+15);if(offset!=0x54&&offset!=0x58)throw "unsupported Kkrunchy reassembly profile";
+ payload=u32(stage+1);need(payload,1);var cursor=stage,limit=stage+MAX_SCAN_SIZE,found=0;
+ while(cursor<=limit-9){var p=DEBUGGER.findSignature("3B 75 00 0F 84 ?? ?? ?? ??",cursor,limit-cursor);if(p==null)break;var target=p+9+s32(u32(p+5));
+  if(target>=payload&&target<end&&(target<stage||target>=limit)){if(found)throw "ambiguous Kkrunchy final source comparison";found=p;oep=target;}
+  cursor=p+1;
+ }
+ if(!found)throw "unsupported Kkrunchy final source comparison";branch=found;
+ DEBUGGER.log("Kkrunchy reassembler="+hex(stage)+" output="+hex(payload)+" final_jz="+hex(branch+3)+" OEP="+hex(oep));
+ DEBUGGER.setHardwareBreakpoint(oep,capture,1);
+}
+function capture(){
+ if(DEBUGGER.ip()!=oep||u8(branch+3)!=0x0f||u8(branch+4)!=0x84||branch+9+s32(u32(branch+5))!=oep)throw "Kkrunchy final transfer changed";
+ if(DEBUGGER.reg("esp")!=sp||DEBUGGER.readU32(sp)!=ret||DEBUGGER.reg("ebp")!=state||DEBUGGER.reg("esi")!=u32(state)||(DEBUGGER.reg("eflags")&0x40)==0)throw "Kkrunchy final source/frame condition not satisfied";
+ var dest=DEBUGGER.reg("edi");if(dest<payload||dest>end)throw "invalid Kkrunchy output extent";
+ var dump=DEBUGGER.dumpAndRebuildAsPE(oep);if(dump==null||!dump.save(OUTFILE))throw "cannot save Kkrunchy rebuilt PE";
+ saved=true;DEBUGGER.log("Kkrunchy wrote "+OUTFILE+" OEP="+hex(oep)+" decoded_end="+hex(dest)+" stack="+hex(sp));DEBUGGER.stop();
+}

@@ -1,0 +1,76 @@
+// Author: hors <horsicq@gmail.com>
+/* NoNamePacker 1.x (2005, tuts4you "UnPacMe..."): the .Prt-section stub
+ * resolves APIs via a PEB walk + in-place +1-deobfuscated name hashes
+ * (LoadLibraryA/GetProcAddress), then aPLib-style decompresses the packed
+ * sections back into the original image VAs and jumps to the real entry.
+ * Strategy (same class as Hmimys): single-step from the stub entry until
+ * EIP first enters the original largest non-executable section - that
+ * first hit is the OEP (the stub never executes there before the transfer;
+ * verified by probe: 3.5M steps, OEP 0x4271b0). */
+var base=0,entry=0,entryRva=0,steps=0;
+var tgtVa=0,tgtEnd=0,imageEnd=0,bestVs=0,outside=0;
+var OUTFILE="unpacked.exe";
+function getScriptInfo() {
+    return { name: "NoNamePacker (Windows PE32)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Traces the .Prt stub until EIP first enters the restored original image section (= OEP), then dumps the rebuilt PE.";
+}
+function getDefaultOptions() {
+    return "OUTFILE=\"unpacked.exe\"";
+}
+function bounded(v,lo,hi,n){if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;}
+function u16(a){return DEBUGGER.readU16(a);}
+function u32(a){return DEBUGGER.readU32(a);}
+// Start the target-specific workflow.
+function init() {
+ if(!PE.isPE()||PE.getMachine()!=0x14c)throw "NoNamePacker requires an x86 PE32 image";
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ if(typeof OUTFILE!="string"||!OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();entryRva=entry-base;
+ if(DEBUGGER.pointerSize()!=4)throw "NoNamePacker execution width mismatch";
+ /* stub shape: pusha; call $+5; pop ebp; sub ebp,imm; mov ecx,imm;
+  * sub ecx,imm; mov edx,ebp; add edx,imm; lea edi,[edx]; mov esi,edi;
+  * xor eax,eax; jmp rel32 - constants are per-variant, shape is stable */
+ if(DEBUGGER.findSignature("60 E8 00 00 00 00 5D 81 ED ?? ?? ?? ?? B9 ?? ?? ?? ?? 81 E9 ?? ?? ?? ?? 89 EA 81 C2 ?? ?? ?? ?? 8D 3A 89 FE 31 C0 E9",entry,0x30)!=entry)
+  throw "unsupported NoNamePacker stub shape";
+ var nt=base+u32(base+0x3c),opt=nt+24;
+ if(u16(opt)!=0x10b)throw "NoNamePacker optional-header mismatch";
+ var size=u32(opt+56);bounded(size,0x1000,0x10000000,"image size");
+ imageEnd=base+size;
+ var nsec=u16(nt+6),optsz=u16(nt+20),so=nt+24+optsz;
+ bounded(nsec,1,32,"section count");
+ /* target = largest section without IMAGE_SCN_MEM_EXECUTE that does not
+  * contain the entry (the .Prt stub section is executable) */
+ var i=0;
+ while(i<nsec){
+  var vad=u32(so+i*40+12),vsz=u32(so+i*40+8),flags=u32(so+i*40+36);
+  if(vsz>0x1000&&(flags&0x20000000)==0&&!(vad<=entryRva&&entryRva<vad+Math.max(vsz,1))){
+   if(vsz>bestVs){bestVs=vsz;tgtVa=base+vad;tgtEnd=tgtVa+vsz;}
+  }
+  i++;
+ }
+ if(!bestVs)throw "NoNamePacker: no restorable target section found";
+ DEBUGGER.log("NoNamePacker stub ok: target="+hex(tgtVa)+".."+hex(tgtEnd)+" vsz="+hex(bestVs));
+ DEBUGGER.onStep(onStep);DEBUGGER.step();
+}
+function onStep(){
+ steps++;
+ var ip=DEBUGGER.ip();
+ if(ip>=tgtVa&&ip<tgtEnd){
+  DEBUGGER.log("NoNamePacker: OEP reached after "+steps+" steps at "+hex(ip));
+  var d=DEBUGGER.dumpAndRebuildAsPE(ip);
+  d.save(OUTFILE);
+  DEBUGGER.log("NoNamePacker: dumped "+d.size()+" bytes -> "+OUTFILE);
+  DEBUGGER.stop();return;
+ }
+ /* the stub dispatches through engine API-thunk modules outside the image;
+  * tolerate that, but fail if it stays outside for too long */
+ if(ip<base||ip>=imageEnd){outside++;if(outside>50000)throw "NoNamePacker: stub ran away outside the image at "+hex(ip)+" (step "+steps+")";}
+ else outside=0;
+ if(steps>=30000000){throw "NoNamePacker: step cap reached at "+hex(ip);}
+ DEBUGGER.step();
+}

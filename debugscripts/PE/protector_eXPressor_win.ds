@@ -1,0 +1,130 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute an eXPressor-protected Windows PE32 image and rebuild it at
+ * the original entry. Two flavors exist in the collection:
+ *
+ *   - 1.2.0 / 1.3.0.1 (`.ex_cod` present): the stub and the OEP live in
+ *     the same `.data` section, and the payload code section is `.ex_cod`.
+ *     Rule: dump at the first in-image PC outside the entry-point's
+ *     section (i.e. the first execution entering .ex_cod/.ex_rsc).
+ *
+ *   - 1.5.0.1 / 1.6.0.1 (`.code` present, no `.ex_cod`): the stub moves
+ *     into a VirtualAlloc staging region below 0x2000000 (obfuscated
+ *     sleds, import resolution) and returns into the image; the first
+ *     section it returns to still contains obfuscated sled code, and the
+ *     real OEP is reached only when execution crosses into a different
+ *     image section. Rule: once PC has visited the low staging region,
+ *     remember the section of the first in-image return and dump at the
+ *     first PC in any OTHER image section.
+ *
+ * Outside-image PCs below 0x2000000 are the staging region (ignored);
+ * PCs at 0x2000000+ count toward MAX_EXT as a loop tripwire. Output is
+ * unpacked.exe in the host working directory; use external scratch. */
+var OUTFILE = "unpacked.exe", MAX_STEPS = 0x8000000, MAX_EXT = 0x40000;
+var MAX_IMAGE_SIZE = 0x10000000;
+var base = 0, imageEnd = 0, entry = 0;
+var mode = "", epSecStart = 0, epSecEnd = 0;
+var stageSeen = false, retSecStart = 0, retSecEnd = 0;
+var saved = false, steps = 0, extCount = 0;
+
+function getScriptInfo() {
+    return { name:  "eXPressor (Windows PE32)", version: "1.3.0"};
+}
+function getDescription() {
+    return "Executes an eXPressor Windows PE32 stub (.ex_cod same-section or .code staging flavor) and rebuilds the restored PE image at its original entry.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_STEPS=0x8000000; MAX_EXT=0x40000; MAX_IMAGE_SIZE=0x10000000;';
+}
+function bounded(value, low, high, name) {
+    if (typeof value != "number" || value % 1 || value < low || value > high) throw "invalid " + name;
+}
+function sectionOf(pc) {
+    var nt = base + DEBUGGER.readU32(base + 0x3c), opt = nt + 24;
+    var count = DEBUGGER.readU16(nt + 6), table = opt + DEBUGGER.readU16(nt + 20);
+    var i = 0;
+    while (i < count) {
+        var p = table + i * 40;
+        var vs = DEBUGGER.readU32(p + 8), va = DEBUGGER.readU32(p + 12), rs = DEBUGGER.readU32(p + 16);
+        var sz = vs > rs ? vs : rs;
+        if (pc >= base + va && pc < base + va + sz) return [base + va, base + va + sz];
+        i++;
+    }
+    return null;
+}
+function saveAt(oep) {
+    DEBUGGER.onStep(null);
+    var dump = DEBUGGER.dumpAndRebuildAsPE(oep);
+    if (dump == null || !dump.save(OUTFILE)) throw "cannot save eXPressor rebuilt PE";
+    saved = true;
+    DEBUGGER.log("eXPressor wrote " + OUTFILE + " (" + dump.size() + " bytes), OEP=" + oep.toString(16) + ", steps=" + steps);
+    DEBUGGER.stop();
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_STEPS = DEBUGGER.getOption("MAX_STEPS");
+    MAX_EXT = DEBUGGER.getOption("MAX_EXT");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
+        throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+    bounded(MAX_STEPS, 0x10000, 0x40000000, "MAX_STEPS");
+    bounded(MAX_EXT, 0x100, 0x1000000, "MAX_EXT");
+    bounded(MAX_IMAGE_SIZE, 0x1000, 0x10000000, "MAX_IMAGE_SIZE");
+    if (!PE.isPE() || PE.getMachine() != 0x14c) throw "eXPressor requires an x86 PE32 image";
+    if (PE.isSectionNamePresent(".ex_cod")) mode = "old";
+    else if (PE.isSectionNamePresent(".code")) mode = "new";
+    else throw "expected an eXPressor PE image (.ex_cod or .code section missing)";
+    DEBUGGER.onExit(function () { if (!saved) throw "eXPressor target exited before its original entry was rebuilt"; });
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+function atEntry() {
+    base = DEBUGGER.imageBase();
+    entry = DEBUGGER.ip();
+    if (DEBUGGER.pointerSize() != 4 || DEBUGGER.imageBase() != base) throw "eXPressor execution width mismatch";
+    var nt = base + DEBUGGER.readU32(base + 0x3c), opt = nt + 24;
+    var size = DEBUGGER.readU32(opt + 56);
+    if (size < 0x1000 || size > MAX_IMAGE_SIZE) throw "unsupported eXPressor image bounds";
+    imageEnd = base + size;
+    if (mode == "old") {
+        var sec = sectionOf(entry);
+        if (sec == null) throw "eXPressor entry section not mapped";
+        epSecStart = sec[0]; epSecEnd = sec[1];
+        if (epSecEnd > imageEnd) epSecEnd = imageEnd;
+    }
+    DEBUGGER.log("eXPressor entry=" + entry.toString(16) + " mode=" + mode + " image=" + base.toString(16) + "-" + imageEnd.toString(16) + (mode == "old" ? " epsec=" + epSecStart.toString(16) + "-" + epSecEnd.toString(16) : ""));
+    DEBUGGER.onStep(onStep);
+    onStep();
+}
+function onStep() {
+    steps++;
+    if (steps > MAX_STEPS) throw "eXPressor OEP search exceeded MAX_STEPS (pc=" + DEBUGGER.ip().toString(16) + ")";
+    var pc = DEBUGGER.ip();
+    if (pc >= base && pc < imageEnd) {
+        if (mode == "old") {
+            if (pc < epSecStart || pc >= epSecEnd) {
+                saveAt(pc);
+                return;
+            }
+        } else if (stageSeen) {
+            if (retSecStart == 0) {
+                var sec = sectionOf(pc);
+                if (sec != null) {
+                    retSecStart = sec[0]; retSecEnd = sec[1];
+                    DEBUGGER.log("eXPressor first return section " + retSecStart.toString(16) + "-" + retSecEnd.toString(16) + " at pc=" + pc.toString(16) + ", waiting for section change");
+                }
+            } else if (pc < retSecStart || pc >= retSecEnd) {
+                saveAt(pc);
+                return;
+            }
+        }
+    } else if (pc >= 0x2000000) {
+        /* emulator API thunk territory - loop tripwire */
+        extCount++;
+        if (extCount > MAX_EXT) throw "eXPressor exceeded MAX_EXT outside-image calls (pc=" + pc.toString(16) + ")";
+    } else {
+        /* VirtualAlloc staging region (below 0x2000000) */
+        stageSeen = true;
+    }
+    DEBUGGER.step();
+}

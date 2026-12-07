@@ -1,0 +1,103 @@
+// Author: hors <horsicq@gmail.com>
+/* JAM 2.21 real-mode wrapper. Capture its complete tagged SEG16 stream at
+ * decompression end, verify applied fixups, and stop at the restored entry.
+ * Allocation fields are conservative totals because original fields are lost. */
+var COM_MODE=true,OUTFILE="unpacked.com",MAX_IMAGE_SIZE=0xff00,MAX_RELOCATIONS=0xffff;
+var header=0,extent=0,packedCS=0,packedIP=0,packedSS=0,decoderBytes=0,steps=0;
+var psp=0,loadSegment=0,loadBase=0,initialCS=0,decoder=0,post=0,imageSize=0;
+var originalCS=0,originalIP=0,originalSS=0,originalSP=0,minAlloc=0,maxAlloc=0;
+var snapshot=null,sites=[],words=[],saved=false;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "JAM (MS-DOS COM)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Executes the supported JAM 2.21 COM-to-MZ wrapper and saves its complete original headerless COM image.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.com";MAX_IMAGE_SIZE=0xff00;MAX_RELOCATIONS=0xffff;';
+}
+function integer(v,lo,hi,n){if(typeof v!="number" || v%1 || v<lo || v>hi)throw n+" is outside its integer bounds";}
+function value(at,n){if(at<0 || at>Binary.size()-n)throw "JAM metadata exceeds file";var v=0,m=1,i=0;while(i<n){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ integer(MAX_IMAGE_SIZE,1,COM_MODE?0xff00:0x90000,"MAX_IMAGE_SIZE");integer(MAX_RELOCATIONS,0,0xffff,"MAX_RELOCATIONS");
+ if(Binary.size()<64 || value(0,2)!=0x5a4d || value(6,2)!=1 || value(24,2)!=28 || value(26,2))throw "expected a supported JAM DOS wrapper";
+ var pages=value(4,2),last=value(2,2);header=value(8,2)*16;extent=(pages-1)*512+(last?last:512);
+ if(!pages || last>512 || header<32 || header>extent || extent>Binary.size())throw "invalid JAM DOS extent";
+ packedCS=value(22,2);packedIP=value(20,2);packedSS=value(14,2);
+ var ep=header+packedCS*16+packedIP;
+ if(ep>extent-24 || value(ep+4,1)!=0xbe || value(ep+9,1)!=0xb9)throw "unsupported JAM decoder metadata";
+ decoderBytes=value(ep+10,2)*2;
+ if(decoderBytes<64 || decoderBytes>0x10000 || packedCS*16+decoderBytes>Math.ceil((extent-header)/16)*16 || value(ep+5,2)!=decoderBytes-2)throw "invalid JAM copied decoder size";
+ DEBUGGER.onExit(function(){if(!saved)throw "JAM exited before original program capture";});DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(entry);});
+}
+function entry(){
+ psp=DEBUGGER.reg("ds");loadSegment=psp+16;loadBase=loadSegment*16;initialCS=DEBUGGER.reg("cs");
+ if(initialCS!=loadSegment+packedCS || DEBUGGER.reg("es")!=psp || DEBUGGER.ip()!=initialCS*16+packedIP)throw "unsupported JAM launch mapping";
+ if(DEBUGGER.findSignature("50 06 16 07 BE ?? ?? 8B FE B9 ?? ?? FD FA F3 2E A5 FB 06 BD ?? ?? 55 CB",DEBUGGER.ip(),24)!=DEBUGGER.ip())throw "unsupported JAM decoder copy prelude";
+ DEBUGGER.clearRelocations();DEBUGGER.onStep(copyStep);DEBUGGER.step();
+}
+function copyStep(){
+ if(++steps>0x1000)throw "JAM copy exceeded its step bound";
+ if(DEBUGGER.reg("cs")==initialCS){DEBUGGER.step();return;}DEBUGGER.onStep(null);decoder=DEBUGGER.reg("cs")*16;
+ if(DEBUGGER.reg("cs")!=loadSegment+packedSS || decoder<loadBase || decoder+decoderBytes>0xa0000)throw "invalid JAM copied decoder mapping";
+ var pattern=COM_MODE?"5D 2E 89 2E ?? ?? 8E DD 8E C5 B4 4A BB FF FF CD 21 89 1E 06 00 81 FB 00 10 72 02 33 DB B1 04 D3 E3 33 C9 58 FA 8E D5 8B E3 FB 51 EA 00 01 ?? ??":"5D 2E 01 2E ?? ?? 8B DD 33 FF 8E C3 AC D0 E8 72 0B 74 18 B4 00 03 F8 26 01 2D EB F0 D0 E8 72 05 8A E0 AC EB F0 74 11 02 F8 EB DF 83 EE F0 8C DA 81 C2 FF 0F 8E DA EB D4 07 06 1F 58 81 C5 ?? ?? FA 8E D5 BC ?? ?? FB EA ?? ?? ?? ??";
+ post=DEBUGGER.findSignature(pattern,decoder,decoderBytes);if(post==null)throw "JAM wrapper does not match the selected original format";
+ DEBUGGER.setHardwareBreakpoint(post,decoded,1);
+}
+function decoded(){
+ imageSize=DEBUGGER.reg("es")*16+DEBUGGER.reg("di")-loadBase;
+ if(imageSize<1 || imageSize>MAX_IMAGE_SIZE || loadBase+imageSize>decoder)throw "JAM decompressed image exceeds its bound";
+ if(DEBUGGER.readU16(DEBUGGER.reg("ss")*16+DEBUGGER.reg("sp"))!=(COM_MODE?psp:loadSegment))throw "JAM saved load segment mismatch";
+ snapshot=DEBUGGER.dump(loadBase,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot JAM restored module";
+ var oep=loadBase;
+ if(COM_MODE){
+  if(decoder+DEBUGGER.readU16(post+4)!=post+46 || DEBUGGER.readU16(post+44)!=0x100 || DEBUGGER.readU16(post+46)!=0xfff0)throw "JAM original COM transfer metadata mismatch";
+ }else{
+  originalSS=DEBUGGER.readU16(post+0x3e);originalSP=DEBUGGER.readU16(post+0x44);originalIP=DEBUGGER.readU16(post+0x48);originalCS=DEBUGGER.readU16(post+0x4a);
+  if(decoder+DEBUGGER.readU16(post+4)!=post+0x4a)throw "JAM entry relocation operand mismatch";
+  var streamSegment=DEBUGGER.reg("ds"),cursor=DEBUGGER.reg("si"),segment=loadSegment,offset=0,commands=0;
+  while(true){
+   if(++commands>0x20000)throw "JAM relocation stream exceeds command bound";
+   var tag=streamByte(streamSegment,cursor);cursor=(cursor+1)%0x10000;
+   if(!(tag&1)){
+    var delta=Math.floor(tag/2);
+    if(!delta){cursor=(cursor+16)%0x10000;streamSegment=(streamSegment+0xfff)%0x10000;continue;}
+   }else if(!(tag&2)){
+    delta=Math.floor(tag/4)*256+streamByte(streamSegment,cursor);cursor=(cursor+1)%0x10000;
+   }else{
+    var gap=Math.floor(tag/4);if(!gap)break;
+    segment=(segment+gap*256)%0x10000;continue;
+   }
+   offset=(offset+delta)%0x10000;var site=segment*16+offset-loadBase,j=0;
+   if(site<0 || site>imageSize-2 || sites.length>=MAX_RELOCATIONS)throw "JAM segment fixup exceeds image/count bound";
+   while(j<sites.length){if(site>=sites[j]-1 && site<=sites[j]+1)throw "duplicate/overlapping JAM segment fixups";j++;}
+   sites.push(site);words.push(snapshot.read(site,2));DEBUGGER.addRelocation(site,16);
+  }
+  var packedParagraphs=Math.ceil((extent-header)/16),restoredParagraphs=Math.ceil(imageSize/16);
+  minAlloc=packedParagraphs+value(10,2)-restoredParagraphs;
+  maxAlloc=value(12,2)==0xffff?0xffff:packedParagraphs+value(12,2)-restoredParagraphs;
+  if(minAlloc<0 || minAlloc>maxAlloc || maxAlloc>0xffff)throw "JAM normalized allocation is invalid";
+  oep=(loadSegment+originalCS)%0x10000*16+originalIP;
+  if(oep<loadBase || oep>=loadBase+imageSize)throw "JAM restored entry exceeds module";
+ }
+ DEBUGGER.setRelocationsComplete();DEBUGGER.setHardwareBreakpoint(oep,save,1);
+}
+function streamByte(segment,offset){var at=segment*16+offset;if(at<loadBase+imageSize || at>=decoder)throw "JAM relocation source exceeds retained stream";return DEBUGGER.readU8(at);}
+function save(){
+ if(DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp)throw "JAM original PSP segments mismatch";
+ if(COM_MODE){if(DEBUGGER.reg("cs")!=psp || DEBUGGER.reg("ip_offset")!=0x100 || DEBUGGER.reg("ss")!=psp)throw "JAM COM entry/stack mismatch";}
+ else if(DEBUGGER.reg("cs")!=(loadSegment+originalCS)%0x10000 || DEBUGGER.reg("ss")!=(loadSegment+originalSS)%0x10000 || DEBUGGER.reg("sp")!=originalSP)throw "JAM restored entry/stack mismatch";
+ var live=DEBUGGER.dump(loadBase,imageSize),at=0,i=0;
+ if(live==null || live.size()!=imageSize)throw "cannot verify JAM restored module";
+ while(at<imageSize){var expected=snapshot.read(at,1);i=0;
+  while(i<sites.length){if(at==sites[i] || at==sites[i]+1){var word=(words[i]+loadSegment)%0x10000;expected=at==sites[i]?word%256:Math.floor(word/256);break;}i++;}
+  if(live.read(at,1)!=expected)throw "JAM original bytes changed outside captured segment fixups";at++;
+ }
+ var output=COM_MODE?live:DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);
+ if(output==null || !output.save(OUTFILE))throw "cannot save JAM restored program";
+ saved=true;DEBUGGER.log("JAM wrote "+OUTFILE+", bytes="+imageSize+", SEG16="+sites.length);DEBUGGER.stop();
+}

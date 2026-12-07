@@ -1,0 +1,73 @@
+// Author: hors <horsicq@gmail.com>
+/* PE Pack 1.0 PE32: execute the section decoder/import repair, then capture
+ * the actual POPAD/JMP EAX handoff target. No reference OEP is embedded. */
+var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x10000;
+var base=0, imageEnd=0, entry=0, stub=0, stubEnd=0, transfer=0, oep=0;
+var sections=[], saved=false, initialSP=0, initialRegisters=[];
+var preservedRegisters=["ebx","ecx","edx","esi","edi","ebp"];
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "PE Pack (Windows PE32)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Executes supported PE Pack 1.0 PE32 loaders and rebuilds the restored image/imports at the observed final handoff.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x10000;';
+}
+function bounded(v,lo,hi,name){if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+name;}
+function need(a,n){if(n<1||a<base||a>imageEnd-n)throw "PE Pack metadata outside image";}
+function u32(a){need(a,4);return DEBUGGER.readU32(a);}
+function signed32(v){return v>=0x80000000?v-0x100000000:v;}
+function sectionAt(a){var i=0;while(i<sections.length){if(a>=sections[i].start&&a<sections[i].end)return sections[i];i++;}return null;}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ if(typeof OUTFILE!="string"||!OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean"||typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean")throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+ bounded(MAX_SCAN_SIZE,0x10,0x100000,"MAX_SCAN_SIZE");
+ if(!PE.isPE()||PE.getMachine()!=0x14c)throw "PE Pack requires an x86 PE32 image";
+ DEBUGGER.onExit(function(){if(!saved)throw "PE Pack exited before its final transfer";});
+ DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ initialSP=DEBUGGER.reg("esp");var ri=0;while(ri<preservedRegisters.length){initialRegisters[ri]=DEBUGGER.reg(preservedRegisters[ri]);ri++;}
+ var nt=base+DEBUGGER.readU32(base+0x3c),opt=nt+24;
+ if(DEBUGGER.pointerSize()!=4||DEBUGGER.readU16(opt)!=0x10b)throw "PE Pack execution width mismatch";
+ var size=DEBUGGER.readU32(opt+56);bounded(size,0x1000,0x10000000,"image size");
+ if(base+size>0x100000000)throw "PE Pack image address overflow";imageEnd=base+size;
+ need(nt,24);need(opt,96);
+ var count=DEBUGGER.readU16(nt+6),table=opt+DEBUGGER.readU16(nt+20),i=0;
+ bounded(count,1,96,"section count");need(table,count*40);
+ while(i<count){var p=table+i*40,rva=u32(p+12),vs=u32(p+8),rs=u32(p+16),amount=vs>rs?vs:rs;
+  if(rva>size||amount>size-rva)throw "invalid PE Pack section extent";
+  var s={start:base+rva,end:base+rva+amount,name:PE.getSectionName(i)};sections.push(s);i++;}
+ need(entry,7);
+ if(DEBUGGER.findSignature("74 00 E9 ?? ?? ?? ??",entry,7)!=entry)throw "unsupported PE Pack entry redirect";
+ stub=entry+7+signed32(u32(entry+3));
+ var loader=sectionAt(stub);
+ if(loader==null||loader.name!="PEPACK!!"||stub!=loader.start)throw "unsupported PE Pack loader section";
+ stubEnd=loader.end;
+ if(DEBUGGER.findSignature("60 E8 00 00 00 00 5D 83 ED 06 80 BD",stub,12)!=stub)throw "unsupported PE Pack decoder startup";
+ var span=stubEnd-stub;if(span>MAX_SCAN_SIZE)span=MAX_SCAN_SIZE;
+ var sig="8B 85 ?? ?? ?? ?? 03 85 ?? ?? ?? ?? 89 44 24 1C 61 FF E0";
+ var at=DEBUGGER.findSignature(sig,stub,span);
+ if(!at||DEBUGGER.findSignature(sig,at+1,stub+span-at-1))throw "missing or ambiguous PE Pack final transfer";
+ transfer=at+17;DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
+}
+function atTransfer(){
+ if(DEBUGGER.ip()!=transfer||DEBUGGER.readU16(transfer)!=0xe0ff)throw "PE Pack final transfer changed";
+ oep=DEBUGGER.reg("eax");var s=sectionAt(oep);
+ if(s==null||oep>=stub&&oep<stubEnd||oep<base||oep>=imageEnd)throw "PE Pack final target is outside restored sections";
+ if(oep==entry&&DEBUGGER.findSignature("74 00 E9 ?? ?? ?? ??",entry,7)==entry)throw "PE Pack entry redirect was not restored";
+ DEBUGGER.setHardwareBreakpoint(oep,atOriginalEntry,1);
+}
+function atOriginalEntry(){
+ if(DEBUGGER.ip()!=oep)throw "PE Pack did not reach final target";
+ if(DEBUGGER.reg("esp")!=initialSP)throw "PE Pack did not restore its entry stack";
+ var ri=0;while(ri<preservedRegisters.length){if(DEBUGGER.reg(preservedRegisters[ri])!=initialRegisters[ri])throw "PE Pack did not restore "+preservedRegisters[ri];ri++;}
+ var output=DEBUGGER.dumpAndRebuildAsPE(oep);
+ if(output==null||!output.save(OUTFILE))throw "cannot save rebuilt PE Pack image";
+ saved=true;DEBUGGER.log("PE Pack wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(oep));DEBUGGER.stop();
+}

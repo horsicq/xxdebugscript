@@ -1,0 +1,88 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name: "DeskSoft Setup", version: "1.0.0" };
+}
+
+function getDescription() {
+    return "Runs an English DeskSoft Setup wizard in the Windows guest. Use --guest-admin when required by the package. ACCEPT_LICENSE authorizes accepting the displayed license.";
+}
+
+function getDefaultOptions() {
+    return 'ACCEPT_LICENSE=false; SAVE_REGISTRY=true; TIMEOUT_MS=180000;';
+}
+
+function init() {
+    var acceptLicense = DEBUGGER.getOption("ACCEPT_LICENSE");
+    var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof acceptLicense !== "boolean" || typeof saveRegistry !== "boolean")
+        throw "ACCEPT_LICENSE and SAVE_REGISTRY must be true or false";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+    WINDOWS.useMemoryRegistry();
+
+    var welcomed = false, licensed = false, installing = false, finishing = false, restartDeferred = false;
+    var destination = "";
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (exitCode !== 0) throw "DeskSoft Setup exited with status " + exitCode;
+            if (!installing) throw "DeskSoft Setup exited before installation began";
+            if (saveRegistry) WINDOWS.exportRegistry(destination || "C:/");
+            return true;
+        }
+
+        var active = objects.filter(function (object) { return object.active && object.visible; });
+        var dialogs = active.filter(function (object) { return object.role === "dialog"; });
+        var wizard = dialogs.filter(function (object) { return /^Setup - .+/.test(object.title); })[0];
+        var modal = dialogs.filter(function (object) { return object !== wizard && object.title === "Setup"; })[0];
+        if (modal) {
+            var detail = active.filter(function (object) { return object.parentUuid === modal.uuid && object.role === "label"; })
+                .map(function (object) { return object.title.trim(); }).join(" ");
+            if (installing && /^Your computer must be restarted to complete Setup\./i.test(detail)) {
+                var later = active.filter(function (object) {
+                    return object.parentUuid === modal.uuid && object.role === "button" && object.controlId === 2 &&
+                        object.enabled && object.title.replace(/&/g, "").trim() === "Cancel";
+                })[0];
+                if (!restartDeferred && later) {
+                    restartDeferred = true;
+                    return later.uuid;
+                }
+                return undefined;
+            }
+            if (detail) throw "DeskSoft Setup requires manual input. " + detail.slice(0, 250);
+        }
+        if (!wizard) return undefined;
+
+        var page = active.filter(function (object) { return object.role === "label" && object.controlId === 1002; })[0];
+        var primary = active.filter(function (object) { return object.role === "button" && object.controlId === 1 && object.enabled; })[0];
+        if (!page || !primary) return undefined;
+
+        var heading = page.title.trim(), action = primary.title.replace(/&/g, "").trim();
+        if (!welcomed && /^Welcome to the .+ Setup Wizard/i.test(heading) && /^Next\s*>$/i.test(action)) {
+            welcomed = true;
+            return primary.uuid;
+        }
+        if (welcomed && !licensed && heading === "License Agreement" && action === "Yes") {
+            if (!acceptLicense) throw "DeskSoft Setup requires license acceptance. Set ACCEPT_LICENSE=true to accept it.";
+            licensed = true;
+            return primary.uuid;
+        }
+        if (welcomed && !installing && heading === "Installation Directory" && action === "Install") {
+            var folder = active.filter(function (object) { return object.role === "edit" && object.controlId === 1008; })[0];
+            if (!folder) return undefined;
+            var path = folder.title.trim();
+            if (/^[\\/](?![\\/])/.test(path)) path = "C:" + path;
+            if (/^[Cc]:[\\/]/.test(path) && !/[:*?"<>|\x00-\x1f]/.test(path.slice(2)) &&
+                !path.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; })) destination = path;
+            installing = true;
+            return primary.uuid;
+        }
+        if (installing && !finishing && /^(installation (?:complete[d]?|successful)|finished)$/i.test(heading) && /^(finish|close|ok)$/i.test(action)) {
+            finishing = true;
+            return primary.uuid;
+        }
+        return undefined;
+    }, timeout);
+}

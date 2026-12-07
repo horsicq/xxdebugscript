@@ -1,0 +1,170 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name:  "NSIS Installer", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Runs a guest NSIS installer and follows the stock wizard. Optionally exports its guest registry.";
+}
+
+function getDefaultOptions() {
+    return 'ACCEPT_LICENSE=false; SAVE_REGISTRY=true; REGISTRY_DIRECTORY=""; ALLOW_SILENT=false; TIMEOUT_MS=180000;';
+}
+
+function available(object) {
+    return object && object.visible && object.active && object.enabled;
+}
+
+function child(objects, parent, id) {
+    return objects.filter(function (object) {
+        return object.parentUuid === parent.uuid && object.controlId === id;
+    })[0];
+}
+
+function inWindow(object, root, byId, budget) {
+    while (object && object.parentUuid && budget-- > 0) {
+        if (object.parentUuid === root.uuid) return true;
+        object = byId[object.parentUuid];
+    }
+    return false;
+}
+
+function isGuestDirectory(text) {
+    return typeof text === "string" && /^[Cc]:[\\/]/.test(text) && !/[\x00-\x1f]/.test(text);
+}
+
+function isWizard(objects, object) {
+    if (object.className !== "#32770" || object.role !== "dialog" || !object.visible || !object.active) return false;
+    var forward = child(objects, object, 1);
+    // IDOK and the frame, Back and Cancel belong to the stock outer dialog.
+    return forward && forward.role === "button" &&
+        child(objects, object, 1018) && child(objects, object, 3) && child(objects, object, 2);
+}
+
+function blockingDialog(objects, byId, wizard) {
+    return objects.filter(function (object) {
+        if (object.role !== "dialog" || !object.visible || !object.active || object === wizard) return false;
+        var embedded = wizard && inWindow(object, wizard, byId, objects.length);
+        // The pre-install verification dialog has no actionable buttons.
+        return objects.some(function (button) {
+            return available(button) && button.role === "button" && button.controlId !== 61536 &&
+                button.parentUuid === object.uuid && (!embedded || (button.controlId > 0 && button.controlId <= 11));
+        });
+    })[0];
+}
+
+// Start the target-specific workflow.
+function init() {
+    var acceptLicense = DEBUGGER.getOption("ACCEPT_LICENSE");
+    var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
+    var registryDirectory = DEBUGGER.getOption("REGISTRY_DIRECTORY");
+    var allowSilent = DEBUGGER.getOption("ALLOW_SILENT");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof acceptLicense !== "boolean" || typeof saveRegistry !== "boolean" || typeof allowSilent !== "boolean")
+        throw "ACCEPT_LICENSE, SAVE_REGISTRY and ALLOW_SILENT must be true or false";
+    if (registryDirectory !== "" && !isGuestDirectory(registryDirectory))
+        throw "REGISTRY_DIRECTORY must be an absolute guest C: directory";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+    if (!saveRegistry) WINDOWS.useMemoryRegistry();
+
+    var observedDirectory = "", lastAction = "", seenWizard = false, startedInstall = false, sawProgress = false;
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (exitCode !== 0) throw "NSIS exited with status " + exitCode;
+            if (!startedInstall && (seenWizard || !allowSilent))
+                throw "NSIS exited before installation began";
+            if (saveRegistry) WINDOWS.exportRegistry(registryDirectory || observedDirectory || "C:/");
+            return true;
+        }
+
+        var byId = {};
+        objects.forEach(function (object) { byId[object.uuid] = object; });
+        var roots = objects.filter(function (object) { return isWizard(objects, object); });
+        if (roots.length > 1) throw "Multiple active NSIS wizard windows";
+        var wizard = roots[0];
+        var modal = blockingDialog(objects, byId, wizard);
+        if (modal) {
+            var message = objects.filter(function (object) {
+                return object.visible && object.role === "label" && object.parentUuid === modal.uuid && object.title;
+            }).map(function (object) { return object.title; }).join(" ");
+            throw "NSIS requires manual input in dialog '" + modal.title + "'" +
+                (message ? ": " + message.slice(0, 240) : "");
+        }
+        if (!wizard) return undefined;
+        seenWizard = true;
+
+        var forward = child(objects, wizard, 1);
+        var scope = objects.filter(function (object) {
+            return object.active && object.visible && inWindow(object, wizard, byId, objects.length);
+        });
+        var licenseAccept = scope.filter(function (object) {
+            return object.controlId === 1034 && (object.role === "checkbox" || object.role === "radio");
+        })[0];
+        var forwardCaption = forward.title.replace(/&/g, "").trim();
+        var licensePage = licenseAccept || /^i (agree|accept)$/i.test(forwardCaption) || scope.some(function (object) {
+            return object.controlId === 1000 && /^richedit/i.test(object.className);
+        });
+        var target = forward;
+        if (licensePage) {
+            if (!acceptLicense) throw "NSIS requires license acceptance. Set ACCEPT_LICENSE=true to accept it.";
+            if (licenseAccept) {
+                if (typeof licenseAccept.checkState === "undefined")
+                    throw "Cannot read the NSIS license selection";
+                if (licenseAccept.checkState !== 1) target = licenseAccept;
+            }
+        }
+
+        var progress = scope.some(function (object) {
+            return object.controlId === 1004 && /^msctls_progress32$/i.test(object.className);
+        });
+        if (progress) {
+            sawProgress = true;
+            startedInstall = true;
+        }
+        if (sawProgress && !progress) {
+            // MUI finish pages may select Run or Readme by default.
+            var options = scope.filter(function (object) { return object.role === "checkbox"; });
+            for (var i = 0; i < options.length; ++i) {
+                var option = options[i];
+                if (typeof option.checkState === "undefined") throw "Cannot read an NSIS finish option";
+                if (option.checkState !== 0) {
+                    if (!option.enabled) throw "A selected NSIS finish action requires manual input";
+                    target = option;
+                    break;
+                }
+            }
+            // The stock reboot prompt has one pair of buttons, with Later below Now.
+            var radios = scope.filter(function (object) { return object.role === "radio"; });
+            if (target === forward && radios.length) {
+                if (radios.length !== 2 || radios[0].parentUuid !== radios[1].parentUuid || radios[0].y === radios[1].y)
+                    throw "Unrecognized NSIS finish radio options";
+                var later = radios[0].y > radios[1].y ? radios[0] : radios[1];
+                if (typeof later.checkState === "undefined") throw "Cannot read the NSIS reboot selection";
+                if (later.checkState !== 1) {
+                    if (!later.enabled) throw "The NSIS restart choice requires manual input";
+                    target = later;
+                }
+            }
+        }
+        if (!available(target)) return undefined;
+
+        var key = target.uuid + "\n" + scope.map(function (object) {
+            return JSON.stringify([object.uuid, object.title, object.enabled, object.checkState]);
+        }).sort().join("\n");
+        if (lastAction === key) return undefined;
+        lastAction = key;
+        if (target === forward && !licensePage) {
+            if (/^install$/i.test(forwardCaption)) startedInstall = true;
+            if (saveRegistry && !registryDirectory) {
+                var directories = scope.filter(function (object) {
+                    return object.controlId === 1019 && object.role === "edit" && isGuestDirectory(object.title);
+                });
+                if (directories.length === 1) observedDirectory = directories[0].title;
+            }
+        }
+        return target.uuid;
+    }, timeout);
+}

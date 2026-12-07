@@ -1,0 +1,192 @@
+// Author: hors <horsicq@gmail.com>
+/* Static inverse of tested ConfuserEx historical releases and Neo snapshot normal-mode string constants (S, cfg=false).
+ * No CLR, native target or decryption method is executed. Identifier renaming
+ * is not reversed. Unreferenced helper methods and their data are retained. */
+var rows=[], methods=[], fields=[], memberRefs=[], blobWidth=0, output=null;
+function getScriptInfo() {
+    return { name: "ConfuserEx .NET string deobfuscator", version: "1.1.0" };
+}
+function getDescription() {
+    return "Statically restores tested ConfuserEx historical releases and Neo snapshot normal-mode LZMA/XOR string constants as ldstr instructions in unsigned IL-only PE assemblies; preserves identifiers and unused helpers.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="deobfuscated.dll";';
+}
+function need(ok, message) { if (!ok) throw "ConfuserEx: " + message; }
+function runtimeMembers(utf8Token, getToken, initToken) {
+    var b=DotNet.blob(memberRefs[utf8Token%0x1000000].sig);
+    need(b.size>=4 && DotNet.read(b.at,1)==0 && DotNet.read(b.at+1,1)==0 && DotNet.read(b.at+2,1)==0x12,"wrong UTF8 accessor signature");
+    var t=DotNet.compressed(b.at+3,b.at+b.size);
+    need(t.size+3==b.size && DotNet.codedTypeRefIs(t.value,"System.Text","Encoding"),"wrong UTF8 accessor type");
+    need(DotNet.signature(memberRefs[getToken%0x1000000].sig,[0x20,3,0x0e,0x1d,5,8,8]),"wrong GetString overload");
+    b=DotNet.blob(memberRefs[initToken%0x1000000].sig);
+    need(b.size>=7 && DotNet.read(b.at,1)==0 && DotNet.read(b.at+1,1)==2 && DotNet.read(b.at+2,1)==1 && DotNet.read(b.at+3,1)==0x12,"wrong InitializeArray signature");
+    t=DotNet.compressed(b.at+4,b.at+b.size); var next=b.at+4+t.size;
+    need(DotNet.codedTypeRefIs(t.value,"System","Array") && next<b.at+b.size && DotNet.read(next,1)==0x11,"wrong InitializeArray arguments");
+    t=DotNet.compressed(next+1,b.at+b.size);
+    need(next+1+t.size==b.at+b.size && DotNet.codedTypeRefIs(t.value,"System","RuntimeFieldHandle"),"wrong RuntimeFieldHandle argument");
+}
+var INIT_TEMPLATE=[[32,"words"],[65038,0],[32,"words"],[141,"u32"],[37],[208,"data"],[40,"initArray"],[65038,1],[32,16],[141,"u32"],[65038,2],[32,"seed"],[65038,3],[32,0],[65038,8],[56,42],[65036,3],[65036,3],[32,12],[100],[97],[65038,3],[65036,3],[65036,3],[32,25],[98],[97],[65038,3],[65036,3],[65036,3],[32,27],[100],[97],[65038,3],[65036,2],[65036,8],[65036,3],[158],[65036,8],[32,1],[88],[65038,8],[65036,8],[32,16],[63,16],[32,0],[65038,4],[32,0],[65038,5],[32,16],[141,"u32"],[65038,6],[65036,0],[32,4],[90],[141,"u8"],[65038,7],[56,304],[32,0],[65038,9],[56,73],[65036,6],[65036,9],[65036,1],[65036,4],[65036,9],[88],[149],[158],[65036,9],[32,1],[88],[65038,9],[65036,9],[32,16],[63,61],[65036,6],[32,0],[65036,6],[32,0],[149],[65036,2],[32,0],[149],[97],[158],[65036,6],[32,1],[65036,6],[32,1],[149],[65036,2],[32,1],[149],[97],[158],[65036,6],[32,2],[65036,6],[32,2],[149],[65036,2],[32,2],[149],[97],[158],[65036,6],[32,3],[65036,6],[32,3],[149],[65036,2],[32,3],[149],[97],[158],[65036,6],[32,4],[65036,6],[32,4],[149],[65036,2],[32,4],[149],[97],[158],[65036,6],[32,5],[65036,6],[32,5],[149],[65036,2],[32,5],[149],[97],[158],[65036,6],[32,6],[65036,6],[32,6],[149],[65036,2],[32,6],[149],[97],[158],[65036,6],[32,7],[65036,6],[32,7],[149],[65036,2],[32,7],[149],[97],[158],[65036,6],[32,8],[65036,6],[32,8],[149],[65036,2],[32,8],[149],[97],[158],[65036,6],[32,9],[65036,6],[32,9],[149],[65036,2],[32,9],[149],[97],[158],[65036,6],[32,10],[65036,6],[32,10],[149],[65036,2],[32,10],[149],[97],[158],[65036,6],[32,11],[65036,6],[32,11],[149],[65036,2],[32,11],[149],[97],[158],[65036,6],[32,12],[65036,6],[32,12],[149],[65036,2],[32,12],[149],[97],[158],[65036,6],[32,13],[65036,6],[32,13],[149],[65036,2],[32,13],[149],[97],[158],[65036,6],[32,14],[65036,6],[32,14],[149],[65036,2],[32,14],[149],[97],[158],[65036,6],[32,15],[65036,6],[32,15],[149],[65036,2],[32,15],[149],[97],[158],[32,0],[65038,10],[56,297],[65036,6],[65036,10],[149],[65038,11],[65036,7],[65036,5],[37],[32,1],[88],[65038,5],[65036,11],[210],[156],[65036,7],[65036,5],[37],[32,1],[88],[65038,5],[65036,11],[32,8],[100],[210],[156],[65036,7],[65036,5],[37],[32,1],[88],[65038,5],[65036,11],[32,16],[100],[210],[156],[65036,7],[65036,5],[37],[32,1],[88],[65038,5],[65036,11],[32,24],[100],[210],[156],[65036,2],[65036,10],[143,"u32"],[37],[75],[65036,11],[97],[84],[65036,10],[32,1],[88],[65038,10],[65036,10],[32,16],[63,239],[65036,4],[32,16],[88],[65038,4],[65036,4],[106],[65036,0],[110],[63,58],[65036,7],[40,"lzma"],[128,"buffer"],[42]];
+var DECODE_TEMPLATE=[[40,"executing"],[40,"calling"],[111,"equals"],[57,164],[65033,0],[32,"inverse"],[90],[32,"xorKey"],[97],[65035,0],[65033,0],[32,30],[100],[65038,0],[65033,0],[32,1073741823],[95],[32,2],[98],[65035,0],[65036,0],[32,"stringTag"],[64,62],[126,"buffer"],[65033,0],[145],[126,"buffer"],[65033,0],[32,1],[88],[145],[32,8],[98],[96],[126,"buffer"],[65033,0],[32,2],[88],[145],[32,16],[98],[96],[126,"buffer"],[65033,0],[32,3],[88],[145],[32,24],[98],[96],[65038,2],[40,"utf8"],[126,"buffer"],[65033,0],[32,4],[88],[65036,2],[111,"getString"],[40,"intern"],[165,"genericT"],[65038,1],[56,162],[65036,0],[32,"numberTag"],[64,79],[32,1],[141,"genericT"],[65038,3],[126,"buffer"],[65033,0],[65036,3],[32,0],[65052,"genericT"],[40,"blockCopy"],[65036,3],[32,0],[163,"genericT"],[65038,1],[56,162],[65036,0],[32,"arrayTag"],[64,160],[126,"buffer"],[65033,0],[145],[126,"buffer"],[65033,0],[32,1],[88],[145],[32,8],[98],[96],[126,"buffer"],[65033,0],[32,2],[88],[145],[32,16],[98],[96],[126,"buffer"],[65033,0],[32,3],[88],[145],[32,24],[98],[96],[65038,4],[126,"buffer"],[65033,0],[32,4],[88],[145],[126,"buffer"],[65033,0],[32,5],[88],[145],[32,8],[98],[96],[126,"buffer"],[65033,0],[32,6],[88],[145],[32,16],[98],[96],[126,"buffer"],[65033,0],[32,7],[88],[145],[32,24],[98],[96],[65038,5],[208,"genericT"],[40,"typeHandle"],[111,"elementType"],[65036,5],[40,"arrayCreate"],[65038,6],[126,"buffer"],[65033,0],[32,8],[88],[65036,6],[32,0],[65036,4],[32,4],[89],[40,"blockCopy"],[65036,6],[165,"genericT"],[65038,1],[56,162],[65037,1],[65045,"genericT"],[65036,1],[42],[65037,7],[65045,"genericT"],[65036,7],[42]];
+
+var CLASSIC_INIT_TEMPLATE=[[32,"words"],[65038,0],[32,"words"],[141,"u32"],[37],[208,"data"],[40,"initArray"],[65038,1],[32,16],[141,"u32"],[65038,2],[32,"seed"],[65038,3],[32,0],[65038,4],[56,42],[65036,3],[65036,3],[32,12],[100],[97],[65038,3],[65036,3],[65036,3],[32,25],[98],[97],[65038,3],[65036,3],[65036,3],[32,27],[100],[97],[65038,3],[65036,2],[65036,4],[65036,3],[158],[65036,4],[32,1],[88],[65038,4],[65036,4],[32,16],[63,16],[32,0],[65038,5],[32,0],[65038,6],[32,16],[141,"u32"],[65038,7],[65036,0],[32,4],[90],[224],[141,"u8"],[65038,8],[56,305],[32,0],[65038,9],[56,74],[65036,7],[65036,9],[65036,1],[65036,5],[65036,9],[88],[149],[158],[65036,9],[32,1],[88],[65038,9],[65036,9],[32,16],[63,62],[65036,7],[32,0],[65036,7],[32,0],[149],[65036,2],[32,0],[149],[97],[158],[65036,7],[32,1],[65036,7],[32,1],[149],[65036,2],[32,1],[149],[97],[158],[65036,7],[32,2],[65036,7],[32,2],[149],[65036,2],[32,2],[149],[97],[158],[65036,7],[32,3],[65036,7],[32,3],[149],[65036,2],[32,3],[149],[97],[158],[65036,7],[32,4],[65036,7],[32,4],[149],[65036,2],[32,4],[149],[97],[158],[65036,7],[32,5],[65036,7],[32,5],[149],[65036,2],[32,5],[149],[97],[158],[65036,7],[32,6],[65036,7],[32,6],[149],[65036,2],[32,6],[149],[97],[158],[65036,7],[32,7],[65036,7],[32,7],[149],[65036,2],[32,7],[149],[97],[158],[65036,7],[32,8],[65036,7],[32,8],[149],[65036,2],[32,8],[149],[97],[158],[65036,7],[32,9],[65036,7],[32,9],[149],[65036,2],[32,9],[149],[97],[158],[65036,7],[32,10],[65036,7],[32,10],[149],[65036,2],[32,10],[149],[97],[158],[65036,7],[32,11],[65036,7],[32,11],[149],[65036,2],[32,11],[149],[97],[158],[65036,7],[32,12],[65036,7],[32,12],[149],[65036,2],[32,12],[149],[97],[158],[65036,7],[32,13],[65036,7],[32,13],[149],[65036,2],[32,13],[149],[97],[158],[65036,7],[32,14],[65036,7],[32,14],[149],[65036,2],[32,14],[149],[97],[158],[65036,7],[32,15],[65036,7],[32,15],[149],[65036,2],[32,15],[149],[97],[158],[32,0],[65038,10],[56,298],[65036,7],[65036,10],[149],[65038,11],[65036,8],[65036,6],[37],[32,1],[88],[65038,6],[65036,11],[210],[156],[65036,8],[65036,6],[37],[32,1],[88],[65038,6],[65036,11],[32,8],[100],[210],[156],[65036,8],[65036,6],[37],[32,1],[88],[65038,6],[65036,11],[32,16],[100],[210],[156],[65036,8],[65036,6],[37],[32,1],[88],[65038,6],[65036,11],[32,24],[100],[210],[156],[65036,2],[65036,10],[143,"u32"],[37],[113,"u32"],[65036,11],[97],[129,"u32"],[65036,10],[32,1],[88],[65038,10],[65036,10],[32,16],[63,240],[65036,5],[32,16],[88],[65038,5],[65036,5],[106],[65036,0],[110],[63,59],[65036,8],[40,"lzma"],[128,"buffer"],[42]];
+var CLASSIC_DECODE_TEMPLATE=[[65033,0],[32,"inverse"],[90],[32,"xorKey"],[97],[65035,0],[65033,0],[32,30],[100],[65038,0],[65037,1],[65045,"genericT"],[65033,0],[32,1073741823],[95],[65035,0],[65033,0],[32,2],[98],[65035,0],[65036,0],[110],[32,"stringTag"],[106],[64,76],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[32,8],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[32,16],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[32,24],[98],[96],[65038,2],[40,"utf8"],[126,"buffer"],[65033,0],[65036,2],[111,"getString"],[40,"intern"],[165,"genericT"],[65038,1],[56,201],[65036,0],[110],[32,"numberTag"],[106],[64,95],[32,1],[141,"genericT"],[65038,3],[126,"buffer"],[65033,0],[65036,3],[32,0],[65052,"genericT"],[40,"blockCopy"],[65036,3],[32,0],[163,"genericT"],[65038,1],[56,201],[65036,0],[110],[32,"arrayTag"],[106],[64,201],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[32,8],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[32,16],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[32,24],[98],[96],[65038,4],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[32,8],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[32,16],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[224],[145],[32,24],[98],[96],[65038,5],[208,"genericT"],[40,"typeHandle"],[111,"elementType"],[65036,5],[40,"arrayCreate"],[65038,6],[126,"buffer"],[65033,0],[65036,6],[32,0],[65036,4],[32,4],[89],[40,"blockCopy"],[65036,6],[165,"genericT"],[65038,1],[65036,1],[42]];
+var NEO_INIT_TEMPLATE=[[32,"words"],[65038,0],[32,"words"],[141,"u32"],[37],[208,"data"],[40,"initArray"],[65038,1],[32,16],[141,"u32"],[65038,2],[32,"seed"],[65038,3],[32,0],[65038,8],[56,42],[65036,3],[65036,3],[32,12],[100],[97],[65038,3],[65036,3],[65036,3],[32,25],[98],[97],[65038,3],[65036,3],[65036,3],[32,27],[100],[97],[65038,3],[65036,2],[65036,8],[65036,3],[158],[65036,8],[32,1],[88],[65038,8],[65036,8],[32,16],[63,16],[32,0],[65038,4],[32,0],[65038,5],[32,16],[141,"u32"],[65038,6],[65036,0],[32,4],[90],[141,"u8"],[65038,7],[56,304],[32,0],[65038,9],[56,73],[65036,6],[65036,9],[65036,1],[65036,4],[65036,9],[88],[149],[158],[65036,9],[32,1],[88],[65038,9],[65036,9],[32,16],[63,61],[65036,6],[32,0],[65036,6],[32,0],[149],[65036,2],[32,0],[149],[97],[158],[65036,6],[32,1],[65036,6],[32,1],[149],[65036,2],[32,1],[149],[97],[158],[65036,6],[32,2],[65036,6],[32,2],[149],[65036,2],[32,2],[149],[97],[158],[65036,6],[32,3],[65036,6],[32,3],[149],[65036,2],[32,3],[149],[97],[158],[65036,6],[32,4],[65036,6],[32,4],[149],[65036,2],[32,4],[149],[97],[158],[65036,6],[32,5],[65036,6],[32,5],[149],[65036,2],[32,5],[149],[97],[158],[65036,6],[32,6],[65036,6],[32,6],[149],[65036,2],[32,6],[149],[97],[158],[65036,6],[32,7],[65036,6],[32,7],[149],[65036,2],[32,7],[149],[97],[158],[65036,6],[32,8],[65036,6],[32,8],[149],[65036,2],[32,8],[149],[97],[158],[65036,6],[32,9],[65036,6],[32,9],[149],[65036,2],[32,9],[149],[97],[158],[65036,6],[32,10],[65036,6],[32,10],[149],[65036,2],[32,10],[149],[97],[158],[65036,6],[32,11],[65036,6],[32,11],[149],[65036,2],[32,11],[149],[97],[158],[65036,6],[32,12],[65036,6],[32,12],[149],[65036,2],[32,12],[149],[97],[158],[65036,6],[32,13],[65036,6],[32,13],[149],[65036,2],[32,13],[149],[97],[158],[65036,6],[32,14],[65036,6],[32,14],[149],[65036,2],[32,14],[149],[97],[158],[65036,6],[32,15],[65036,6],[32,15],[149],[65036,2],[32,15],[149],[97],[158],[32,0],[65038,10],[56,297],[65036,6],[65036,10],[149],[65038,11],[65036,7],[65036,5],[37],[32,1],[88],[65038,5],[65036,11],[210],[156],[65036,7],[65036,5],[37],[32,1],[88],[65038,5],[65036,11],[32,8],[100],[210],[156],[65036,7],[65036,5],[37],[32,1],[88],[65038,5],[65036,11],[32,16],[100],[210],[156],[65036,7],[65036,5],[37],[32,1],[88],[65038,5],[65036,11],[32,24],[100],[210],[156],[65036,2],[65036,10],[143,"u32"],[37],[75],[65036,11],[97],[84],[65036,10],[32,1],[88],[65038,10],[65036,10],[32,16],[63,239],[65036,4],[32,16],[88],[65038,4],[65036,4],[106],[65036,0],[110],[63,58],[65036,7],[40,"lzma"],[128,"buffer"],[42]];
+var NEO_DECODE_TEMPLATE=[[65033,0],[32,"inverse"],[90],[32,"xorKey"],[97],[65035,0],[65033,0],[32,30],[100],[65038,0],[65037,1],[65045,"genericT"],[65033,0],[32,1073741823],[95],[65035,0],[65033,0],[32,2],[98],[65035,0],[65036,0],[110],[32,"stringTag"],[106],[64,72],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[32,8],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[32,16],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[32,24],[98],[96],[65038,2],[40,"utf8"],[126,"buffer"],[65033,0],[65036,2],[111,"getString"],[40,"intern"],[165,"genericT"],[65038,1],[56,189],[65036,0],[110],[32,"numberTag"],[106],[64,91],[32,1],[141,"genericT"],[65038,3],[126,"buffer"],[65033,0],[65036,3],[32,0],[65052,"genericT"],[40,"blockCopy"],[65036,3],[32,0],[163,"genericT"],[65038,1],[56,189],[65036,0],[110],[32,"arrayTag"],[106],[64,189],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[32,8],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[32,16],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[32,24],[98],[96],[65038,4],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[32,8],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[32,16],[98],[96],[126,"buffer"],[65033,0],[37],[32,1],[88],[65035,0],[145],[32,24],[98],[96],[65038,5],[208,"genericT"],[40,"typeHandle"],[111,"elementType"],[65036,5],[40,"arrayCreate"],[65038,6],[126,"buffer"],[65033,0],[65036,6],[32,0],[65036,4],[32,4],[89],[40,"blockCopy"],[65036,6],[165,"genericT"],[65038,1],[65036,1],[42]];
+/* Historical compilers emit these exact structural variants. Branch operands
+ * are normalized instruction indices, so inserting/removing one known opcode
+ * requires the corresponding fixed target shift; no unknown IL is ignored. */
+function inlineInitializerTemplate() {
+    var out=[[0]],i=0;
+    while(i<INIT_TEMPLATE.length-1) {
+        var x=INIT_TEMPLATE[i].slice(0);
+        if(x[0]>=0x38&&x[0]<=0x44||x[0]==0xdd)x[1]++;
+        out.push(x);i++;
+    }
+    out.push([0x38,INIT_TEMPLATE.length+1]);out.push([0x2a]);return out;
+}
+function guardedLegacyDecoderTemplate(staticGuard) {
+    var out=[[0x28,"executing"],[0x28,"calling"],[staticGuard?0x28:0x6f,"equals"],[0x39,NEO_DECODE_TEMPLATE.length+4]],i=0;
+    while(i<NEO_DECODE_TEMPLATE.length) {
+        var x=NEO_DECODE_TEMPLATE[i].slice(0);
+        if(x[0]>=0x38&&x[0]<=0x44||x[0]==0xdd)x[1]+=4;
+        out.push(x);i++;
+    }
+    out.push([0xfe0d,7]);out.push([0xfe15,"genericT"]);out.push([0xfe0c,7]);out.push([0x2a]);return out;
+}
+function classicDecoderWithoutInternTemplate() {
+    var out=[],i=0,removed=-1;
+    while(i<CLASSIC_DECODE_TEMPLATE.length) {
+        var x=CLASSIC_DECODE_TEMPLATE[i];if(x[0]==0x28&&x[1]=="intern")removed=i;i++;
+    }
+    need(removed>=0,"internal classic template missing Intern");i=0;
+    while(i<CLASSIC_DECODE_TEMPLATE.length) {
+        if(i!=removed) {
+            x=CLASSIC_DECODE_TEMPLATE[i].slice(0);
+            if((x[0]>=0x38&&x[0]<=0x44||x[0]==0xdd)&&x[1]>removed)x[1]--;
+            out.push(x);
+        }
+        i++;
+    }
+    return out;
+}
+var INLINE_INIT_TEMPLATE=inlineInitializerTemplate();
+var GUARDED_LEGACY_DECODE_TEMPLATE=guardedLegacyDecoderTemplate(false);
+var STATIC_GUARDED_LEGACY_DECODE_TEMPLATE=guardedLegacyDecoderTemplate(true);
+var CLASSIC_NO_INTERN_DECODE_TEMPLATE=classicDecoderWithoutInternTemplate();
+function checkSites(m,sites) {
+    var i=0;while(i<m.il.length){var ins=m.il[i],op=ins.op,targets=[];
+        if(op>=0x2b&&op<=0x44||op==0xdd||op==0xde){var n=ins.width-1,d=DotNet.codeRead(m,ins.at+1,n);if(n==1&&d>=0x80)d-=0x100;if(n==4&&d>=0x80000000)d-=0x100000000;targets.push(ins.at+ins.width+d);}
+        if(op==0x45){var count=DotNet.codeRead(m,ins.at+1,4),j=0;while(j<count){d=DotNet.codeRead(m,ins.at+5+j*4,4);if(d>=0x80000000)d-=0x100000000;targets.push(ins.at+ins.width+d);j++;}}
+        var j=0;while(j<targets.length){var k=0;while(k<sites.length){var x=sites[k];need(targets[j]<=x.offsetInMethod||targets[j]>=x.offsetInMethod+x.span||(ins.at==x.offsetInMethod+5&&op==0x2b&&targets[j]==x.offsetInMethod+7),"external branch enters protected constant span");k++;}j++;}i++;
+    }
+}
+function norm(m) {
+    var out=[],positions={},i=0;
+    while(i<m.il.length) { positions[m.il[i].at]=i; i++; }
+    i=0; while(i<m.il.length) {
+        var x=m.il[i],op=x.op,v=null;
+        if(op==0x15) {op=0x20;v=0xffffffff;}
+        else if(op>=0x16&&op<=0x1e) {v=op-0x16;op=0x20;}
+        else if(op==0x1f) {op=0x20;v=DotNet.codeRead(m,x.at+1,1);if(v>=0x80)v+=0xffffff00;}
+        else if(op==0x20)v=x.value;
+        else if(op>=2&&op<=5) {v=op-2;op=0xfe09;}
+        else if(op>=6&&op<=9) {v=op-6;op=0xfe0c;}
+        else if(op>=10&&op<=13) {v=op-10;op=0xfe0e;}
+        else if(op>=14&&op<=19) {v=DotNet.codeRead(m,x.at+1,1);op=[0xfe09,0xfe0a,0xfe0b,0xfe0c,0xfe0d,0xfe0e][op-14];}
+        else if(op>=0x2b&&op<=0x44||op==0xdd||op==0xde) {
+            var width=x.width-1,d=DotNet.codeRead(m,x.at+1,width);if(width==1&&d>=0x80)d-=0x100;if(width==4&&d>=0x80000000)d-=0x100000000;
+            v=positions[x.at+x.width+d];need(v!=null,"invalid helper branch");if(op>=0x2b&&op<=0x37)op+=0xd;else if(op==0xde)op=0xdd;
+        }
+        else if(x.width==5)v=x.value;
+        else if(op>=0xfe09&&op<=0xfe0e)v=DotNet.codeRead(m,x.at+2,2);
+        else if(x.width==6)v=x.value;
+        else need(x.width==1||x.width==2,"unknown helper instruction");
+        out.push(v==null?[op]:[op,v]);i++;
+    }
+    return out;
+}
+function template(m,expected,binding) {
+    need(m!=null&&m.rva&&!m.extra&&(m.flags&0x10),"invalid constants helper");
+    var code=norm(m),i=0;need(code.length==expected.length,"unrecognized constants helper length");
+    while(i<code.length) {
+        var a=code[i],b=expected[i];need(a.length==b.length&&a[0]==b[0],"unrecognized constants helper opcode");
+        if(b.length>1) {if(typeof b[1]=="string") {if(binding[b[1]]==null)binding[b[1]]=a[1];else need(binding[b[1]]==a[1],"inconsistent helper operand");}else need(a[1]==b[1],"unrecognized constants helper operand");}
+        i++;
+    }
+}
+function multiply32(a,b) {return ((a&0xffff)*b+(a>>>16)*(b&0xffff)*0x10000)>>>0;}
+function constantProfile() {
+    var init=null,decoder=null,classic=false,inline=false,moduleInitializers=0,bindings={},i=1;
+    while(i<=rows[6]) {var m=methods[i];if(m.owner==1&&DotNet.stringIs(m.name,".cctor")) {need(++moduleInitializers==1,"multiple module initializers");if(m.length==6&&m.il.length==2&&m.il[0].op==0x28&&m.il[1].op==0x2a)init=DotNet.getMethod(m.il[0].value);else {init=m;inline=true;}}if(m.owner==1&&(DotNet.signature(m.sig,[0x10,1,1,0x1e,0,8])||DotNet.signature(m.sig,[0x10,1,1,0x1e,0,9]))) {need(decoder==null,"multiple constant decoders are unsupported");decoder=m;classic=DotNet.signature(m.sig,[0x10,1,1,0x1e,0,9]);}i++;}
+    need(init!=null&&decoder!=null,"ConfuserEx normal constants helpers missing");
+    var legacyDecoder=norm(decoder).length==GUARDED_LEGACY_DECODE_TEMPLATE.length;
+    need(!legacyDecoder||classic,"wrong historical decoder parameter type");
+    if(legacyDecoder)classic=false;
+    var staticGuard=legacyDecoder&&norm(decoder)[2][0]==0x28;
+    var neo=classic&&norm(init).length==NEO_INIT_TEMPLATE.length;
+    need(!inline||!classic,"unsupported classic inline initializer");
+    var noIntern=classic&&!neo&&norm(decoder).length==CLASSIC_NO_INTERN_DECODE_TEMPLATE.length;
+    template(init,inline?INLINE_INIT_TEMPLATE:classic?(neo?NEO_INIT_TEMPLATE:CLASSIC_INIT_TEMPLATE):INIT_TEMPLATE,bindings);
+    template(decoder,classic?(neo?NEO_DECODE_TEMPLATE:noIntern?CLASSIC_NO_INTERN_DECODE_TEMPLATE:CLASSIC_DECODE_TEMPLATE):legacyDecoder?(staticGuard?STATIC_GUARDED_LEGACY_DECODE_TEMPLATE:GUARDED_LEGACY_DECODE_TEMPLATE):DECODE_TEMPLATE,bindings);
+    need(bindings.words>0&&bindings.words<=0x400000&&bindings.words%16==0,"invalid encrypted word count");
+    need((bindings.inverse&1)&&bindings.stringTag<4&&bindings.numberTag<4&&bindings.arrayTag<4&&bindings.stringTag!=bindings.numberTag&&bindings.stringTag!=bindings.arrayTag&&bindings.numberTag!=bindings.arrayTag,"invalid decoder key or type tags");
+    need(DotNet.typeRefIs(bindings.u32,"System","UInt32")&&DotNet.typeRefIs(bindings.u8,"System","Byte"),"wrong initializer array types");
+    need(DotNet.memberIs(bindings.initArray,"System.Runtime.CompilerServices","RuntimeHelpers","InitializeArray"),"wrong array initializer");
+    if(!classic)need(DotNet.memberIs(bindings.executing,"System.Reflection","Assembly","GetExecutingAssembly")&&DotNet.memberIs(bindings.calling,"System.Reflection","Assembly","GetCallingAssembly")&&(staticGuard?DotNet.memberIs(bindings.equals,"System.Reflection","Assembly","op_Equality"):DotNet.memberIs(bindings.equals,"System","Object","Equals")),"wrong assembly guard");
+    need(DotNet.memberIs(bindings.utf8,"System.Text","Encoding","get_UTF8")&&DotNet.memberIs(bindings.getString,"System.Text","Encoding","GetString")&&(noIntern||DotNet.memberIs(bindings.intern,"System","String","Intern")),"wrong string decoding members");
+    runtimeMembers(bindings.utf8,bindings.getString,bindings.initArray);
+    if(!classic) {
+        if(staticGuard) {
+            var equality=DotNet.blob(memberRefs[bindings.equals%0x1000000].sig);
+            need(equality.size>=7&&DotNet.read(equality.at,1)==0&&DotNet.read(equality.at+1,1)==2&&DotNet.read(equality.at+2,1)==2&&DotNet.read(equality.at+3,1)==0x12,"wrong assembly equality signature");
+            var arg=DotNet.compressed(equality.at+4,equality.at+equality.size),next=equality.at+4+arg.size;
+            need(DotNet.codedTypeRefIs(arg.value,"System.Reflection","Assembly")&&next<equality.at+equality.size&&DotNet.read(next,1)==0x12,"wrong assembly equality argument");
+            arg=DotNet.compressed(next+1,equality.at+equality.size);
+            need(next+1+arg.size==equality.at+equality.size&&DotNet.codedTypeRefIs(arg.value,"System.Reflection","Assembly"),"wrong assembly equality argument");
+        } else need(DotNet.signature(memberRefs[bindings.equals%0x1000000].sig,[0x20,1,2,0x1c]),"wrong assembly guard signature");
+    }
+    if(!noIntern)need(DotNet.signature(memberRefs[bindings.intern%0x1000000].sig,[0,1,0x0e,0x0e]),"wrong string guard signature");
+    need(DotNet.memberIs(bindings.blockCopy,"System","Buffer","BlockCopy")&&DotNet.memberIs(bindings.typeHandle,"System","Type","GetTypeFromHandle")&&DotNet.memberIs(bindings.elementType,"System","Type","GetElementType")&&DotNet.memberIs(bindings.arrayCreate,"System","Array","CreateInstance"),"wrong typed decoder members");
+    need(Math.floor(bindings.genericT/0x1000000)==27,"invalid generic type token");
+    var t=DotNet.row(27,bindings.genericT%0x1000000);need(DotNet.signature(DotNet.read(t,blobWidth),[0x1e,0]),"wrong generic decoder type");
+    var decompress=DotNet.getMethod(bindings.lzma);need(DotNet.signature(decompress.sig,[0,1,0x1d,5,0x1d,5])&&(classic?decompress.length==(neo?120:125):decompress.length==120||decompress.length==140),"unsupported LZMA helper");
+    need(Math.floor(bindings.data/0x1000000)==4&&Math.floor(bindings.buffer/0x1000000)==4,"invalid constants fields");
+    var dataRid=bindings.data%0x1000000,bufferRid=bindings.buffer%0x1000000;
+    need(dataRid>0&&dataRid<=rows[4]&&bufferRid>0&&bufferRid<=rows[4]&&(fields[dataRid].flags&0x110)==0x110&&(fields[bufferRid].flags&0x10)&&DotNet.signature(fields[bufferRid].sig,[6,0x1d,5]),"wrong constants field types");
+    var dataRva=0,j=1;while(j<=rows[29]) {t=DotNet.row(29,j);if(DotNet.read(t+4,DotNet.idx(4))==dataRid){need(dataRva==0,"duplicate constants RVA");dataRva=DotNet.read(t,4);}j++;}
+    need(dataRva>0,"constants data missing");var bytes=bindings.words*4;
+    var dataSig=DotNet.blob(fields[dataRid].sig);need(dataSig.size>=3&&DotNet.read(dataSig.at,1)==6&&DotNet.read(dataSig.at+1,1)==0x11,"wrong encrypted field signature");
+    var dataType=DotNet.compressed(dataSig.at+2,dataSig.at+dataSig.size);need(dataType.size+2==dataSig.size&&(dataType.value&3)==0,"encrypted field is not an explicit value type");
+    var layoutFound=false;j=1;while(j<=rows[15]){t=DotNet.row(15,j);if(DotNet.read(t+6,DotNet.idx(2))==Math.floor(dataType.value/4)){need(!layoutFound&&DotNet.read(t+2,4)==bytes,"encrypted field layout mismatch");layoutFound=true;}j++;}need(layoutFound,"encrypted field layout missing");
+    var at=DotNet.rva(dataRva,bytes),key=[],state=bindings.seed;
+    j=0;while(j<16){state=(state^(state>>>12))>>>0;state=(state^(state<<25))>>>0;state=(state^(state>>>27))>>>0;key.push(state);j++;}
+    var plain=[],word=0;j=0;while(j<bindings.words){var n=j%16;word=(DotNet.read(at+j*4,4)^key[n])>>>0;key[n]=(key[n]^word)>>>0;plain.push(word&0xff);plain.push((word>>>8)&0xff);plain.push((word>>>16)&0xff);plain.push(word>>>24);j++;}
+    var compactHeader=!classic&&decompress.length==140,headerSize=compactHeader?9:13,shift=compactHeader?4:0;need(plain.length>=headerSize,"truncated constants compression header");var normalized=Binary.copy();need(normalized!=null&&normalized.resize(plain.length+shift),"cannot allocate compression buffer");
+    j=0;while(j<headerSize){need(normalized.write(j,plain[j],1),"compression header write failed");j++;}if(compactHeader)need(normalized.write(9,0,4),"compression size write failed");j=headerSize;while(j<plain.length){need(normalized.write(j+shift,plain[j],1),"compression data write failed");j++;}
+    var decoded=normalized.decompressLzma(0x1000000);need(decoded!=null,"invalid or oversized LZMA constants");plain=[];j=0;while(j<decoded.size()){plain.push(decoded.read(j,1));j++;}
+    var specs=[],specWidth=DotNet.coded(1,[6,10]);j=1;while(j<=rows[43]){t=DotNet.row(43,j);var def=DotNet.read(t,specWidth);if(!(def&1)&&Math.floor(def/2)==decoder.rid){need(DotNet.signature(DotNet.read(t+specWidth,blobWidth),[0x0a,1,0x0e]),"only string decoder instances are supported");specs[j]=true;}j++;}
+    var calls=[];i=1;while(i<=rows[6]){m=methods[i];var localSites=[];j=0;while(j<m.il.length){var ins=m.il[j];if((ins.op==0x27||ins.op==0x28||ins.op==0x6f||ins.op==0x73||ins.op==0xd0||ins.op==0xfe06||ins.op==0xfe07)&&Math.floor(ins.value/0x1000000)==43&&specs[ins.value%0x1000000]){
+        need(ins.op==0x28&&j>=(classic?1:2)&&!m.extra,"unsupported decoder reference or exception sections");var value=m.il[j-(classic?1:2)],branch=m.il[j-1];need(value.op==0x20&&value.width==5&&(classic||branch.op==0x2b&&branch.width==2&&DotNet.codeRead(m,branch.at+1,1)==0),"unsupported encoded constant site");
+        var id=(multiply32(value.value,bindings.inverse)^bindings.xorKey)>>>0;need(id>>>30==bindings.stringTag,"encoded value is not a string");var start=(id&0x3fffffff)*4;need(start<=plain.length-4,"string offset exceeds constants");var len=plain[start]+plain[start+1]*0x100+plain[start+2]*0x10000+plain[start+3]*0x1000000;need(len<=plain.length-start-4,"string range exceeds constants");
+        var site={at:m.code+value.at,offsetInMethod:value.at,span:ins.at+ins.width-value.at,start:start+4,length:len,offset:start};calls.push(site);localSites.push(site);
+    }j++;}if(localSites.length)checkSites(m,localSites);i++;}
+    need(calls.length>0,"no protected string sites found");return {bytes:plain,calls:calls,count:0};
+}
+// Start the target-specific workflow.
+function init() {
+    var image=DotNet.open(true,true), i=0, m;
+    rows=image.rows;
+    methods=image.methods;
+    fields=image.fields;
+    memberRefs=image.memberRefs;
+    blobWidth=image.blobWidth;
+    need(rows[0]==1&&rows[2]>0&&rows[6]>0&&rows[29]>0,"missing managed code or encrypted fields");
+    var profile=constantProfile(),pool=DotNet.userStringPool(),replacements=[],tokens={},k=0;
+    i=0;while(i<profile.calls.length){var site=profile.calls[i];if(tokens[site.offset]==null){tokens[site.offset]=DotNet.appendString(pool,DotNet.utf16(profile.bytes,site.start,site.length));profile.count++;}replacements.push({at:site.at,span:site.span,token:tokens[site.offset]});i++;}
+    var outfile=DEBUGGER.getOption("OUTFILE"); need(typeof outfile=="string"&&outfile.length>0,"OUTFILE must be a nonempty string");
+    output=DotNet.rebuildUserStrings(pool); need(output!=null,"cannot rebuild user-string metadata");
+    i=0; while(i<replacements.length) { need(output.write(replacements[i].at,0x72,1)&&output.write(replacements[i].at+1,replacements[i].token,4),"cannot restore ldstr"); var pad=5;while(pad<replacements[i].span){need(output.write(replacements[i].at+pad,0,1),"cannot remove decoder call");pad++;}i++; }
+    need(output.save(outfile),"cannot save deobfuscated assembly");
+    DEBUGGER.log("wrote "+outfile+": restored "+profile.count+" strings at "+replacements.length+" call sites; unused helpers retained");
+}

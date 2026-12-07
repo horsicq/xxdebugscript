@@ -1,0 +1,142 @@
+// Author: hors <horsicq@gmail.com>
+/* Static inverse of the tested .NETZ 0.2.7/0.4.5/0.4.8 resource loaders.
+ * No CLR, decompressor helper or input entry point is executed. */
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: ".NETZ unpacker", version: "1.1.0" };
+}
+
+function getDescription() {
+    return "Extracts the original managed executable and embedded managed dependencies from tested .NETZ zlib/raw-Deflate resource loaders, preserving the decompressed file bytes.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_DEPENDENCIES=true; MAX_OUTPUT=0x10000000;';
+}
+
+function need(ok, message) {
+    if (!ok) throw ".NETZ: " + message;
+}
+
+function loaderProfile() {
+    var image = DotNet.open(false), owner = 0, start = null, getter = 0, main = null;
+    var i, method, raw = false, zlib = false;
+    for (i = 1; i < image.types.length; i++) {
+        if (DotNet.stringIs(image.types[i].ns, "netz") && DotNet.stringIs(image.types[i].name, "NetzStarter")) {
+            need(owner == 0, "ambiguous loader type");
+            owner = i;
+        }
+    }
+    need(owner != 0, "no supported .NETZ loader type");
+    for (i = 1; i < image.methods.length; i++) {
+        method = image.methods[i];
+        if (method.owner != owner || !method.length || !(method.flags & 0x10)) continue;
+        if (DotNet.stringIs(method.name, "StartApp") && (DotNet.signature(method.sig, [0, 1, 8, 0x1d, 0x0e]) ||
+                DotNet.signature(method.sig, [0, 1, 1, 0x1d, 0x0e]))) {
+            need(start == null, "ambiguous StartApp");
+            start = method;
+        } else if (DotNet.stringIs(method.name, "GetResource") && DotNet.signature(method.sig, [0, 1, 0x1d, 5, 0x0e])) {
+            need(getter == 0, "ambiguous resource getter");
+            getter = method.rid;
+        } else if (DotNet.stringIs(method.name, "Main") && (DotNet.signature(method.sig, [0, 1, 8, 0x1d, 0x0e]) ||
+                DotNet.signature(method.sig, [0, 1, 1, 0x1d, 0x0e]))) {
+            need(main == null, "ambiguous Main");
+            main = method;
+        }
+    }
+    need(start != null && getter != 0 && main != null, "missing typed loader methods");
+    need(DotNet.sameBlob(start.sig, main.sig), "Main and StartApp entry signatures differ");
+    need(DotNet.read(image.cli + 0x14, 4) == 0x06000000 + main.rid, "entry point does not select loader Main");
+    need(start.il.length > 0, "empty StartApp method");
+    var at = start.il[0].op == 0 ? 1 : 0;
+    need(start.il.length > at + 1 && start.il[at].op == 0x72 &&
+        DotNet.userStringIs(start.il[at].value, "A6C24BF5-3690-4982-887E-11E1B159B249") &&
+        start.il[at + 1].op == 0x28 && start.il[at + 1].value == 0x06000000 + getter,
+        "StartApp does not select the producer resource");
+    var invokesStart = false;
+    for (i = 0; i < main.il.length; i++) {
+        if (main.il[i].op == 0x28 && main.il[i].value == 0x06000000 + start.rid) invokesStart = true;
+    }
+    need(invokesStart, "Main does not call StartApp");
+    for (i = 1; i < image.typeRefs.length; i++) {
+        if (DotNet.typeRefIs(0x01000000 + i, "System.IO.Compression", "DeflateStream")) raw = true;
+        if (DotNet.typeRefIs(0x01000000 + i, "ICSharpCode.SharpZipLib.Zip.Compression.Streams", "InflaterInputStream")) zlib = true;
+    }
+    need(raw != zlib, "unsupported or ambiguous compression provider");
+    return zlib;
+}
+
+function dependencyName(key) {
+    var comma = key.indexOf("!2");
+    var name = comma < 0 ? key : key.substr(0, comma);
+    var result = "";
+    for (var i = 0; i < name.length; i++) {
+        if (name.substr(i, 2) == "!3") {
+            result += ".resources";
+            i++;
+        } else {
+            var code = name.charCodeAt(i);
+            need((code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) ||
+                (code >= 0x61 && code <= 0x7a) || code == 0x2d || code == 0x2e || code == 0x5f,
+                "dependency name is outside the portable filename profile");
+            result += name.charAt(i);
+        }
+    }
+    need(result.length > 0 && result.length <= 0x80 && result.charAt(0) != "." &&
+        result.charAt(result.length - 1) != ".", "invalid dependency name");
+    if (result.substr(result.length - 4).toLowerCase() != ".dll") result += ".dll";
+    var stem = result.toLowerCase().split(".")[0];
+    need(stem != "con" && stem != "prn" && stem != "aux" && stem != "nul" &&
+        !(stem.length == 4 && (stem.substr(0, 3) == "com" || stem.substr(0, 3) == "lpt") &&
+            stem.charAt(3) >= "1" && stem.charAt(3) <= "9"), "reserved dependency filename");
+    return result;
+}
+
+// Start the target-specific workflow.
+function init() {
+    var outfile = DEBUGGER.getOption("OUTFILE");
+    var dependencies = DEBUGGER.getOption("ADD_DEPENDENCIES");
+    var maximum = DEBUGGER.getOption("MAX_OUTPUT");
+    need(typeof outfile == "string" && outfile.length > 0, "OUTFILE must be a nonempty string");
+    need(typeof dependencies == "boolean", "ADD_DEPENDENCIES must be boolean");
+    need(typeof maximum == "number" && maximum >= 0x100 && maximum <= 0x10000000 &&
+        Math.floor(maximum) == maximum, "MAX_OUTPUT must be an integer in 0x100..0x10000000");
+    var zlib = loaderProfile(), resources = DotNet.resources(), container = null;
+    for (var i = 0; i < resources.length; i++) {
+        if (resources[i].name == "app.resources") {
+            need(container == null && resources[i].implementation == 0, "ambiguous or external resource container");
+            container = Binary.slice(resources[i].offset, resources[i].size);
+        }
+    }
+    need(container != null, "missing app.resources");
+    var entries = container.resourceEntries(), main = null, outputs = [], used = {}, total = 0;
+    var slash = Math.max(outfile.lastIndexOf("/"), outfile.lastIndexOf("\\"));
+    var folder = outfile.substr(0, slash + 1), mainName = outfile.substr(slash + 1).toLowerCase();
+    used[mainName] = true;
+    for (i = 0; i < entries.length; i++) {
+        var entry = entries[i];
+        need(entry.type == 0x20, "resource entry is not a byte array");
+        if (entry.name == "zip.dll") continue;
+        var isMain = entry.name == "A6C24BF5-3690-4982-887E-11E1B159B249";
+        if (!isMain && !dependencies) continue;
+        var compressed = container.slice(entry.offset, entry.size);
+        var decoded = zlib ? compressed.decompressZlib(maximum - total) : compressed.decompressDeflate(maximum - total);
+        need(decoded != null, "invalid, truncated or oversized compressed assembly");
+        decoded.resources();
+        total += decoded.size();
+        need(total <= maximum, "combined output exceeds MAX_OUTPUT");
+        if (isMain) {
+            need(main == null, "duplicate main assembly resource");
+            main = decoded;
+        } else {
+            var name = dependencyName(entry.name), lower = name.toLowerCase();
+            need(!used[lower], "output filename collision");
+            used[lower] = true;
+            outputs.push({ name: folder + name, data: decoded });
+        }
+    }
+    need(main != null, "missing main assembly resource");
+    need(main.save(outfile), "cannot save unpacked executable");
+    for (i = 0; i < outputs.length; i++) need(outputs[i].data.save(outputs[i].name), "cannot save dependency");
+    DEBUGGER.log("wrote " + outfile + " and " + outputs.length + " dependencies; original decompressed bytes preserved");
+}

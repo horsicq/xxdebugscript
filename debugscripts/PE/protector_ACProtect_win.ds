@@ -1,0 +1,95 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute an ACProtect-protected Windows PE32 image and rebuild it at the
+ * original entry. All ACProtect variants (1.09g/1.32/1.41, Standard 2.0,
+ * Pro 2.1.0) carry a `.perplex` stub section; 1.x/Pro enter it directly,
+ * Standard 2.0 reaches it through a tiny push/ret trampoline at the PE
+ * entry. Detection is a phase machine: once execution has been inside
+ * .perplex, the first instruction pointer in any OTHER image section is the
+ * OEP (calls into the emulator's API thunks outside the image are ignored).
+ * Output is unpacked.exe in the host working directory; use external
+ * scratch. */
+var OUTFILE = "unpacked.exe", MAX_STEPS = 0x6000000, MAX_EXT = 0x40000;
+var MAX_IMAGE_SIZE = 0x10000000;
+var base = 0, imageEnd = 0, entry = 0;
+var perplexStart = 0, perplexEnd = 0, phase = 0;
+var steps = 0, extCount = 0, saved = false;
+
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "ACProtect (Windows PE32)", version: "1.0.0"};
+}
+function getDescription() {
+    return "Executes an ACProtect .perplex Windows PE32 stub and rebuilds the restored PE image at its original entry.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_STEPS=0x6000000; MAX_EXT=0x40000; MAX_IMAGE_SIZE=0x10000000;';
+}
+function bounded(value, low, high, name) {
+    if (typeof value != "number" || value % 1 || value < low || value > high) throw "invalid " + name;
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_STEPS = DEBUGGER.getOption("MAX_STEPS");
+    MAX_EXT = DEBUGGER.getOption("MAX_EXT");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
+        throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+    bounded(MAX_STEPS, 0x10000, 0x40000000, "MAX_STEPS");
+    bounded(MAX_EXT, 0x100, 0x1000000, "MAX_EXT");
+    bounded(MAX_IMAGE_SIZE, 0x1000, 0x10000000, "MAX_IMAGE_SIZE");
+    if (!PE.isPE() || PE.getMachine() != 0x14c) throw "ACProtect requires an x86 PE32 image";
+    if (!PE.isSectionNamePresent(".perplex")) throw "expected an ACProtect PE image (.perplex section missing)";
+    DEBUGGER.onExit(function () { if (!saved) throw "ACProtect target exited before its original entry was rebuilt"; });
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+function atEntry() {
+    base = DEBUGGER.imageBase();
+    entry = DEBUGGER.ip();
+    if (DEBUGGER.pointerSize() != 4 || DEBUGGER.imageBase() != base) throw "ACProtect execution width mismatch";
+    var nt = base + DEBUGGER.readU32(base + 0x3c), opt = nt + 24;
+    var size = DEBUGGER.readU32(opt + 56);
+    if (size < 0x1000 || size > MAX_IMAGE_SIZE) throw "unsupported ACProtect image bounds";
+    imageEnd = base + size;
+    var count = DEBUGGER.readU16(nt + 6), table = opt + DEBUGGER.readU16(nt + 20);
+    if (!count || count > 96) throw "invalid ACProtect section table";
+    var i = 0;
+    while (i < count) {
+        if (PE.getSectionName(i) == ".perplex") {
+            var p = table + i * 40;
+            var vs = DEBUGGER.readU32(p + 8), va = DEBUGGER.readU32(p + 12), rs = DEBUGGER.readU32(p + 16);
+            var sz = vs > rs ? vs : rs;
+            perplexStart = base + va; perplexEnd = perplexStart + sz;
+            if (perplexEnd > imageEnd) perplexEnd = imageEnd;
+        }
+        i++;
+    }
+    if (!perplexStart) throw "ACProtect .perplex section not mapped";
+    if (entry >= perplexStart && entry < perplexEnd) phase = 1;
+    DEBUGGER.log("ACProtect entry=" + entry.toString(16) + " perplex=" + perplexStart.toString(16) + "-" + perplexEnd.toString(16) + " phase=" + phase);
+    DEBUGGER.onStep(onStep);
+    onStep();
+}
+function onStep() {
+    steps++;
+    if (steps > MAX_STEPS) throw "ACProtect OEP search exceeded MAX_STEPS (pc=" + DEBUGGER.ip().toString(16) + ")";
+    var pc = DEBUGGER.ip();
+    if (pc >= base && pc < imageEnd) {
+        if (pc >= perplexStart && pc < perplexEnd) {
+            phase = 1;
+        } else if (phase == 1) {
+            DEBUGGER.onStep(null);
+            var dump = DEBUGGER.dumpAndRebuildAsPE(pc);
+            if (dump == null || !dump.save(OUTFILE)) throw "cannot save ACProtect rebuilt PE";
+            saved = true;
+            DEBUGGER.log("ACProtect wrote " + OUTFILE + " (" + dump.size() + " bytes), OEP=" + pc.toString(16) + ", steps=" + steps);
+            DEBUGGER.stop();
+            return;
+        }
+    } else {
+        extCount++;
+        if (extCount > MAX_EXT) throw "ACProtect exceeded MAX_EXT outside-image calls (pc=" + pc.toString(16) + ")";
+    }
+    DEBUGGER.step();
+}

@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name: "Win16 InstallShield self-extracting setup media", version: "1.1.0" };
+}
+
+function getDescription() {
+    return "Preserves extracted InstallShield setup files at the Win16 wizard welcome page. INSTALL and ACCEPT_LICENSE let the guest wizard finish an authorized installation.";
+}
+
+function getDefaultOptions() {
+    return 'MAX_INSTRUCTIONS=400000000; INSTALL=false; ACCEPT_LICENSE=false; SETUP_TYPE="Typical"; COMPONENT_POINTS="[]";';
+}
+
+function hasControl(dialog, id, type, actionable) {
+    for (var index = 0; index < dialog.controls.length; ++index) {
+        var control = dialog.controls[index];
+        if (control.id === id && control.classAtom === type && (!actionable || (control.visible && control.enabled)))
+            return true;
+    }
+    return false;
+}
+
+function normalizedLabel(text) {
+    return text.replace(/&/g, "").trim().toLowerCase();
+}
+
+function componentPoints(option) {
+    if (typeof option !== "string") throw "COMPONENT_POINTS must be a JSON array of client-pixel pairs";
+    var points = JSON.parse(option);
+    if (!Array.isArray(points) || points.some(function (point) {
+        return !Array.isArray(point) || point.length !== 2 || point.some(function (coordinate) {
+            return typeof coordinate !== "number" || coordinate % 1 || coordinate < 0 || coordinate > 65535;
+        });
+    })) throw "COMPONENT_POINTS must be a JSON array of client-pixel pairs";
+    return points;
+}
+
+function chooseSetupType(label) {
+    var rows = GUEST.listItems(401);
+    if (!rows.length) return false;
+    for (var index = 0; index < rows.length; ++index) {
+        if (normalizedLabel(rows[index].text) === normalizedLabel(label))
+            return rows[index].selected || GUEST.select(401, rows[index].text);
+    }
+    throw "Setup Type is unavailable: " + label;
+}
+
+function selectComponents(dialog, points, selection) {
+    if (!points.length) throw "This setup type requires COMPONENT_POINTS to select its custom components";
+    var listing = -1, requiredSpace;
+    for (var index = 0; index < dialog.controls.length; ++index) {
+        var control = dialog.controls[index];
+        if (control.id === 401 && control.classAtom === 255 && control.text === "ISAVIEWCMPTWINDOW" &&
+            control.enabled && control.visible) listing = index;
+        if (control.id === 716 && control.visible) requiredSpace = parseInt(control.text.replace(/[^0-9]/g, ""), 10);
+    }
+    if (listing < 0 || !isFinite(requiredSpace)) return false;
+    if (selection.next && requiredSpace <= selection.previousSpace) return false;
+    if (selection.next === points.length) return true;
+    var point = points[selection.next];
+    if (!GUEST.clickAt(listing, point[0], point[1])) throw "Cannot select the requested InstallShield component";
+    selection.previousSpace = requiredSpace;
+    ++selection.next;
+    return false;
+}
+
+function finishSetup(resourceId) {
+    if (resourceId === 12031) {
+        if (GUEST.checkState(503) !== 1 && (!GUEST.click(503) || GUEST.checkState(503) !== 1))
+            throw "Setup has no accessible option to postpone restart";
+        return;
+    }
+    for (var check = 501; check <= 502; ++check) {
+        if (GUEST.checkState(check) === 1 && (!GUEST.click(check) || GUEST.checkState(check) !== 0))
+            throw "Cannot turn off the optional readme or application launch";
+    }
+}
+
+function init() {
+    var budget = DEBUGGER.getOption("MAX_INSTRUCTIONS");
+    if (typeof budget !== "number" || budget % 1 || budget < 1 || budget > 1000000000)
+        throw "MAX_INSTRUCTIONS must be an integer from 1 through 1000000000";
+    var install = DEBUGGER.getOption("INSTALL"), accept = DEBUGGER.getOption("ACCEPT_LICENSE");
+    if (typeof install !== "boolean" || typeof accept !== "boolean")
+        throw "INSTALL and ACCEPT_LICENSE must be boolean options";
+    if (install && !accept) throw "Review the license before enabling INSTALL with ACCEPT_LICENSE";
+    var setupType = DEBUGGER.getOption("SETUP_TYPE");
+    if (typeof setupType !== "string" || !normalizedLabel(setupType)) throw "SETUP_TYPE must be a wizard choice";
+    var points = componentPoints(DEBUGGER.getOption("COMPONENT_POINTS"));
+
+    var button = 0x80;
+    var label = 0x82;
+    var extractedMedia = false;
+    var setupPreparation = false;
+    var installationStarted = false, finishClicked = false;
+    var pages = {}, phase = "the welcome page";
+    var selection = { next: 0, previousSpace: 0 };
+    var actions = { 10105: 1, 12004: 6, 12005: 1, 12006: 1, 12007: 1, 12008: 1, 12024: 1,
+                    12029: 6, 12030: 1, 12031: 1, 12032: 1, 12033: 1 };
+    while (budget > 0) {
+        var batch = Math.min(budget, 100000);
+        var state = GUEST.run(batch);
+        budget -= batch;
+        var dialog = GUEST.resourceDialog();
+        if (dialog) {
+            if (dialog.resourceId === 101 && hasControl(dialog, 200, label, true) && hasControl(dialog, 1000, button, true))
+                extractedMedia = true;
+            if (extractedMedia && dialog.resourceId === 7500 && hasControl(dialog, 101, label, true) &&
+                hasControl(dialog, 2, button, true)) setupPreparation = true;
+            if (setupPreparation && dialog.resourceId === 12006 && hasControl(dialog, 710, label, true) &&
+                hasControl(dialog, 1, button, true) && hasControl(dialog, 9, button, true)) {
+                if (!install) return;
+                installationStarted = true;
+            }
+            var id = dialog.resourceId, action = actions[id];
+            if (installationStarted && action && !pages[id] && hasControl(dialog, action, button, true)) {
+                phase = dialog.caption;
+                if (id === 12033 && !chooseSetupType(setupType)) continue;
+                if (id === 12024 && !selectComponents(dialog, points, selection)) continue;
+                if (id === 12031 || id === 12032) finishSetup(id);
+                if (!GUEST.click(action)) throw "Cannot advance InstallShield at " + phase;
+                pages[id] = true;
+                if (id === 12031 || id === 12032) finishClicked = true;
+                continue;
+            }
+        }
+        if (state === "waiting") {
+            var prompt = GUEST.dialog();
+            throw "Setup paused at " + (prompt ? prompt.caption + ": " + prompt.text : dialog ? dialog.caption : phase);
+        }
+        if (state === "exited") {
+            if (finishClicked && GUEST.exitCode() === 0) return;
+            throw "Setup exited at " + phase + " with code " + GUEST.exitCode();
+        }
+    }
+    throw "Setup did not complete within MAX_INSTRUCTIONS (last page " + phase + ")";
+}

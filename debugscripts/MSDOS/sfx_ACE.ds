@@ -1,0 +1,38 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+function getScriptInfo() {
+    return { name: "ACE SFX (DOS)", version: "1.0" };
+}
+
+function getDescription() {
+    return "Runs a DOS ACE self-extractor in the guest working directory.";
+}
+
+function getDefaultOptions() {
+    return "CONFIRM=false";
+}
+
+// Start the target-specific workflow.
+function init() {
+    var confirm = DEBUGGER.getOption("CONFIRM");
+    if (typeof confirm !== "boolean") throw "CONFIRM must be true or false";
+    var size = Binary.size();
+    if (size < 64 || Binary.readU8(0) !== 77 || Binary.readU8(1) !== 90 || PE.isPE())
+        throw "Expected an MS-DOS MZ self-extractor";
+    var last = Binary.readU8(2) + 256 * Binary.readU8(3);
+    var pages = Binary.readU8(4) + 256 * Binary.readU8(5);
+    var imageEnd = (pages - 1) * 512 + (last || 512);
+    if (imageEnd < 64 || imageEnd + 14 > size)
+        throw "The DOS load image has an invalid size";
+    // The ACE main header starts at the end of the DOS load image.
+    if (Binary.readU8(imageEnd + 4) !== 0 ||
+        Binary.findBytes(imageEnd + 7, 7, [42, 42, 65, 67, 69, 42, 42]) !== imageEnd + 7)
+        throw "Expected a DOS ACE self-extractor";
+    DEBUGGER.onExit(function () {
+        var status = DEBUGGER.exitCode();
+        if (status !== 0) throw "The self-extractor exited with DOS status " + status;
+    });
+    DEBUGGER.create(function () {
+        if (confirm && !DEBUGGER.key(89)) throw "Could not queue the DOS confirmation key";
+    });
+}

@@ -1,0 +1,387 @@
+// Author: hors <horsicq@gmail.com>
+/* Run the Inno Setup wizard inside CXWindowsEmulator with --ui-script.
+ * Keep the installer and its output in a fresh guest work directory.
+ * Standard wizard controls can be followed by their classes and roles.
+ * CAPTIONS can supply additional titles for custom dialogs or legacy pages.
+ */
+function getScriptInfo() {
+    return { name:  "Inno Setup Wizard", version: "2.3.0"};
+}
+
+function getDescription() {
+    return "Unpacks through the guest Inno Setup wizard. SAVE_REGISTRY controls whether to export Registry.ini beside the extracted files.";
+}
+
+function getDefaultOptions() {
+    return 'ACCEPT_LICENSE=false; TIMEOUT_MS=180000; CAPTIONS=""; SAVE_REGISTRY=true; REGISTRY_DIRECTORY=""; FINISH_CHECKLIST="";';
+}
+
+function normalize(text) {
+    return text.replace(/&/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function readFinishChecklist(value) {
+    function integer(number, minimum) {
+        return typeof number === "number" && number >= minimum && number <= 0x7fffffff && number % 1 === 0;
+    }
+    if (typeof value !== "string") throw "FINISH_CHECKLIST must contain a JSON object";
+    if (!value) return null;
+
+    var config = JSON.parse(value);
+    if (!config || typeof config !== "object" || !Array.isArray(config.rows) ||
+        !integer(config.rowHeight, 1) || !integer(config.checkboxX, 0))
+        throw "FINISH_CHECKLIST requires rows, a positive rowHeight, and a nonnegative checkboxX";
+    if (config.rows.some(function (row, index) { return !integer(row, 0) || config.rows.indexOf(row) !== index; }))
+        throw "FINISH_CHECKLIST rows must be unique nonnegative integers";
+    return config;
+}
+
+function readCaptions(text) {
+    var captions = {
+        wizard: [], setup: ["Setup"], language: ["Select Setup Language"],
+        yes: ["Yes"], no: ["No"], ok: ["OK"], confirmIntro: ["will install"],
+        confirm: ["do you wish to continue?", "do you want to continue?"],
+        welcome: ["Welcome", "Welcome to Setup"], license: ["License Agreement"],
+        accept: ["I accept the agreement", "I accept the license agreement"],
+        directory: ["Select Destination Directory", "Select Destination Location"],
+        page: ["Information", "Select Components", "Select Start Menu Folder", "Select Additional Tasks"],
+        blocked: ["Password", "User Information"],
+        ready: ["Ready to Install"], busy: ["Preparing to Install"], progress: ["Installing"],
+        complete: ["Setup Completed", "Setup Complete", "Completing Setup"],
+        restartLater: ["No, I will restart the computer later", "No, I will restart my computer later"],
+        next: ["Next >", "Next"], install: ["Install"], finish: ["Finish"]
+    };
+    if (typeof text !== "string") throw "CAPTIONS must be a JSON string containing an object";
+    if (text) {
+        var overrides = JSON.parse(text), names = Object.keys(captions);
+        if (!overrides || typeof overrides !== "object" || Array.isArray(overrides))
+            throw "CAPTIONS must be a JSON object";
+        Object.keys(overrides).forEach(function (name) {
+            if (names.indexOf(name) < 0) throw "Unknown CAPTIONS key: " + name;
+            captions[name] = typeof overrides[name] === "string" ? [overrides[name]] : overrides[name];
+        });
+    }
+    Object.keys(captions).forEach(function (name) {
+        if (!Array.isArray(captions[name])) throw "CAPTIONS." + name + " must be a string or an array of strings";
+        captions[name] = captions[name].map(function (text) {
+            if (typeof text !== "string" || !normalize(text)) throw "Empty or invalid CAPTIONS." + name;
+            return normalize(text);
+        });
+    });
+    return captions;
+}
+
+function visible(object) {
+    return object.visible && object.width > 0 && object.height > 0;
+}
+
+function active(object) {
+    return visible(object) && object.active && object.enabled;
+}
+
+function childOf(object, root, byId, budget) {
+    while (object && object.parentUuid && budget-- > 0) {
+        if (object.parentUuid === root.uuid) return true;
+        object = byId[object.parentUuid];
+    }
+    return false;
+}
+
+function isButton(object) {
+    var name = object.className.toLowerCase();
+    return object.role === "button" || name === "tbutton" || name === "tnewbutton";
+}
+
+function isRadio(object) {
+    var name = object.className.toLowerCase();
+    return object.role === "radio" || name === "tradiobutton" || name === "tnewradiobutton";
+}
+
+function isHeading(object) {
+    var name = object.className.toLowerCase();
+    return object.role === "label" || name === "tlabel" || name === "tstatictext" || name === "tnewstatictext";
+}
+
+function isGuestDirectory(text) {
+    return typeof text === "string" && /^[Cc]:[\\/]/.test(text) && !/[\x00-\x1f]/.test(text);
+}
+
+function readDestination(scope, wizardUuid) {
+    var directory = "";
+    var legacyDirectoryList = wizardUuid && hasActiveClass(scope, ["tnewdirectorylistbox"]);
+    for (var i = 0; i < scope.length; ++i) {
+        var object = scope[i], name = object.className.toLowerCase();
+        if (!visible(object) || !object.active || !isGuestDirectory(object.title)) continue;
+        if (object.role !== "edit" && name !== "tedit" && name !== "tnewedit" && name !== "tnewpathedit") continue;
+        if (wizardUuid && name !== "tnewpathedit" && !legacyDirectoryList) {
+            if (!object.parentUuid || object.parentUuid === wizardUuid || !scope.some(function (button) {
+                return button.parentUuid === object.parentUuid && active(button) && isButton(button);
+            })) continue;
+        }
+        if (directory && directory !== object.title) return "";
+        directory = object.title;
+    }
+    return directory;
+}
+
+function findControl(scope, labels, kind) {
+    var found = null;
+    scope.forEach(function (object) {
+        if (!active(object) || !kind(object) || labels.indexOf(normalize(object.title)) < 0) return;
+        if (found) throw "Ambiguous Inno Setup control: " + object.title;
+        found = object;
+    });
+    return found;
+}
+
+function defaultButton(scope, root) {
+    var buttons = scope.filter(function (object) {
+        return object.parentUuid === root.uuid && visible(object) && object.active &&
+            isButton(object) && object.defaultButton;
+    });
+    return buttons.length === 1 ? buttons[0] : null;
+}
+
+function navigationButton(scope, wizard) {
+    // The stock wizard has Back, Next/Install/Finish and Cancel on one row.
+    // Next is the middle button even when the layout is right-to-left.
+    var buttons = scope.filter(function (object) {
+        var name = object.className.toLowerCase();
+        return object.parentUuid === wizard.uuid && object.width > 0 && object.height > 0 &&
+            (name === "tbutton" || name === "tnewbutton");
+    });
+    if (buttons.length !== 3 || buttons[0].y !== buttons[1].y || buttons[0].y !== buttons[2].y)
+        return null;
+    buttons.sort(function (a, b) { return a.x - b.x; });
+    return buttons[0].x < buttons[1].x && buttons[1].x < buttons[2].x ? buttons[1] : null;
+}
+
+function isLanguageDialog(object) {
+    return object.className.toLowerCase() === "tselectlanguageform";
+}
+
+function orderedRadios(scope) {
+    var radios = scope.filter(function (object) { return active(object) && isRadio(object); });
+    if (radios.length !== 2 || radios[0].parentUuid !== radios[1].parentUuid || radios[0].y === radios[1].y)
+        return [];
+    return radios.sort(function (a, b) { return a.y - b.y; });
+}
+
+function hasActiveClass(scope, names) {
+    return scope.some(function (object) {
+        return object.active && visible(object) && names.indexOf(object.className.toLowerCase()) >= 0;
+    });
+}
+
+function legacyMemoPage(scope, wizard, byId) {
+    return scope.some(function (object) {
+        if (!object.active || !visible(object) || object.className.toLowerCase() !== "tmemo") return false;
+        var page = byId[object.parentUuid], book = page && byId[page.parentUuid];
+        return page && page.className.toLowerCase() === "tpage" &&
+            book && book.className.toLowerCase() === "tnotebook" && book.parentUuid === wizard.uuid;
+    });
+}
+
+function getPage(wizard, scope, captions) {
+    var titles = [normalize(wizard.title)];
+    scope.forEach(function (object) {
+        if (visible(object) && isHeading(object) && object.title) titles.push(normalize(object.title));
+    });
+    var types = ["blocked", "license", "ready", "busy", "progress", "complete", "welcome", "directory", "page"];
+    for (var i = 0; i < titles.length; ++i) {
+        for (var j = 0; j < types.length; ++j)
+            if (captions[types[j]].indexOf(titles[i]) >= 0) return types[j];
+        if (/^welcome to (the )?.+ setup wizard$/.test(titles[i])) return "welcome";
+        if (/^completing (the )?.+ setup wizard$/.test(titles[i])) return "complete";
+    }
+    return "";
+}
+
+// Start the target-specific workflow.
+function init() {
+    var acceptsLicense = DEBUGGER.getOption("ACCEPT_LICENSE");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
+    var registryDirectory = DEBUGGER.getOption("REGISTRY_DIRECTORY");
+    if (typeof acceptsLicense !== "boolean") throw "ACCEPT_LICENSE must be true or false";
+    if (typeof saveRegistry !== "boolean") throw "SAVE_REGISTRY must be true or false";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+    if (registryDirectory !== "" && !isGuestDirectory(registryDirectory))
+        throw "REGISTRY_DIRECTORY must be an absolute guest C: directory";
+    var captions = readCaptions(DEBUGGER.getOption("CAPTIONS"));
+    var finishChecklist = readFinishChecklist(DEBUGGER.getOption("FINISH_CHECKLIST"));
+    var finishChecklistNext = 0, finishChecklistUuid = "";
+    if (!saveRegistry) WINDOWS.useMemoryRegistry();
+    var lastAction = "", licenseClicked = "", installing = false, finishClicked = false;
+    var observedDirectory = "", wizardUuid = "", primaryUuid = "", observedProgress = false;
+    var titledDestination = false, previousNavigationTitle = "", previousPrimaryTitle = "";
+
+    function click(target, key) {
+        if (!target || lastAction === key) return undefined;
+        lastAction = key;
+        return target.uuid;
+    }
+
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (exitCode !== 0) throw "Inno Setup exited with status " + exitCode;
+            if (!finishClicked && !installing) throw "Inno Setup exited before installation began";
+            if (finishChecklist && finishChecklistNext !== finishChecklist.rows.length)
+                throw "Inno Setup exited before the configured finish checklist actions completed";
+            if (saveRegistry) WINDOWS.exportRegistry(registryDirectory || observedDirectory || "C:/");
+            return true;
+        }
+        var byId = {}, wizard = null, dialog = null, installForm = null;
+        objects.forEach(function (object) { byId[object.uuid] = object; });
+        objects.forEach(function (object) {
+            if (!active(object) || (object.role !== "window" && object.role !== "dialog")) return;
+            var title = normalize(object.title);
+            if (object.className.toLowerCase() === "twizardform" || captions.wizard.indexOf(title) >= 0) {
+                if (wizard) throw "Multiple active Inno Setup wizards";
+                wizard = object;
+            } else if (object.className.toLowerCase() === "tinstallform") {
+                installForm = object;
+            } else if (object.role === "dialog" || isLanguageDialog(object) || captions.language.indexOf(title) >= 0) {
+                if (dialog) throw "Multiple active installer dialogs";
+                dialog = object;
+            }
+        });
+        function descendants(root) {
+            return objects.filter(function (object) { return childOf(object, root, byId, objects.length); });
+        }
+        if (dialog) {
+            var caption = normalize(dialog.title), controls = descendants(dialog);
+            var message = controls.filter(function (object) { return visible(object) && isHeading(object); })
+                .map(function (object) { return object.title; }).join(" ").replace(/\s+/g, " ").trim();
+            if (!installing && (isLanguageDialog(dialog) || captions.language.indexOf(caption) >= 0)) {
+                var ok = findControl(controls, captions.ok, isButton);
+                if (!ok && isLanguageDialog(dialog)) {
+                    var okButtons = controls.filter(function (object) {
+                        return active(object) && isButton(object) && object.controlId === 1;
+                    });
+                    ok = okButtons.length === 1 ? okButtons[0] : defaultButton(controls, dialog);
+                }
+                if (!ok || !active(ok)) return undefined;
+                return click(ok, "language:" + (ok ? ok.uuid : ""));
+            }
+            if (!wizard && !installing && captions.setup.indexOf(caption) >= 0) {
+                var body = normalize(message);
+                function appears(text) { return body.indexOf(text) >= 0; }
+                var confirmation = captions.confirmIntro.some(appears) && captions.confirm.some(appears);
+                if (confirmation && findControl(controls, captions.no, isButton)) {
+                    var yes = findControl(controls, captions.yes, isButton);
+                    return click(yes, "confirm:" + (yes ? yes.uuid : ""));
+                }
+            }
+            throw "Inno Setup requires manual input in dialog '" + dialog.title + "'" +
+                (message ? ": " + message.slice(0, 240) : "");
+        }
+        if (installForm && hasActiveClass(descendants(installForm), ["tnewgauge", "tprogressbar", "tnewprogressbar"])) {
+            installing = observedProgress = true;
+            return undefined;
+        }
+        if (finishClicked || !wizard) return undefined;
+
+        var scope = descendants(wizard), page = getPage(wizard, scope, captions);
+        var knownClass = wizard.className.toLowerCase() === "twizardform";
+        if (wizardUuid !== wizard.uuid) {
+            wizardUuid = wizard.uuid;
+            primaryUuid = "";
+            previousNavigationTitle = "";
+            previousPrimaryTitle = "";
+        }
+        var navigation = knownClass && navigationButton(scope, wizard);
+        var radios = knownClass ? orderedRadios(scope) : [];
+        var richText = knownClass && hasActiveClass(scope, ["tricheditviewer", "tnewricheditviewer"]);
+        var legacyLicense = !page && !installing && navigation && navigation.className.toLowerCase() === "tbutton" &&
+            normalize(navigation.title) !== previousNavigationTitle && legacyMemoPage(scope, wizard, byId);
+        var licensePage = page === "license" || legacyLicense || (!page && !installing && richText && radios.length === 2);
+        if (page === "blocked" || (!page && knownClass && hasActiveClass(scope, ["tpasswordedit"])))
+            throw "Inno Setup requires manual input on page '" + wizard.title + "'";
+        var accept = findControl(scope, captions.accept, isRadio);
+        if (licensePage || accept) {
+            if (!acceptsLicense) throw "Inno Setup requires license acceptance. Set ACCEPT_LICENSE=true to accept it.";
+            if (!accept && licensePage && richText && radios.length === 2) accept = radios[0];
+            if (!accept) {
+                if (legacyLicense) return active(navigation) ? click(navigation, "license:" + navigation.uuid) : undefined;
+                var yes = findControl(scope, captions.yes, isButton);
+                var no = findControl(scope, captions.no, isButton);
+                if (page === "license" && yes && no) return click(yes, "license:" + yes.uuid);
+                return undefined;
+            }
+            if (licenseClicked !== accept.uuid) {
+                licenseClicked = accept.uuid;
+                return click(accept, "license:" + accept.uuid);
+            }
+        }
+        var progress = page === "progress" ||
+            (!page && knownClass && hasActiveClass(scope, ["tnewprogressbar", "tprogressbar", "msctls_progress32"]));
+        if (page === "busy" || progress) {
+            if (progress) installing = observedProgress = true;
+            return undefined;
+        }
+
+        var next = findControl(scope, captions.next, isButton);
+        var install = findControl(scope, captions.install, isButton);
+        var finish = findControl(scope, captions.finish, isButton);
+        var namedPrimary = next || install || finish;
+        if (knownClass && namedPrimary && namedPrimary.parentUuid === wizard.uuid)
+            primaryUuid = namedPrimary.uuid;
+        var primary = knownClass && (byId[primaryUuid] || navigation || defaultButton(scope, wizard));
+        if (primary) primaryUuid = primary.uuid;
+        var advancing = page === "welcome" || page === "directory" || page === "page" || page === "license" ||
+            (!page && knownClass);
+        var action = null;
+        if (finish && (page === "complete" || (installing && page === "page") || (!page && knownClass))) action = finish;
+        else if (install && !next && (page === "ready" || advancing)) action = install;
+        else if (next && advancing) action = next;
+        else if (!namedPrimary && primary && active(primary)) action = primary;
+        if (!action) return undefined;
+
+        var primaryTitle = normalize(action.title);
+        var changedPrimary = action === primary && previousPrimaryTitle && previousPrimaryTitle !== primaryTitle;
+        var semanticFinish = !namedPrimary && changedPrimary && !scope.some(function (object) {
+            return object.uuid !== action.uuid && object.parentUuid === wizard.uuid &&
+                object.active && visible(object) && isButton(object);
+        });
+        if (finishChecklist && finishChecklistNext < finishChecklist.rows.length && installing && (action === finish || semanticFinish)) {
+            var lists = scope.filter(function (object) {
+                return active(object) && object.className.toLowerCase() === "tnewchecklistbox";
+            });
+            if (lists.length !== 1 || (finishChecklistUuid && lists[0].uuid !== finishChecklistUuid))
+                throw "FINISH_CHECKLIST requires a single active Inno finish checklist";
+            var list = lists[0], row = finishChecklist.rows[finishChecklistNext];
+            var y = row * finishChecklist.rowHeight + Math.floor(finishChecklist.rowHeight / 2);
+            if (finishChecklist.checkboxX >= list.width || y >= list.height)
+                throw "FINISH_CHECKLIST row or checkbox position is outside the checklist";
+            finishChecklistUuid = list.uuid;
+            ++finishChecklistNext;
+            return WINDOWS.clickAt(list.x + finishChecklist.checkboxX, list.y + y, list.uuid);
+        }
+        if (action === finish || semanticFinish || (observedProgress && action === primary)) {
+            var restartLater = findControl(scope, captions.restartLater, isRadio) ||
+                (!page && !richText && radios.length === 2 ? radios[1] : null);
+            if (restartLater && !restartLater.focused)
+                return click(restartLater, "restart-later:" + restartLater.uuid);
+        }
+        var fingerprint = scope.filter(visible).map(function (object) {
+            return object.uuid + ":" + object.title + ":" + object.enabled;
+        }).sort().join("\n");
+        var pressed = click(action, page + ":" + action.uuid + "\n" + wizard.title + "\n" + fingerprint);
+        if (pressed && action === navigation && !installing) previousNavigationTitle = normalize(navigation.title);
+        if (pressed && action === primary) previousPrimaryTitle = primaryTitle;
+        if (pressed && saveRegistry && !registryDirectory) {
+            if (page === "directory") {
+                titledDestination = true;
+                observedDirectory = readDestination(scope, "");
+            } else if (!page && knownClass && !installing && !titledDestination) {
+                var directory = readDestination(scope, wizard.uuid);
+                if (directory) observedDirectory = directory;
+            }
+        }
+        if (pressed && (action === install || (!namedPrimary && changedPrimary && !semanticFinish))) installing = true;
+        if (pressed && (action === finish || semanticFinish)) finishClicked = true;
+        return pressed;
+    }, timeout);
+}

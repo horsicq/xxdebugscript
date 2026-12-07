@@ -1,0 +1,38 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+function getScriptInfo() {
+    return { name: "AIN 2 SFX (DOS)", version: "1.0" };
+}
+
+function getDescription() {
+    return "Runs a DOS AIN 2 self-extractor in the guest working directory.";
+}
+
+function getDefaultOptions() {
+    return "CONFIRM=false";
+}
+
+// Start the target-specific workflow.
+function init() {
+    var confirm = DEBUGGER.getOption("CONFIRM");
+    if (typeof confirm !== "boolean") throw "CONFIRM must be true or false";
+    var size = Binary.size();
+    if (size < 64 || Binary.readU8(0) !== 77 || Binary.readU8(1) !== 90 || PE.isPE())
+        throw "Expected an MS-DOS MZ self-extractor";
+    var last = Binary.readU8(2) + 256 * Binary.readU8(3);
+    var pages = Binary.readU8(4) + 256 * Binary.readU8(5);
+    var imageEnd = (pages - 1) * 512 + (last || 512);
+    if (imageEnd < 64 || imageEnd + 24 > size)
+        throw "The DOS load image has an invalid size";
+    // AIN 2.23 and 2.32 carry the AIN2 stub tag and the AIN header at the overlay.
+    if (Binary.findBytes(32, 4, [65, 73, 78, 50]) !== 32 ||
+        Binary.findBytes(imageEnd, 2, [33, 17]) !== imageEnd)
+        throw "Expected a DOS AIN 2 self-extractor";
+    DEBUGGER.onExit(function () {
+        var status = DEBUGGER.exitCode();
+        if (status !== 0) throw "The self-extractor exited with DOS status " + status;
+    });
+    DEBUGGER.create(function () {
+        if (confirm && !DEBUGGER.key(13)) throw "Could not queue the DOS confirmation key";
+    });
+}

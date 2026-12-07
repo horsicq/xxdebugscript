@@ -1,0 +1,79 @@
+// Author: hors <horsicq@gmail.com>
+/* Simple Pack 1.0/1.11/1.2/1.21: aPLib stub that decompresses each section
+ * back into the original image, fixes imports in place, then hands off with
+ * popa; push OEP; ret. The push imm32 is the OEP virtual address. */
+var OUTFILE="unpacked.exe",MAX_SCAN_SIZE=0x10000;
+var base=0,imageEnd=0,entry=0,loaderStart=0,loaderEnd=0,tail=0,oep=0,saved=false;
+var sections=[],initialSP=0;
+function getScriptInfo() {
+    return { name: "Simple Pack (Windows PE32)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Executes the Simple Pack aPLib section stub, captures the popa/push-OEP/ret handoff, rebuilds PE32 imports.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";';
+}
+function bounded(v,lo,hi,n){if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;}
+function need(a,n){if(n<1||a<base||a>imageEnd-n)throw "Simple Pack metadata outside image";}
+function u32(a){need(a,4);return DEBUGGER.readU32(a);}
+function signed32(v){return v>=0x80000000?v-0x100000000:v;}
+function sectionAt(a){var i=0;while(i<sections.length){if(a>=sections[i].start&&a<sections[i].end)return sections[i];i++;}return null;}
+function scanTail(from,len){
+ var found=0,at=from;
+ while(at<from+len-6){var f=DEBUGGER.findSignature("61 68 ?? ?? ?? ?? C3",at,from+len-at);if(!f)break;
+  if(!found)found=f;else if(f!=found)throw "ambiguous Simple Pack final transfer";at=f+1;}
+ return found;
+}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ if(typeof OUTFILE!="string"||!OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ if(!PE.isPE()||PE.getMachine()!=0x14c)throw "Simple Pack requires an x86 PE32 image";
+ DEBUGGER.onExit(function(){if(!saved)throw "Simple Pack exited before its final transfer";});
+ DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();initialSP=DEBUGGER.reg("esp");
+ var nt=base+DEBUGGER.readU32(base+0x3c),opt=nt+24;
+ if(DEBUGGER.pointerSize()!=4||DEBUGGER.readU16(opt)!=0x10b)throw "Simple Pack execution width mismatch";
+ var size=DEBUGGER.readU32(opt+56);bounded(size,0x1000,0x10000000,"image size");
+ if(base+size>0x100000000)throw "Simple Pack image address overflow";imageEnd=base+size;
+ need(nt,24);need(opt,96);var count=DEBUGGER.readU16(nt+6),table=opt+DEBUGGER.readU16(nt+20);
+ bounded(count,1,96,"section count");need(table,count*40);var i=0;
+ while(i<count){var p=table+i*40,rva=u32(p+12),vs=u32(p+8),rs=u32(p+16),n=vs>rs?vs:rs;
+  if(rva>size||vs>size-rva)throw "invalid Simple Pack section extent";
+  sections.push({start:base+rva,end:base+rva+n,name:PE.getSectionName(i)});i++;}
+ var loader=sectionAt(entry);
+ if(loader==null){
+  /* Companion variants (the .b files) keep their code inside the PE header
+   * (entry RVA 0, e_lfanew folded into the stub, int3-armored jmp chains) with
+   * a zero-fill image section; the stub terminates in under a hundred
+   * instructions without ever entering the loader section. There is no
+   * Simple Pack section-restore transfer to capture. */
+  var probeEnd=entry+0x400;if(probeEnd>imageEnd)probeEnd=imageEnd;
+  if(DEBUGGER.findSignature("60 E8 00 00 00 00 5B 8D 5B FA",entry,probeEnd-entry)!=entry)
+   throw "not packed by Simple Pack (header-embedded companion, no section loader or aPLib decoder at entry)";
+  throw "unsupported Simple Pack loader placement";
+ }
+ loaderStart=loader.start;loaderEnd=loader.end;
+ if(DEBUGGER.findSignature("60 E8 00 00 00 00 5B 8D 5B FA",entry,10)!=entry)throw "unsupported Simple Pack decoder startup";
+ var scanEnd=entry+MAX_SCAN_SIZE;if(scanEnd>loaderEnd)scanEnd=loaderEnd;
+ tail=scanTail(entry,scanEnd-entry);
+ if(!tail)throw "missing Simple Pack final transfer";
+ oep=u32(tail+2);
+ var target=sectionAt(oep);
+ if(target==null||oep>=loaderStart&&oep<loaderEnd||oep<base||oep>=imageEnd)throw "invalid Simple Pack original-entry target";
+ DEBUGGER.log("Simple Pack decoder recognized; final transfer="+hex(tail)+" OEP="+hex(oep));
+ DEBUGGER.setHardwareBreakpoint(tail+6,atTail,1);
+}
+function atTail(){
+ if(DEBUGGER.ip()!=tail+6||DEBUGGER.readU8(tail)!=0x61||DEBUGGER.readU8(tail+1)!=0x68||DEBUGGER.readU8(tail+6)!=0xc3)throw "Simple Pack final transfer changed";
+ if(u32(tail+2)!=oep)throw "Simple Pack OEP changed";
+ if(DEBUGGER.reg("esp")!=initialSP-4)throw "Simple Pack did not restore the entry stack";
+ if(DEBUGGER.readU32(DEBUGGER.reg("esp"))!=oep)throw "Simple Pack handoff stack mismatch";
+ DEBUGGER.log("Simple Pack reached push-OEP/ret; ESP="+hex(DEBUGGER.reg("esp")));
+ var output=DEBUGGER.dumpAndRebuildAsPE(oep);
+ if(output==null||!output.save(OUTFILE))throw "cannot save rebuilt Simple Pack image";
+ saved=true;DEBUGGER.log("Simple Pack wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(oep));DEBUGGER.stop();
+}

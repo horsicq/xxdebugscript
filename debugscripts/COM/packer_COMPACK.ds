@@ -1,0 +1,88 @@
+// Author: hors <horsicq@gmail.com>
+/* COMPACK5.1's fixed real-mode COM bootstrap copies the compressed stream
+ * and decoder backwards into the segment tail. Stop at the end-marker
+ * finalizer before restoring registers, then at the real CS:0100 entry. */
+var OUTFILE = "unpacked.com", MAX_IMAGE_SIZE = 0xff00;
+var copySize = 0, copyStart = 0, decoderOffset = 0, segment = 0, imageBase = 0;
+var imageSize = 0, decoded = null, saved = false;
+var DECODER = [0xad,0x95,0xd1,0xdd,0x73,0x51,0xeb,0x4e,0x95,0xad,0x95,0xd1,0xdd,0x72,0x31,0xeb,0x27,0xad,0x95,0xd1,0xdd,0x72,0x39,0xeb,0x30,0x8a,0xec,0xb1,0xb,0xd3,0xe9,0xbb,0x20,0x0,0xac,0x25,0xff,0x7,0x83,0xc1,0x14,0xeb,0xf,0x2c,0xff,0x73,0xea,0x4e,0x4,0x73,0xbb,0x1,0x0,0x8a,0xe5,0x41,0x3,0xcb,0xd1,0xed,0x73,0xfa,0x74,0xc8,0x96,0xf7,0xd6,0x3,0xf7,0xf3,0xa4,0x96,0xb0,0xa5,0xd1,0xed,0x73,0xfb,0x74,0xc1,0xd1,0xed,0x73,0x3,0x74,0xaa,0xa4,0xad,0x3c,0x8c,0x73,0xcf,0x86,0xe0,0xd1,0xe8,0x83,0xd1,0x3,0xbb,0x2,0x0,0x3d,0x73,0x0,0x73,0xcf,0x83,0xc1,0x8,0x3c,0x72,0x75,0xc8,0x59,0x5b,0x58,0xc3,0xeb,0x99];
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "COMPACK (MS-DOS COM)", version:  "1.0.0" };
+}
+function getDescription() {
+    return "Execute the supported COMPACK5.1 COM decoder and save its complete restored image at the original entry.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.com"; MAX_IMAGE_SIZE=0xff00;';
+}
+function fileValue(at, width) {
+    if (at < 0 || at % 1 || width < 1 || at > Binary.size() - width) throw "COMPACK metadata exceeds input bounds";
+    var value = 0, mul = 1, i = 0;
+    while (i < width) { value += Binary.readU8(at + i) * mul; mul *= 256; i++; } return value;
+}
+function requireFile(at, bytes) {
+    var i = 0;
+    while (i < bytes.length) { if (fileValue(at + i, 1) != bytes[i]) throw "unsupported COMPACK5.1 COM loader layout"; i++; }
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE"); MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof MAX_IMAGE_SIZE != "number" || MAX_IMAGE_SIZE % 1 || MAX_IMAGE_SIZE < 1 || MAX_IMAGE_SIZE > 0xff00)
+        throw "MAX_IMAGE_SIZE must be an integer from 1 to 0xff00";
+    if (Binary.size() < 0x44 + DECODER.length + 2 || Binary.size() > 0xff00 || fileValue(0, 1) != 0xbe)
+        throw "expected a supported COMPACK COM image";
+    requireFile(3, [0xe8,0,0,0x5d,0x83,0xc5,0xfa,0x55,0x50,0x53,0x51,0x0e,7,0x0e,0x1f,0x8b,0xce,0x8d,0x72,0x42,0xbf,0x80,0xff,0xd1,0xe9,0xfd,0x57,0xf3,0xa5,0x8d,0x75,2,0xfc,0xf9,0x8b,0xfd,0xc3]);
+    requireFile(0x28, [0x43,0x6f,0x70,0x79,0x72,0x69,0x67,0x68,0x74,0x20,0x28,0x43,0x29,0x20,0x31,0x39,0x39,0x33,0x20,0x57,0x20,0x43,0x6f,0x6c,0x6c,0x69,0x73,0x90]);
+    copySize = fileValue(1, 2); copyStart = 0xff82 - copySize;
+    decoderOffset = copySize + 0x44 - DECODER.length;
+    if (copySize % 2 || copySize < DECODER.length + 2 || copySize + 0x44 > Binary.size() ||
+        copyStart <= 0x100 || copySize + 0x144 > copyStart)
+        throw "invalid COMPACK compressed-stream or copy bounds";
+    requireFile(decoderOffset, DECODER);
+    DEBUGGER.onExit(exited); DEBUGGER.create(created);
+}
+function created() { DEBUGGER.setEntryPointBreakpoint(packedEntry); }
+function packedEntry() {
+    segment = DEBUGGER.reg("cs"); imageBase = segment * 16 + 0x100;
+    if (DEBUGGER.reg("ip_offset") != 0x100 || DEBUGGER.reg("ds") != segment || DEBUGGER.reg("es") != segment ||
+        DEBUGGER.reg("ss") != segment || segment * 16 + 0x10000 > 0x100000)
+        throw "unsupported COMPACK DOS COM launch state";
+    DEBUGGER.setHardwareBreakpoint(segment * 16 + 0xff80, copiedDecoder, 1);
+}
+function copiedDecoder() {
+    if (DEBUGGER.reg("cs") != segment || DEBUGGER.reg("sp") != 0xfff6) throw "COMPACK decoder-copy transfer has an unexpected stack";
+    var i = 0;
+    while (i < copySize) {
+        if (DEBUGGER.readU8(segment * 16 + copyStart + i) != fileValue(0x44 + i, 1))
+            throw "COMPACK copied decoder/stream differs from its validated source";
+        i++;
+    }
+    DEBUGGER.setHardwareBreakpoint(segment * 16 + 0xff7c, decodedImage, 1);
+}
+function decodedImage() {
+    imageSize = DEBUGGER.reg("di") - 0x100;
+    var streamEnd = copyStart + decoderOffset - 0x44;
+    if (DEBUGGER.reg("cs") != segment || DEBUGGER.reg("sp") != 0xfff6 || imageSize < 1 || imageSize > MAX_IMAGE_SIZE ||
+        imageSize + 0x100 > copyStart || DEBUGGER.reg("si") < copyStart || DEBUGGER.reg("si") > streamEnd)
+        throw "COMPACK end marker has invalid compressed or restored-image bounds";
+    decoded = DEBUGGER.dump(imageBase, imageSize);
+    if (decoded == null || decoded.size() != imageSize) throw "cannot read the complete COMPACK restored image";
+    DEBUGGER.setHardwareBreakpoint(imageBase, originalEntry, 1);
+}
+function originalEntry() {
+    if (DEBUGGER.reg("cs") != segment || DEBUGGER.reg("ds") != segment || DEBUGGER.reg("es") != segment ||
+        DEBUGGER.reg("ss") != segment || DEBUGGER.reg("sp") != 0xfffe || DEBUGGER.reg("di") != imageSize + 0x100)
+        throw "COMPACK final COM registers disagree with the completed decoder";
+    var output = DEBUGGER.dump(imageBase, imageSize);
+    if (output == null || output.size() != imageSize) throw "cannot read the complete original COMPACK image";
+    var i = 0;
+    while (i < imageSize) {
+        if (output.read(i, 1) != decoded.read(i, 1)) throw "COMPACK final transfer changed the restored image";
+        i++;
+    }
+    if (!output.save(OUTFILE)) throw "cannot save the complete original COMPACK image";
+    saved = true; DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", OEP=" + hex(DEBUGGER.ip())); DEBUGGER.stop();
+}
+function exited() { if (!saved) throw "COMPACK target exited before restoring its original COM image"; }

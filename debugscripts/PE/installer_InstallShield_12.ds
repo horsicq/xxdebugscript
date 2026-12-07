@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "InstallShield InstallScript single-file setup", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Extracts the InstallScript single-file package into a guest directory using Setup.exe's extract-only mode.";
+}
+
+function getDefaultOptions() {
+    return 'OUTPUT_DIR="C:/InstallShield"; TIMEOUT_MS=180000;';
+}
+
+// Start the target-specific workflow.
+function init() {
+    var directory = DEBUGGER.getOption("OUTPUT_DIR");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof directory !== "string" || !/^[Cc]:[\\/].+/.test(directory) || /[\x00-\x20"*?<>|:]/.test(directory.slice(2)))
+        throw "OUTPUT_DIR must be an absolute guest C: directory without spaces";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+
+    WINDOWS.arguments(["/extract_all:" + directory.replace(/\//g, "\\")]);
+    WINDOWS.useMemoryRegistry();
+    WINDOWS.waitExit(0, timeout);
+}

@@ -1,0 +1,103 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Unpack a UPX-packed PE32 (x86) and rebuild a runnable executable.
+ * OEP is found with findSignature on the UPX stub tail jump ("83 EC 80 E9",
+ * i.e. sub esp,-0x80 ; jmp OEP), then the image is dumped and rebuilt.
+ */
+var OUTFILE = "unpacked.exe";
+var OUT = OUTFILE;
+var entryAddr = 0, base = 0, soi = 0, ws = 4, spEntry = 0, jmpAddr = 0;
+
+function getScriptInfo() {
+    return { name:  "UPX PE32 (test)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Test sample that unpacks a UPX Windows x86 PE32 executable and rebuilds its PE image at the restored entry point.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false;';
+}
+
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    OUT = OUTFILE;
+    if (PE.isSectionNamePresent("UPX0") || PE.isSectionNamePresent("UPX1"))
+        DEBUGGER.log("UPX detected, " + PE.getNumberOfSections() + " sections");
+    else
+        DEBUGGER.log("not a UPX file - dumping at entry anyway");
+    DEBUGGER.create(onCreate);
+}
+
+function onCreate() {
+    DEBUGGER.setEntryPointBreakpoint(onEntry);   // one shot
+    DEBUGGER.onStep(afterFirstSave);             // dormant unless we step
+}
+
+function dumpAt(oep) {
+    DEBUGGER.log("OEP = " + hex(oep));
+    var pe = DEBUGGER.dumpAndRebuildAsPE(oep);   // imports + relocations rebuilt
+    if (pe.save(OUT))
+        DEBUGGER.log("wrote " + OUT + " (" + pe.size() + " bytes)");
+    else
+        DEBUGGER.log("failed to write " + OUT);
+    DEBUGGER.stop();
+}
+
+/*
+ * Locate the OEP with findSignature. Every UPX stub (32- and 64-bit) ends
+ * with a stack-probe loop and a jump to the original entry point:
+ *
+ *     sub  esp, -0x80          83 EC 80        (48 83 EC 80 on x86-64)
+ *     jmp  OEP                 E9 <rel32>
+ *
+ * so the bytes "83 EC 80 E9" pinpoint the tail jump. We break on that jump;
+ * when it is reached the image is fully unpacked, and the OEP is the jump's
+ * target (its rel32 displacement, with a single-step fallback).
+ */
+function onEntry() {
+    entryAddr = DEBUGGER.ip();
+    ws = DEBUGGER.pointerSize();
+    base = DEBUGGER.imageBase();
+    spEntry = DEBUGGER.reg("sp");
+    var nt = base + DEBUGGER.readU32(base + 0x3c);
+    soi = DEBUGGER.readU32(nt + 24 + 56);        // SizeOfImage
+
+    var sig = DEBUGGER.findSignature("83 EC 80 E9", base, soi);
+    if (sig) {
+        jmpAddr = sig + 3;                        // the E9 jmp rel32
+        DEBUGGER.log("stub tail jmp at " + hex(jmpAddr));
+        DEBUGGER.setBreakpointOnce(jmpAddr, onTailJmp);
+        return;                                   // run the decompressor
+    }
+    DEBUGGER.log("tail signature not found; falling back to the ESP trick");
+    DEBUGGER.step();
+}
+
+function onTailJmp() {
+    /* Image unpacked; OEP is the jump target. */
+    var rel = DEBUGGER.readU32(jmpAddr + 1);
+    if (rel >= 0x80000000) rel -= 0x100000000;
+    var oep = jmpAddr + 5 + rel;
+    if (oep >= base && oep < entryAddr) { dumpAt(oep); return; }
+    DEBUGGER.onStep(onAfterJmp);                  // let the jump take us there
+    DEBUGGER.step();
+}
+
+function onAfterJmp() { dumpAt(DEBUGGER.ip()); }
+
+/* ESP-trick fallback: watch the first-saved slot (last one restored), then
+ * single-step from the epilogue until execution falls below the stub. */
+function afterFirstSave() {
+    DEBUGGER.onStep(onTailStep);
+    DEBUGGER.setAccessWatch(spEntry - ws, ws, onEpilogue, 1);
+}
+function onEpilogue() { DEBUGGER.step(); }
+function onTailStep() {
+    var ip = DEBUGGER.ip();
+    if (ip < entryAddr) { dumpAt(ip); return; }
+    DEBUGGER.step();
+}

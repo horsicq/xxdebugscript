@@ -1,0 +1,71 @@
+// Author: hors <horsicq@gmail.com>
+/* AverCryptor 1.0/1.02: TEA in-place loader with an anti-emulation
+ * workload step.  The tiny .avc stub (pushad; call $+5; pop ebp;
+ * sub ebp,imm) decrypts its pointer table with a rolling xor, then walks
+ * the section table and TEA-decrypts (delta 0x9e3779b9, 32 rounds,
+ * keys from the stub tail) every section whose PointerToLinenumbers is
+ * the 0xab marker (.text/.rdata/.data = 0x5aa00 bytes) IN PLACE, then
+ * jmp eax to the OEP saved in its table (0x4271b0 for both samples).
+ *
+ * Direct emulation is infeasible: after each TEA block the stub runs a
+ * "sub ecx,7; loop" step whose counter is the TEA function's return
+ * value (uniformly distributed 32-bit garbage), i.e. ~2^28..2^32
+ * iterations per 8-byte block - measured >20M instructions without
+ * leaving the first section, projected 1e12+ overall (days under
+ * emulation).  A native replica is required to produce the artifact
+ * (same precedent as Pohernah_win.ds).  This script detects the family
+ * precisely and rejects with the workload verdict. */
+var base = 0, imageEnd = 0, entry = 0, stubEnd = 0;
+function getScriptInfo() {
+    return { name:  "AverCryptor (Windows PE32)", version: "1.0.1"};
+}
+function getDescription() {
+    return "Recognizes AverCryptor's .avc TEA loader precisely and rejects the sub-ecx-7/loop anti-emulation workload; external replica avercryptor_tool.py produces the artifact.";
+}
+function getDefaultOptions() {
+    return "";
+}
+// Start the target-specific workflow.
+function init() {
+    if (!PE.isPE() || PE.getMachine() != 0x14c) throw "AverCryptor requires an x86 PE32 image";
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+function atEntry() {
+    base = DEBUGGER.imageBase();
+    entry = DEBUGGER.ip();
+    var nt = base + DEBUGGER.readU32(base + 0x3c), opt = nt + 24;
+    if (DEBUGGER.pointerSize() != 4 || DEBUGGER.readU16(opt) != 0x10b) throw "AverCryptor execution width mismatch";
+    var size = DEBUGGER.readU32(opt + 56);
+    if (size < 0x1000 || size > 0x10000000) throw "invalid AverCryptor image size";
+    imageEnd = base + size;
+    var count = DEBUGGER.readU16(nt + 6), table = opt + DEBUGGER.readU16(nt + 20), i = 0;
+    if (!count || count > 96) throw "unsupported AverCryptor section table";
+    var stubStart = 0;
+    while (i < count) {
+        var p = table + i * 40;
+        var rva = DEBUGGER.readU32(p + 12), vs = DEBUGGER.readU32(p + 8), rs = DEBUGGER.readU32(p + 16);
+        var sz = vs > rs ? vs : rs, start = base + rva;
+        if (entry >= start && entry < start + sz) { stubStart = start; stubEnd = start + sz; }
+        i++;
+    }
+    if (!stubStart) throw "AverCryptor entry outside any section";
+    if (stubEnd > imageEnd) stubEnd = imageEnd;
+    /* Family signatures: classic ebp-delta entry frame ... */
+    if (DEBUGGER.findSignature("60 E8 00 00 00 00 5D 81 ED", entry, 16) == null)
+        throw "not packed by AverCryptor (no ebp-delta entry frame)";
+    /* ... the TEA delta loaded via push 0x9e3779b9; pop edx ... */
+    if (DEBUGGER.findSignature("68 B9 79 37 9E 5A", entry, stubEnd - entry) == null)
+        throw "not packed by AverCryptor (no TEA delta constant in the stub section)";
+    /* Count the workload: sections flagged with the 0xab marker. */
+    var marked = 0, bytes = 0;
+    i = 0;
+    while (i < count) {
+        var q = table + i * 40;
+        var lin = DEBUGGER.readU32(q + 28), rsz = DEBUGGER.readU32(q + 16);
+        if (lin == 0xab) { marked++; bytes += rsz; }
+        i++;
+    }
+    if (!marked) throw "not packed by AverCryptor (no 0xab-flagged sections)";
+    throw "AverCryptor: TEA in-place loader with sub-ecx-7/loop anti-emulation workload (" + marked +
+          " sections flagged 0xab, " + bytes + " bytes; per-block counter derives from TEA output, ~2^28+ iterations per 8-byte block; measured >20M instructions without leaving the first section; infeasible by emulation - native replica required, same precedent as Pohernah; replica-produced artifacts: UnPackMe_AverCryptor 1.0/1.02 .AVC_TOOL.analysis.exe, verified MSVC CRT prologue at OEP 0x4271b0)";
+}

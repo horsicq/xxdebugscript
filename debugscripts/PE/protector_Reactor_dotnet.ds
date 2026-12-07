@@ -1,0 +1,160 @@
+// Author: hors <horsicq@gmail.com>
+/* Static inverse of the verified .NET Reactor 2.0/2.1/2.5 application
+ * container. It removes the native wrapper; it does not promise removal of
+ * unrelated protections inside an extracted assembly. No target executes. */
+function getScriptInfo() {
+    return { name:  ".NET Reactor (legacy application wrapper)", version: "1.0.0"};
+}
+function getDescription() {
+    return "Statically decrypts verified .NET Reactor 2.x application overlays, validates settings and AES-CBC padding, unwraps the legacy ZIP transport, and extracts managed applications and optional embedded dependencies.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; OUTDIR="unpacked_dependencies"; ADD_DEPENDENCIES=true; MAX_OUTPUT=0x10000000;';
+}
+function need(ok, why) {
+    if (!ok) throw ".NET Reactor: " + why;
+}
+var APPLICATION_KEY = [0x6b,0x6c,0xa7,0x24,0x25,0x37,0x67,0x68,0x4a,0x2f,0x28,0x29,0x33,0x77,0x34,0x35,0x5a,0x5a,0x48,0x57,0x24,0x35,0x24,0x25,0x26,0x67,0x77,0x53,0x41,0x44,0x46,0x32];
+var APPLICATION_IV = [0x73,0x64,0xa7,0x35,0x24,0xa7,0x26,0x67,0x34,0x35,0x37,0x21,0x32,0x33,0x6e,0x6d];
+var SETTINGS_KEY = [0x28,0x24,0x29,0x28,0x2f,0x29,0x28,0x29,0x3d,0x66,0x67,0x35,0x35,0x6a,0x6d,0x2c,0xa7,0x39,0x38,0x2a,0x6a,0x67,0x74,0x36,0x35,0x3d,0xa7,0x43,0x33,0x33,0x24,0x74];
+var SETTINGS_IV = [0x67,0x26,0x35,0xa7,0x24,0xa7,0x37,0x21,0x73,0x33,0x6e,0x6d,0x34,0x32,0x64,0x35];
+function trim(text) {
+    var first = 0, end = text.length;
+    while (first < end && text.charCodeAt(first) <= 0x20) first++;
+    while (end > first && text.charCodeAt(end - 1) <= 0x20) end--;
+    return text.substring(first, end);
+}
+function ascii(buffer, at, count) {
+    need(at >= 0 && count >= 0 && at <= buffer.size() - count, "invalid text extent");
+    var text = "";
+    for (var i = 0; i < count; i++) {
+        var value = buffer.read(at + i, 1);
+        need(value != 0 && value <= 0x7f, "unsupported settings or archive text encoding");
+        text += String.fromCharCode(value);
+    }
+    return text;
+}
+function settings(buffer) {
+    var text = ascii(buffer, 0, buffer.size());
+    need(text.substr(0, 0x12) == "[General_Settings]", "unrecognized settings document");
+    var lines = text.split("\n"), result = {};
+    for (var i = 0; i < lines.length; i++) {
+        var line = trim(lines[i]), equal = line.indexOf("=");
+        if (equal < 0) continue;
+        var key = trim(line.substring(0, equal)), value = line.substring(equal + 1), semicolon = value.indexOf(";");
+        if (semicolon >= 0) value = value.substring(0, semicolon);
+        need(key.length > 0 && result[key] == null, "duplicate or empty settings key");
+        result[key] = trim(value);
+    }
+    need(result.General_Protection_Type == "Application", "not a legacy Application container");
+    return result;
+}
+function decimal(text) {
+    need(typeof text == "string" && text.length > 0 && text.length <= 0x0a, "invalid descriptor number");
+    var value = 0;
+    for (var i = 0; i < text.length; i++) {
+        var digit = text.charCodeAt(i) - 0x30;
+        need(digit >= 0 && digit <= 9, "descriptor number is not decimal");
+        value = value * 0x0a + digit; need(value <= 0x10000000, "descriptor extent exceeds bound");
+    }
+    return value;
+}
+function portable(name) {
+    if (typeof name != "string" || name.length == 0 || name.length > 0xff || name == "." || name == "..") return false;
+    for (var i = 0; i < name.length; i++) {
+        var ch = name.charCodeAt(i);
+        if (!((ch >= 0x30 && ch <= 0x39) || (ch >= 0x41 && ch <= 0x5a) || (ch >= 0x61 && ch <= 0x7a) || ch == 0x2e || ch == 0x5f || ch == 0x2d)) return false;
+    }
+    return name.indexOf(":") < 0;
+}
+function unzip(buffer, maximum) {
+    need(buffer.size() >= 0x34 && buffer.read(0, 4) == 0x04034b50, "unsupported compressed transport");
+    var flags = buffer.read(6, 2), method = buffer.read(8, 2), compressed = buffer.read(0x12, 4), size = buffer.read(0x16, 4);
+    var nameSize = buffer.read(0x1a, 2), extraSize = buffer.read(0x1c, 2), at = 0x1e + nameSize + extraSize;
+    need(flags == 0 && (method == 0 || method == 8) && nameSize == 8 && ascii(buffer, 0x1e, nameSize) == "ez_entry",
+        "unsupported legacy ZIP member");
+    need(size >= 0x100 && size <= maximum && compressed > 0 && at <= buffer.size() - compressed, "invalid ZIP extent");
+    var central = at + compressed;
+    need(central <= buffer.size() - 0x2e && buffer.read(central, 4) == 0x02014b50, "missing ZIP central directory");
+    var centralName = buffer.read(central + 0x1c, 2), centralExtra = buffer.read(central + 0x1e, 2), centralComment = buffer.read(central + 0x20, 2);
+    var end = central + 0x2e + centralName + centralExtra + centralComment;
+    need(centralName == nameSize && ascii(buffer, central + 0x2e, centralName) == "ez_entry" &&
+        buffer.read(central + 8, 2) == flags && buffer.read(central + 0x0a, 2) == method &&
+        buffer.read(central + 0x10, 4) == buffer.read(0x0e, 4) && buffer.read(central + 0x14, 4) == compressed &&
+        buffer.read(central + 0x18, 4) == size && buffer.read(central + 0x22, 2) == 0 &&
+        buffer.read(central + 0x2a, 4) == 0, "inconsistent ZIP central entry");
+    need(end <= buffer.size() - 0x16 && buffer.read(end, 4) == 0x06054b50 && buffer.read(end + 4, 2) == 0 &&
+        buffer.read(end + 6, 2) == 0 && buffer.read(end + 8, 2) == 1 && buffer.read(end + 0x0a, 2) == 1 &&
+        buffer.read(end + 0x0c, 4) == end - central && buffer.read(end + 0x10, 4) == central &&
+        buffer.read(end + 0x14, 2) == buffer.size() - end - 0x16, "invalid ZIP end record");
+    var payload = buffer.slice(at, compressed);
+    if (method == 8) payload = payload.decompressDeflate(maximum);
+    need(payload != null && payload.size() == size && payload.crc32() == buffer.read(0x0e, 4), "ZIP output length or CRC mismatch");
+    return payload;
+}
+function decrypt(at, size, isSettings) {
+    need(size > 0 && size % 0x10 == 0 && at >= 0 && at <= Binary.size() - size, "invalid encrypted extent");
+    var buffer = Binary.slice(at, size);
+    need(buffer != null, "cannot read encrypted segment");
+    var result = buffer.decryptAesCbc(isSettings ? SETTINGS_KEY : APPLICATION_KEY, isSettings ? SETTINGS_IV : APPLICATION_IV);
+    need(result != null, "invalid AES-CBC segment or PKCS7 padding");
+    return result;
+}
+// Start the target-specific workflow.
+function init() {
+    var filename = DEBUGGER.getOption("OUTFILE"), directory = DEBUGGER.getOption("OUTDIR");
+    var addDependencies = DEBUGGER.getOption("ADD_DEPENDENCIES"), maximum = DEBUGGER.getOption("MAX_OUTPUT");
+    need(typeof filename == "string" && filename.length > 0, "OUTFILE must be nonempty");
+    need(typeof directory == "string" && directory.length > 0, "OUTDIR must be nonempty");
+    need(typeof addDependencies == "boolean", "ADD_DEPENDENCIES must be boolean");
+    need(typeof maximum == "number" && maximum % 1 == 0 && maximum >= 0x100 && maximum <= 0x10000000,
+        "MAX_OUTPUT must be an integer from 0x100 to 0x10000000");
+    var fileSize = Binary.size();
+    need(PE.isPE() && PE.getMachine() == 0x14c && fileSize >= 0x200 && fileSize <= 0x10000000, "expected a bounded native PE32 wrapper");
+    var nt = DotNet.read(0x3c, 4), count = DotNet.read(nt + 6, 2), optionalSize = DotNet.read(nt + 0x14, 2);
+    need(optionalSize >= 0x60 && count > 0 && count <= 0x60, "unsupported PE sections");
+    var table = nt + 0x18 + optionalSize, rawEnd = table + count * 0x28;
+    need(table <= fileSize - count * 0x28, "truncated section table");
+    for (var i = 0; i < count; i++) {
+        var bytes = DotNet.read(table + i * 0x28 + 0x10, 4), raw = DotNet.read(table + i * 0x28 + 0x14, 4);
+        need(raw <= fileSize && bytes <= fileSize - raw, "invalid PE section extent");
+        if (raw + bytes > rawEnd) rawEnd = raw + bytes;
+    }
+    var footer = fileSize - 0x0c, appAt = DotNet.read(footer, 4), appSize = DotNet.read(footer + 4, 4), iniSize = DotNet.read(footer + 8, 4);
+    need(iniSize > 0 && iniSize <= 0x10000 && iniSize % 0x10 == 0 && iniSize <= footer &&
+        appAt >= rawEnd && (appAt - rawEnd == 0 || appAt - rawEnd == 0x0c), "unrecognized Reactor container layout");
+    var iniAt = footer - iniSize;
+    need(appSize > 0 && appSize % 0x10 == 0 && appAt <= iniAt && appSize <= iniAt - appAt && appSize <= maximum + 0x10000,
+        "invalid application cipher extent");
+    if (appAt - rawEnd == 0x0c) need(DotNet.read(rawEnd, 4) > 0 && DotNet.read(rawEnd, 4) < 0x14 &&
+        DotNet.read(rawEnd + 4, 4) < 0x14 && DotNet.read(rawEnd + 8, 4) < 0xf4240, "invalid CLR version tuple");
+    var config = settings(decrypt(iniAt, iniSize, true));
+    need(typeof config.General_App_Satellite_Assemblies_Sizes == "string" && typeof config.General_App_Satellite_Assemblies == "string",
+        "missing application/dependency descriptor");
+    var sizes = config.General_App_Satellite_Assemblies_Sizes.split("|"), names = config.General_App_Satellite_Assemblies.length ? config.General_App_Satellite_Assemblies.split("|") : [];
+    need(names.length <= 0x100 && sizes.length == names.length + 1 && decimal(sizes[0]) == appAt,
+        "settings disagree with application footer");
+    /* This 2.x layout stores named satellites first, followed by the unnamed
+     * application segment whose cipher length is in the footer. */
+    var next = appAt, dependencies = [], namesSeen = {}, total = 0;
+    for (i = 0; i < names.length; i++) {
+        var name = trim(names[i]), size = decimal(sizes[i + 1]);
+        need(portable(name) && namesSeen[name.toLowerCase()] == null && size > 0 && size % 0x10 == 0 && size <= iniAt - next,
+            "invalid dependency filename or cipher extent");
+        namesSeen[name.toLowerCase()] = true;
+        var dependency = decrypt(next, size, false); next += size;
+        need(dependency.size() <= maximum - total && dependency.isPE() && dependency.assemblyInfo() != null,
+            "dependency is not a bounded managed PE");
+        total += dependency.size(); dependencies.push({name:name, data:dependency});
+    }
+    need(appSize == iniAt - next, "unaccounted encrypted segments before settings");
+    var application = decrypt(next, appSize, false);
+    if (config.General_Compressor == "True") application = unzip(application, maximum);
+    else need(config.General_Compressor == "False", "unknown compression mode");
+    need(application.size() <= maximum - total && application.isPE(), "decrypted application is not a bounded PE");
+    var info = application.assemblyInfo();
+    need(info != null && info.entryToken != 0, "decrypted application lacks managed entry metadata");
+    if (addDependencies) for (i = 0; i < dependencies.length; i++) need(dependencies[i].data.saveTo(directory, dependencies[i].name), "cannot save dependency " + dependencies[i].name);
+    need(application.save(filename), "cannot save application");
+    DEBUGGER.log(".NET Reactor wrote " + filename + " (" + application.size() + " bytes); embedded dependencies=" + dependencies.length);
+}

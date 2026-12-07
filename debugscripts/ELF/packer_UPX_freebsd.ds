@@ -1,0 +1,215 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Execute the native FreeBSD/i386 ELF stub emitted by official UPX 3.94.
+ * Its folded loader exposes the restored Ehdr/PHT and original entry after
+ * upx_main returns. Discover the original mapping there, then rebuild at OEP.
+ * Static little-endian ELF32 with canonical FreeBSD OSABI 9 is supported.
+ * ELF64, PIE, dynamic linking and historical e_ident branding are rejected.
+ * Output: unpacked.elf in the HOST working directory; use external scratch.
+ */
+var OUTFILE = "unpacked.elf", MAX_IMAGE_SIZE = 0x10000000, MAX_HEADER_SIZE = 0xa00;
+var packedBase = 0, packedEntry = 0, packedEnd = 0, unfoldedBase = 0;
+var originalFileSize = 0, originalEntry = 0, originalHeader = 0, originalHeaderSize = 0;
+var rebuilt = false;
+var RETURN_FROM_MAIN = "83 C4 24 59 5B 81 C4 00 0A 00 00 5A C1 E2 0C 01 D3 50 6A 00";
+
+function getScriptInfo() {
+    return { name:  "UPX (FreeBSD)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported UPX static FreeBSD i386 ELF executables and rebuilds their restored loadable segments.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.elf"; MAX_IMAGE_SIZE=0x10000000; MAX_HEADER_SIZE=0xa00;';
+}
+
+function fileValue(offset, width) {
+    if (offset < 0 || offset % 1 || width < 1 || width > 4 || offset > Binary.size() - width)
+        throw "FreeBSD ELF metadata exceeds the input file";
+    var value = 0, factor = 1, i = 0;
+    while (i < width) {
+        value += Binary.readU8(offset + i) * factor;
+        factor *= 256;
+        i++;
+    }
+    return value;
+}
+
+function requireInteger(value, low, high, name) {
+    if (typeof value != "number" || value % 1 || value < low || value > high)
+        throw name + " must be an integer from " + low + " to " + high;
+}
+
+function requireCanonicalFileHeader() {
+    if (Binary.size() < 52 || fileValue(0, 4) != 0x464c457f)
+        throw "expected a FreeBSD ELF executable";
+    if (fileValue(4, 1) != 1 || fileValue(5, 1) != 1 || fileValue(18, 2) != 3)
+        throw "UPX FreeBSD sample supports little-endian i386 ELF32 only";
+    if (fileValue(7, 1) != 9) throw "expected canonical FreeBSD OSABI 9";
+    if (fileValue(8, 4) == 0x65657246 && fileValue(12, 3) == 0x445342)
+        throw "legacy FreeBSD ELF branding is unsupported";
+    if (fileValue(6, 1) != 1 || fileValue(20, 4) != 1 ||
+        fileValue(40, 2) != 52 || fileValue(42, 2) != 32)
+        throw "invalid FreeBSD ELF header";
+    if (fileValue(16, 2) != 2) throw "UPX FreeBSD sample requires static ET_EXEC; PIE is unsupported";
+}
+
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    MAX_HEADER_SIZE = DEBUGGER.getOption("MAX_HEADER_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    requireInteger(MAX_IMAGE_SIZE, 0x1000, 0x10000000, "MAX_IMAGE_SIZE");
+    requireInteger(MAX_HEADER_SIZE, 52, 0xa00, "MAX_HEADER_SIZE");
+    requireCanonicalFileHeader();
+    var phoff = fileValue(28, 4), count = fileValue(44, 2);
+    if (phoff != 52 || !count || count > 64 || phoff > Binary.size() - count * 32)
+        throw "invalid packed FreeBSD ELF program-header table";
+    packedEntry = fileValue(24, 4);
+    var i = 0, found = false;
+    while (i < count) {
+        var ph = phoff + i * 32;
+        var type = fileValue(ph, 4);
+        if (type == 2 || type == 3) throw "dynamic FreeBSD ELF/PT_INTERP is unsupported";
+        if (type == 1) {
+            var offset = fileValue(ph + 4, 4), address = fileValue(ph + 8, 4);
+            var fileSize = fileValue(ph + 16, 4), memorySize = fileValue(ph + 20, 4);
+            var flags = fileValue(ph + 24, 4);
+            if (fileSize > memorySize || memorySize > MAX_IMAGE_SIZE ||
+                address + memorySize > 0x100000000 || offset > Binary.size() - fileSize)
+                throw "invalid packed FreeBSD PT_LOAD bounds";
+            if ((flags & 1) && packedEntry >= address && packedEntry < address + fileSize) {
+                if (found || offset || flags != 5 || memorySize != fileSize ||
+                    fileSize < phoff + count * 32 + 24)
+                    throw "unsupported UPX FreeBSD packed executable mapping";
+                found = true;
+                packedBase = address;
+                packedEnd = address + memorySize;
+            }
+        }
+        i++;
+    }
+    if (!found) throw "packed FreeBSD entry is outside its executable PT_LOAD";
+    // UPX 3.94 uses a 12-byte l_info followed by 12-byte p_info.
+    var info = phoff + count * 32;
+    if (fileValue(info + 4, 4) != 0x21585055 ||
+        fileValue(info + 10, 1) != 13 || fileValue(info + 11, 1) != 25 ||
+        !fileValue(info + 8, 2))
+        throw "unsupported or missing UPX FreeBSD loader-info header";
+    originalFileSize = fileValue(info + 16, 4);
+    var blockSize = fileValue(info + 20, 4);
+    if (originalFileSize < 52 || originalFileSize > MAX_IMAGE_SIZE ||
+        blockSize < 52 || blockSize > MAX_IMAGE_SIZE)
+        throw "invalid UPX FreeBSD original-file or block size";
+    unfoldedBase = Math.floor((packedEnd + 0xfff) / 0x1000) * 0x1000;
+    if (unfoldedBase > 0xfffff000) throw "UPX FreeBSD unfolded-loader address overflows";
+    DEBUGGER.onExit(targetExited);
+    DEBUGGER.create(created);
+}
+
+function created() { DEBUGGER.setEntryPointBreakpoint(atPackedEntry); }
+
+function targetExited() {
+    if (!rebuilt) throw "UPX FreeBSD target exited before its original entry was rebuilt";
+}
+
+function atPackedEntry() {
+    if (DEBUGGER.ip() != packedEntry || DEBUGGER.pointerSize() != 4)
+        throw "FreeBSD execution entry or width disagrees with the packed file";
+    if (DEBUGGER.findSignature("E8 ?? ?? ?? ??", packedEntry, 5) != packedEntry)
+        throw "unsupported native UPX FreeBSD entry stub";
+    var displacement = DEBUGGER.readU32(packedEntry + 1);
+    if (displacement >= 0x80000000) displacement -= 0x100000000;
+    var main = packedEntry + 5 + displacement;
+    if (main < packedBase || main >= packedEnd) throw "UPX FreeBSD initial call exceeds its loader";
+    // i386-bsd.elf-entry.S maps exactly one fixed page after packed .text,
+    // decompresses the folded loader there, then returns to its first byte.
+    DEBUGGER.setHardwareBreakpoint(unfoldedBase, atUnfoldedLoader, 1);
+}
+
+function atUnfoldedLoader() {
+    if (DEBUGGER.ip() != unfoldedBase) throw "unexpected UPX FreeBSD unfolded-loader entry";
+    var at = DEBUGGER.findSignature(RETURN_FROM_MAIN, unfoldedBase, 0x1000);
+    if (!at || DEBUGGER.findSignature(RETURN_FROM_MAIN, at + 1, unfoldedBase + 0x1000 - at - 1))
+        throw "missing or ambiguous native FreeBSD return-from-loader sequence";
+    // Stop immediately after upx_main, before unmapping the loader. Its
+    // by-value Extent argument has advanced to the decoded header's end.
+    DEBUGGER.setHardwareBreakpoint(at, loaderFinished, 1);
+}
+
+function validateOriginalHeader(header, entry) {
+    if (header.size() < 52 || header.read(0, 4) != 0x464c457f ||
+        header.read(4, 1) != 1 || header.read(5, 1) != 1 ||
+        header.read(6, 1) != 1 || header.read(7, 1) != 9 ||
+        header.read(16, 2) != 2 || header.read(18, 2) != 3 || header.read(20, 4) != 1 ||
+        header.read(40, 2) != 52 || header.read(42, 2) != 32)
+        throw "invalid restored static FreeBSD/i386 ELF header";
+    if (header.read(8, 4) == 0x65657246 && header.read(12, 3) == 0x445342)
+        throw "restored legacy FreeBSD ELF branding is unsupported";
+    if (header.read(24, 4) != entry) throw "FreeBSD loader return disagrees with restored ELF entry";
+    var phoff = header.read(28, 4), count = header.read(44, 2);
+    if (phoff < 52 || !count || count > 64 || phoff > header.size() - count * 32)
+        throw "restored FreeBSD ELF program-header bounds are invalid";
+    var base = 0, executable = false, i = 0;
+    while (i < count) {
+        var ph = phoff + i * 32, type = header.read(ph, 4);
+        if (type == 2 || type == 3) throw "restored dynamic FreeBSD ELF/PT_INTERP is unsupported";
+        if (type == 1) {
+            var offset = header.read(ph + 4, 4), address = header.read(ph + 8, 4);
+            var size = header.read(ph + 16, 4), memorySize = header.read(ph + 20, 4);
+            var flags = header.read(ph + 24, 4), alignment = header.read(ph + 28, 4);
+            if (size > memorySize || memorySize > MAX_IMAGE_SIZE ||
+                address + memorySize > 0x100000000 ||
+                offset > originalFileSize - size ||
+                (alignment > 1 && ((alignment & (alignment - 1)) || address % alignment != offset % alignment)))
+                throw "restored FreeBSD PT_LOAD bounds or alignment are invalid";
+            if (!offset && size >= phoff + count * 32) {
+                if (base && base != address) throw "ambiguous restored FreeBSD ELF header mapping";
+                base = address;
+            }
+            if ((flags & 1) && entry >= address && entry < address + size) executable = true;
+        }
+        i++;
+    }
+    if (!base || !executable) throw "restored FreeBSD header or original entry is not file-backed";
+    return base;
+}
+
+function loaderFinished() {
+    var stack = DEBUGGER.reg("esp");
+    if (stack < 0x1000 || stack > 0xffffffff - 44 - MAX_HEADER_SIZE)
+        throw "invalid FreeBSD loader argument stack";
+    var temporary = stack + 44;
+    var remaining = DEBUGGER.readU32(stack + 16);
+    var headerEnd = DEBUGGER.readU32(stack + 20);
+    originalHeaderSize = headerEnd - temporary;
+    if (remaining || originalHeaderSize < 52 || originalHeaderSize > MAX_HEADER_SIZE)
+        throw "unsupported FreeBSD loader temporary-header arguments";
+    var header = DEBUGGER.dump(temporary, originalHeaderSize);
+    if (header == null || header.size() != originalHeaderSize)
+        throw "cannot read the decoded FreeBSD ELF header";
+    originalEntry = DEBUGGER.reg("eax");
+    originalHeader = validateOriginalHeader(header, originalEntry);
+    if (DEBUGGER.readU32(originalHeader) != 0x464c457f ||
+        DEBUGGER.readU32(originalHeader + 24) != originalEntry)
+        throw "native FreeBSD loader did not restore its mapped ELF header";
+    DEBUGGER.setHardwareBreakpoint(originalEntry, atOriginalEntry, 1);
+}
+
+function atOriginalEntry() {
+    if (!originalEntry || DEBUGGER.ip() != originalEntry)
+        throw "FreeBSD target did not reach its restored original entry";
+    var header = DEBUGGER.dump(originalHeader, originalHeaderSize);
+    if (header == null || header.size() != originalHeaderSize ||
+        validateOriginalHeader(header, originalEntry) != originalHeader)
+        throw "restored FreeBSD ELF header changed before its original entry";
+    var output = DEBUGGER.dumpAndRebuildAsELF(originalHeader, originalEntry);
+    if (output == null || !output.isELF() || !output.save(OUTFILE))
+        throw "cannot save the rebuilt FreeBSD ELF";
+    rebuilt = true;
+    DEBUGGER.log("wrote " + OUTFILE + " (" + output.size() + " bytes), OEP=" + hex(originalEntry));
+    DEBUGGER.stop();
+}

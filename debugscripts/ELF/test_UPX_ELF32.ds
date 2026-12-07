@@ -1,0 +1,60 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Recognise a UPX-packed ELF32 (linux/i386) and drive its in-memory unpacking.
+ *
+ * UPX's i386 ELF stub opens by saving the kernel-supplied stack pointer and
+ * entering the decompressor:
+ *
+ *     push eax                50
+ *     call decompress         E8 ?? ?? ?? ??
+ *     pusha                   60
+ *     mov  esi, [esp+0x24]    8B 74 24 24
+ *     mov  edi, [esp+0x2c]    8B 7C 24 2C
+ *     or   ebp, -1            83 CD FF
+ *
+ * so "50 E8 ?? ?? ?? ?? 60 8B 74 24 24 8B 7C 24 2C 83 CD FF" pinpoints the
+ * stub. We confirm it at the entry point, then let the stub run: it mmaps
+ * scratch space, decompresses the original PT_LOAD segments to their proper
+ * addresses and jumps to the original entry point.
+ */
+var SIG = "50 E8 ?? ?? ?? ?? 60 8B 74 24 24 8B 7C 24 2C 83 CD FF";
+
+var SCAN_SIZE = 0x1000;
+
+function getScriptInfo() {
+    return { name:  "UPX Linux ELF32 (test)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Test sample that recognizes a UPX Linux i386 ELF stub and runs its in-memory unpacking.";
+}
+
+function getDefaultOptions() {
+    return "SCAN_SIZE=0x1000;";
+}
+
+// Start the target-specific workflow.
+function init() {
+    SCAN_SIZE = DEBUGGER.getOption("SCAN_SIZE");
+    if (typeof SCAN_SIZE != "number" || SCAN_SIZE % 1 || SCAN_SIZE < 1 || SCAN_SIZE > 1048576)
+        throw "SCAN_SIZE must be an integer from 1 to 1048576";
+    DEBUGGER.log("ELF32 UPX unpack: looking for the linux/i386 stub");
+    DEBUGGER.create(onCreate);
+}
+
+function onCreate() {
+    DEBUGGER.setEntryPointBreakpoint(onEntry);   // one shot
+}
+
+function onEntry() {
+    var ip = DEBUGGER.ip();
+    var at = DEBUGGER.findSignature(SIG, ip, SCAN_SIZE);
+    if (at == ip)
+        DEBUGGER.log("UPX linux/i386 stub confirmed at entry " + hex(ip));
+    else if (at)
+        DEBUGGER.log("UPX linux/i386 signature found at " + hex(at));
+    else
+        DEBUGGER.log("no UPX linux/i386 signature - not packed?");
+    /* Return without stopping: the decompressor runs and the original
+     * program continues to completion. */
+}

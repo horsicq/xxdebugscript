@@ -1,0 +1,107 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute a recognized NeoLite Windows unpacking stub and rebuild at its OEP.
+ * Generated output belongs in an external working directory.
+ */
+var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000;
+var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
+var starts=[], ends=[], names=[], flags=[], sectionCount=0, originalEntry=0, saved=false;
+function getScriptInfo() {
+    return { name:  "NeoLite (Windows)", version: "1.1.0"};
+}
+
+function getDescription() {
+    return "Unpacks loadable NeoLite Windows PE32 files and rebuilds the restored PE image and imports; the host mapper tolerates declared headers extending beyond the input file.";
+}
+
+function file32(offset) {
+ if(offset<0 || offset>Binary.size()-4)throw "truncated NeoLite PE metadata";
+ return Binary.readU8(offset)+Binary.readU8(offset+1)*0x100+Binary.readU8(offset+2)*0x10000+Binary.readU8(offset+3)*0x1000000;
+}
+function validateFileImage() {
+ /* v1.1.0: the host PE mapper clamps a declared SizeOfHeaders larger than the
+  * input file (zero-filled image pages), so an oversized header span is no
+  * longer a load blocker; NeoLite 2.0 declares 0x10000 on a ~12 KB file. */
+}
+function getDefaultOptions() {
+ return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x100000;';
+}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
+ if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from16 to1048576";
+ if(!PE.isPE()) throw "expected a Windows PE image";
+ var machine=PE.getMachine();
+ if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported NeoLite PE machine";
+ checkFamily();validateFileImage();DEBUGGER.onExit(earlyExit);DEBUGGER.create(created);
+}
+function nagNo(call){DEBUGGER.log("NeoLite shareware nag answered IDNO");return 7;}
+function created(){
+ DEBUGGER.setEntryPointBreakpoint(atEntry);
+ DEBUGGER.hookApi("user32.dll!MessageBoxA",4,nagNo,"winapi");
+ DEBUGGER.hookApi("user32.dll!MessageBoxW",4,nagNo,"winapi");
+}
+function earlyExit(){if(!saved) throw "NeoLite target exited before its original entry was rebuilt";}
+function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "NeoLite metadata outside image";}
+function u8(address){need(address,1);return DEBUGGER.readU8(address);}
+function u32(address){need(address,4);return DEBUGGER.readU32(address);}
+function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
+ var size=DEBUGGER.readU32(optional+56);
+ if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported NeoLite image bounds";
+ imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "NeoLite execution width mismatch";
+ sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid NeoLite sections";need(table,sectionCount*40);
+ var i=0;while(i<sectionCount){var p=table+i*40;var virtualSize=u32(p+8),amount=virtualSize,raw=u32(p+16);if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);names[i]=PE.getSectionName(i);flags[i]=u32(p+36);
+ if(starts[i]<base || starts[i]>imageEnd || virtualSize>imageEnd-starts[i]) throw "invalid NeoLite section range";
+ if(amount>imageEnd-starts[i])amount=imageEnd-starts[i];ends[i]=starts[i]+amount;
+ if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ locate();
+}
+function armEntry(address){
+ need(address,1);if(address==entry) throw "NeoLite handoff points back to packed entry";
+ originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+}
+function saveOriginal(){
+ if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "NeoLite did not reach its original entry";
+ var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+ if(dump==null || !dump.save(OUTFILE)) throw "cannot save NeoLite rebuilt PE";
+ saved=true;DEBUGGER.log("NeoLite wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+}
+/* Recognized entry trampoline and decoder-return/JMP-EAX handoff. */
+function checkFamily(){if(wordSize!=4 || !PE.isSectionNamePresent(".neolit"))throw "expected a NeoLite PE32 image";}
+var transfer=0,initialSP=0;
+function locate(){
+ if(!stubStart || stubEnd-stubStart>MAX_SCAN_SIZE || u8(entry)!=0xe9)throw "unsupported NeoLite loader bounds/entry";
+ var start=entry+5+signed32(u32(entry+1));need(start,23);
+ var sig="8B 44 24 04 23 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? FE 05 ?? ?? ?? ?? FF E0";
+ if(start<stubStart || start>=stubEnd || DEBUGGER.findSignature(sig,start,23)!=start)throw "unsupported NeoLite decoder/transfer layout";
+ var banner=DEBUGGER.findSignature("4E 65 6F 4C 69 74 65 20 45 78 65 63 75 74 61 62 6C 65",entry,Math.min(0x100,stubEnd-entry));
+ if(banner==null)throw "missing NeoLite executable compressor banner";
+ var decoder=start+15+signed32(u32(start+11));if(decoder<stubStart || decoder>=stubEnd)throw "NeoLite decoder is outside loader";
+ transfer=start+21;initialSP=DEBUGGER.reg("esp");
+ DEBUGGER.log("NeoLite decoder="+hex(decoder)+" live final transfer="+hex(transfer));
+ DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
+}
+var transferTries=0;
+function atTransfer(){
+ if(DEBUGGER.ip()!=transfer || DEBUGGER.readU16(transfer)!=0xe0ff || DEBUGGER.reg("esp")!=initialSP)throw "NeoLite final transfer/frame changed";
+ originalEntry=DEBUGGER.reg("eax");var i=0,valid=false;
+ while(i<sectionCount){if(originalEntry>=starts[i] && originalEntry<ends[i] && ends[i]<=stubStart && (flags[i]&0x20000000 || names[i]=="CODE"))valid=true;i++;}
+ if(!valid || originalEntry==entry){
+  /* The shareware build dispatches API thunks through this same FF E0 after
+   * the nag; keep re-arming until the decoder hands back a payload entry. */
+  transferTries++;
+  if(transferTries>128)throw "NeoLite decoder never returned an executable payload entry";
+  DEBUGGER.log("NeoLite transfer re-arm "+transferTries+" (EAX="+hex(originalEntry)+")");
+  DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
+  return;
+ }
+ DEBUGGER.log("NeoLite decoder returned naturally, destination="+hex(originalEntry)+" restored ESP="+hex(initialSP));
+ DEBUGGER.setHardwareBreakpoint(originalEntry,saveOriginal,1);
+}

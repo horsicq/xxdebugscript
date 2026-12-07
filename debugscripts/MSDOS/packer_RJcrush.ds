@@ -1,0 +1,109 @@
+// Author: hors <horsicq@gmail.com>
+/* RJCRUSH 1.10 real-mode MZ stub. Its paragraph-aligned image is followed by
+ * a counted relocation stream. Read the complete stream before the guest
+ * consumes it, then require its real final RETF to reach the retained OEP.
+ * Original allocation fields are lost; retain conservative packed totals. */
+var OUTFILE="unpacked.exe",MAX_IMAGE_SIZE=0x90000,MAX_RELOCATIONS=0xffff;
+var header=0,extent=0,imageSize=0,copyParagraphs=0,copyDelta=0,decoderIP=0;
+var psp=0,loadSegment=0,loadBase=0,decoderSegment=0,decoder=0,copyBase=0,copySize=0,post=0;
+var originalCS=0,originalIP=0,originalSS=0,originalSP=0,originalEntry=0,minAlloc=0,maxAlloc=0;
+var count=0,streamBytes=0,snapshot=null,sites=[],seen={},fixedBytes={},ready=false,saved=false;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "RJCRUSH (MS-DOS MZ)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Executes the supported RJCRUSH 1.10 real-mode MZ stub, recovers every counted SEG16 fixup and retained entry/stack, and rebuilds paragraph-aligned modules with conservative allocation.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";MAX_IMAGE_SIZE=0x90000;MAX_RELOCATIONS=0xffff;';
+}
+function integer(v,lo,hi,n){if(typeof v!="number" || v%1 || v<lo || v>hi)throw n+" is outside its integer bounds";}
+function value(at,n){if(at<0 || at>Binary.size()-n)throw "RJCRUSH metadata exceeds file";var v=0,m=1,i=0;while(i<n){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
+function unique(pattern,base,size){var at=DEBUGGER.findSignature(pattern,base,size);if(at==null)throw "unsupported RJCRUSH decoder";if(at+1<base+size && DEBUGGER.findSignature(pattern,at+1,base+size-at-1)!=null)throw "ambiguous RJCRUSH decoder";return at;}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ integer(MAX_IMAGE_SIZE,16,0x90000,"MAX_IMAGE_SIZE");integer(MAX_RELOCATIONS,0,65535,"MAX_RELOCATIONS");
+ if(Binary.size()<128 || value(0,2)!=0x5a4d || value(6,2) || value(20,4) || value(26,2) || value(28,4)!=0x31534a52)throw "expected a supported RJCRUSH RJS1 DOS MZ wrapper";
+ var pages=value(4,2),last=value(2,2);header=value(8,2)*16;extent=(pages-1)*512+(last?last:512);
+ if(!pages || last>512 || header!=32 || extent!=Binary.size() || extent-header<256 || value(12,2)<value(10,2))throw "invalid RJCRUSH packed DOS extent/allocation";
+ imageSize=value(header+5,2)*16;decoderIP=value(header+11,2);copyParagraphs=value(header+15,2)+1;copyDelta=value(header+22,2);
+ var packedParagraphs=Math.ceil((extent-header)/16);
+ if(imageSize<16 || imageSize>MAX_IMAGE_SIZE || copyParagraphs!=packedParagraphs || copyParagraphs>32768 || copyDelta+copyParagraphs-1<imageSize/16 || copyDelta>imageSize/16)throw "invalid RJCRUSH image/copy geometry";
+ minAlloc=packedParagraphs+value(10,2)-imageSize/16;
+ maxAlloc=value(12,2)==65535?65535:packedParagraphs+value(12,2)-imageSize/16;
+ if(minAlloc<0 || minAlloc>maxAlloc || maxAlloc>65535)throw "invalid RJCRUSH conservative allocation";
+ DEBUGGER.onExit(function(){if(!saved)throw "RJCRUSH exited before original image capture";});
+ DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(entry);});
+}
+function entry(){
+ psp=DEBUGGER.reg("ds")&65535;loadSegment=psp+16;loadBase=loadSegment*16;
+ decoderSegment=loadSegment+imageSize/16;decoder=decoderSegment*16;copyBase=(loadSegment+copyDelta)*16;copySize=copyParagraphs*16;
+ if(DEBUGGER.ip()!=loadBase || DEBUGGER.reg("cs")!=loadSegment || DEBUGGER.reg("es")!=psp || decoderSegment>65535 || loadBase+imageSize+minAlloc*16>0xa0000 || copyBase+copySize>0xa0000 || decoderIP>=65536 || decoder+decoderIP<copyBase || decoder+decoderIP>=copyBase+copySize)throw "unsupported RJCRUSH launch/copy mapping";
+ if(unique("06 FC 8C C8 BA ?? ?? 03 D0 52 BA ?? ?? 52 BA ?? ?? 03 C2 8B D8 05 ?? ?? 8E DB 8E C0 33 F6 33 FF B9 08 00 F3 A5 4B 48 4A 79 EE 8E D8 8E C3 BE 47 00 AD 8B E8 B2 10 CB",loadBase,55)!=loadBase)throw "unsupported RJCRUSH decoder copy prelude";
+ DEBUGGER.clearRelocations();DEBUGGER.setHardwareBreakpoint(decoder+decoderIP,decoderEntry,1);
+}
+function decoderEntry(){
+ if(DEBUGGER.reg("cs")!=decoderSegment || DEBUGGER.ip()!=decoder+decoderIP)throw "RJCRUSH copied decoder entry mismatch";
+ post=unique("5A 83 C2 10 0E 1F 33 F6 B9 ?? ?? E3 28 AD 03 C2 8E C0 33 DB AD EB 17 33 C0 AC 0A C0 79 10 8A E0 AC 0A C0 78 E8 86 C4 D0 E0 D1 E8 80 E4 3F 03 D8 26 01 17 E2 E2 B8 ?? ?? 03 C2 8E D0 BC ?? ?? B8 ?? ?? 03 C2 50 B8 ?? ?? 50 83 EA 10 8E C2 8E DA 33 C0 33 DB 33 C9 33 D2 33 F6 33 FF 33 ED CB",copyBase,copySize);
+ if(post<decoder || post+95>copyBase+copySize)throw "RJCRUSH relocation postamble exceeds its copied segment";
+ count=DEBUGGER.readU16(post+9);originalSS=DEBUGGER.readU16(post+54);originalSP=DEBUGGER.readU16(post+61);originalCS=DEBUGGER.readU16(post+64);originalIP=DEBUGGER.readU16(post+70);
+ originalEntry=(loadSegment+originalCS)*16+originalIP;
+ var stack=(loadSegment+originalSS)*16;
+ if(count>MAX_RELOCATIONS || originalEntry<loadBase || originalEntry>=decoder || stack>=0xa0000 || stack+originalSP>0xa0000)throw "invalid RJCRUSH original entry/stack/count";
+ DEBUGGER.setHardwareBreakpoint(post,capture,1);DEBUGGER.setHardwareBreakpoint(post+53,relocated,1);
+}
+function streamByte(){if(streamBytes>=65536 || decoder+streamBytes>=post || decoder+streamBytes>=0xa0000)throw "RJCRUSH relocation stream exceeds its bound";var v=DEBUGGER.readU8(decoder+streamBytes);streamBytes++;return v;}
+function streamWord(){var a=streamByte();return a+streamByte()*256;}
+function capture(){
+ if(DEBUGGER.reg("cs")!=decoderSegment || DEBUGGER.readU16((DEBUGGER.reg("ss")&65535)*16+(DEBUGGER.reg("sp")&65535))!=psp)throw "RJCRUSH relocation load-segment frame mismatch";
+ var outputEnd=(DEBUGGER.reg("es")&65535)*16+(DEBUGGER.reg("di")&65535);
+ if(outputEnd<decoder || outputEnd>post)throw "RJCRUSH original module is not paragraph aligned or output exceeds decoder";
+ snapshot=DEBUGGER.dump(loadBase,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot RJCRUSH original module";
+ var group=true,segment=0,offset=0,i=0;
+ while(i<count){
+  if(group){segment=streamWord();offset=streamWord();group=false;}
+  else{
+   var first=streamByte(),delta=first;
+   if(first>=128){var second=streamByte();if(second>=128){group=true;continue;}delta=second*128+first%128;}
+   offset=(offset+delta)%65536;
+  }
+  var site=segment*16+offset;
+  if(site>imageSize-2 || seen["r"+site] || seen["r"+(site-1)] || seen["r"+(site+1)])throw "RJCRUSH relocation is outside image or overlaps another word";
+  seen["r"+site]=true;sites.push(site);var word=(snapshot.read(site,2)+loadSegment)%65536;fixedBytes["b"+site]=word%256;fixedBytes["b"+(site+1)]=Math.floor(word/256);DEBUGGER.addRelocation(site,16);i++;
+ }
+ if(decoder+streamBytes!=outputEnd)throw "RJCRUSH exact image/relocation-stream extent mismatch";
+ DEBUGGER.setRelocationsComplete();ready=true;DEBUGGER.log("RJCRUSH captured all "+sites.length+" DOS segment relocations");
+}
+function returnByte(address){
+ var stack=(loadSegment+originalSS)*16,cs=loadSegment+originalCS;
+ if(address==stack+(originalSP+65536-4)%65536)return originalIP%256;
+ if(address==stack+(originalSP+65536-3)%65536)return originalIP>>8;
+ if(address==stack+(originalSP+65536-2)%65536)return cs%256;
+ if(address==stack+(originalSP+65536-1)%65536)return cs>>8;
+ return -1;
+}
+function verify(allowFrame){
+ var live=DEBUGGER.dump(loadBase,imageSize);if(live==null || live.size()!=imageSize)throw "cannot verify RJCRUSH restored module";
+ var at=0,patches=[],values=[];
+ while(at<imageSize){
+  var expected=snapshot.read(at,1),fixed=fixedBytes["b"+at];if(typeof fixed=="number")expected=fixed;
+  var actual=live.read(at,1),frame=allowFrame?returnByte(loadBase+at):-1;
+  if(frame>=0){if(actual!=frame)throw "RJCRUSH final RETF frame mismatch";if(actual!=expected){patches.push(loadBase+at);values.push(expected);}}
+  else if(actual!=expected)throw "RJCRUSH module changed outside its complete SEG16 fixups";
+  at++;
+ }
+ at=0;while(at<patches.length){if(!DEBUGGER.writeU8(patches[at],values[at]))throw "cannot restore RJCRUSH verified RETF footprint";at++;}
+}
+function relocated(){
+ if(!ready || DEBUGGER.reg("cs")!=decoderSegment || DEBUGGER.reg("ds")!=decoderSegment || (DEBUGGER.reg("si")&65535)!=streamBytes || (DEBUGGER.reg("dx")&65535)!=loadSegment)throw "RJCRUSH did not consume its complete relocation stream";
+ verify(false);DEBUGGER.setHardwareBreakpoint(originalEntry,save,1);
+}
+function save(){
+ if(!ready || DEBUGGER.ip()!=originalEntry || DEBUGGER.reg("cs")!=loadSegment+originalCS || DEBUGGER.reg("ss")!=loadSegment+originalSS || (DEBUGGER.reg("sp")&65535)!=originalSP || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp)throw "RJCRUSH original entry/stack/PSP mismatch";
+ verify(true);var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);
+ if(output==null || !output.save(OUTFILE))throw "cannot save RJCRUSH original MZ image";
+ saved=true;DEBUGGER.log("RJCRUSH wrote "+OUTFILE+" ("+imageSize+" module bytes), OEP="+hex(DEBUGGER.ip()));DEBUGGER.stop();
+}

@@ -1,0 +1,169 @@
+// Author: hors <horsicq@gmail.com>
+/* UCEXE2.3 (UC2X): execute the checksum-verified copied decoder, observe
+ * exact output chunk lengths and every real segment fixup, then capture
+ * the completed image at the restored entry. No original file/OEP data
+ * comes from a fixture. Packed allocation is conservatively normalized. */
+var OUTFILE = "unpacked.com", MAX_IMAGE_SIZE = 0xff00;
+var MAX_RELOCATIONS = 0xffff, MAX_CHUNKS = 0x1000;
+var headerBytes = 0, declaredSize = 0, loaderOffset = 0, loaderLength = 0, copyLength = 0;
+var packedMin = 0, packedMax = 0, packedParagraphs = 0;
+var originalIP = 0, originalCS = 0, originalSS = 0, originalSP = 0;
+var loadSegment = 0, loadBase = 0, copiedBase = 0, imageSize = 0, chunks = 0;
+var fixups = [], seen = {}, finished = false, saved = false, snapshot = null;
+var chunkBreakpoint = 0, relocBreakpoint = 0, minAlloc = 0, maxAlloc = 0;
+var BODY = "2E 89 36 ?? ?? 83 C6 08 2E 89 36 ?? ?? 83 C6 10 AD 03 C7 2E A3 ?? ?? AD 8B E8 B6 10";
+var FINAL = "5B 59 5A 0E 1F BE 04 00 AD FA 8B E0 AD 03 C3 8E D0 01 5C 02 8E D9 8E C1 8B C2 33 DB 8B CB 8B D3 8B F3 8B FB 8B EB ?? FB 2E FF 2E 08 00";
+var RELOC = "AD 03 F8 72 ?? 26 01 0D 58 48 74 ?? 50 33 DB B2 02";
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "UCEXE (MS-DOS COM)", version:  "1.0.0" };
+}
+function getDescription() {
+    return "Execute the supported UCEXE2.3 decoder and rebuild the original COM image with complete observed segment relocations.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.com"; MAX_IMAGE_SIZE=0xff00; MAX_RELOCATIONS=0xffff; MAX_CHUNKS=0x1000;';
+}
+function fileValue(at, width) {
+    if (at < 0 || at % 1 || width < 1 || at > Binary.size() - width) throw "UCEXE input metadata exceeds file bounds";
+    var n = 0, mul = 1, i = 0;
+    while (i < width) { n += Binary.readU8(at + i) * mul; mul *= 256; i++; } return n;
+}
+function requireInteger(v, low, high, name) {
+    if (typeof v != "number" || v % 1 || v < low || v > high) throw name + " has an invalid integer value";
+}
+function requireFile(at, bytes) {
+    var i = 0;
+    while (i < bytes.length) { if (fileValue(at + i, 1) != bytes[i]) throw "unsupported UCEXE2.3 loader layout"; i++; }
+}
+function uniqueSignature(pattern) {
+    var at = DEBUGGER.findSignature(pattern, copiedBase, copyLength);
+    if (at && DEBUGGER.findSignature(pattern, at + 1, copiedBase + copyLength - at - 1)) throw "ambiguous UCEXE copied-decoder signature";
+    return at;
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE"); MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    MAX_RELOCATIONS = DEBUGGER.getOption("MAX_RELOCATIONS"); MAX_CHUNKS = DEBUGGER.getOption("MAX_CHUNKS");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    
+    requireInteger(MAX_IMAGE_SIZE, 1, 0xff00, "MAX_IMAGE_SIZE");
+    requireInteger(MAX_RELOCATIONS, 0, 0xffff, "MAX_RELOCATIONS"); requireInteger(MAX_CHUNKS, 1, 0x10000, "MAX_CHUNKS");
+    if (Binary.size() < 0x100 || fileValue(0, 2) != 0x5a4d || fileValue(0x1c, 4) != 0x58324355 ||
+        fileValue(6, 2) || fileValue(0x14, 2) != 12 || fileValue(0x1a, 2))
+        throw "expected a supported UCEXE UC2X DOS MZ wrapper";
+    headerBytes = fileValue(8, 2) * 16;
+    var last = fileValue(2, 2), pages = fileValue(4, 2);
+    if (!pages || last >= 512 || headerBytes != 0x20) throw "invalid UCEXE packed MZ header";
+    declaredSize = pages * 512 - (last ? 512 - last : 0);
+    if (declaredSize > Binary.size() || declaredSize <= headerBytes || declaredSize > 0x100000)
+        throw "invalid UCEXE packed-file extent";
+    packedParagraphs = Math.ceil((declaredSize - headerBytes) / 16);
+    packedMin = fileValue(0x0a, 2); packedMax = fileValue(0x0c, 2);
+    if (packedMin > packedMax) throw "invalid UCEXE packed allocation range";
+    loaderOffset = headerBytes + fileValue(0x16, 2) * 16;
+    loaderLength = fileValue(loaderOffset + 2, 2) + 2;
+    if (loaderLength < 0x100 || loaderLength > 0x10000 || loaderOffset + loaderLength != declaredSize)
+        throw "invalid UCEXE checksum-protected loader extent";
+    originalSP = fileValue(loaderOffset + 4, 2); originalSS = fileValue(loaderOffset + 6, 2);
+    originalIP = fileValue(loaderOffset + 8, 2); originalCS = fileValue(loaderOffset + 10, 2);
+    var entry = loaderOffset + 12;
+    requireFile(entry, [0x50,0x1e,0x0e,0x1f,0xfc,0x33,0xf6,0xe8]);
+    requireFile(entry + 10, [0x16,7,0x33,0xf6,0x33,0xff,0xb9]);
+    requireFile(entry + 19, [0xf3,0xa5,6,0xb8]); requireFile(entry + 25, [0x50,0xcb]);
+    copyLength = fileValue(entry + 17, 2) * 2;
+    if (copyLength != Math.ceil(loaderLength / 2) * 2 || fileValue(entry + 23, 2) >= copyLength)
+        throw "UCEXE decoder-copy bounds disagree with its protected loader";
+    var a = 0, b = 0, i = loaderOffset + 2;
+    while (i < declaredSize) {
+        a += fileValue(i, 1); if (a > 255) a -= 255;
+        b += a; if (b > 255) b -= 255;
+        i++;
+    }
+    if (a + b * 256 != fileValue(loaderOffset, 2)) throw "invalid UCEXE protected-loader checksum";
+    if (originalCS != 0xfff0 || originalSS != 0xfff0 || originalIP != 0x100 || originalSP != 0) throw "UCEXE wrapper does not contain a supported original COM program";
+    DEBUGGER.onExit(exited); DEBUGGER.create(created);
+}
+function created() { DEBUGGER.setEntryPointBreakpoint(packedEntry); }
+function packedEntry() {
+    loadSegment = DEBUGGER.reg("cs") - fileValue(0x16, 2); loadBase = loadSegment * 16;
+    copiedBase = DEBUGGER.reg("ss") * 16;
+    if (loadSegment < 16 || DEBUGGER.reg("ds") != loadSegment - 16 || DEBUGGER.reg("es") != loadSegment - 16 ||
+        DEBUGGER.reg("ss") != loadSegment + fileValue(0x0e, 2) || DEBUGGER.reg("sp") != fileValue(0x10, 2) ||
+        copiedBase + copyLength > 0x100000 || copiedBase < loadBase)
+        throw "unsupported UCEXE DOS launch or copied-decoder mapping";
+    DEBUGGER.clearRelocations();
+    DEBUGGER.setHardwareBreakpoint(copiedBase + fileValue(loaderOffset + 35, 2), copiedDecoder, 1);
+}
+function copiedDecoder() {
+    if (DEBUGGER.reg("cs") * 16 != copiedBase) throw "UCEXE decoder-copy transfer has an unexpected segment";
+    var i = 0;
+    while (i < loaderLength) {
+        if (DEBUGGER.readU8(copiedBase + i) != fileValue(loaderOffset + i, 1))
+            throw "UCEXE copied loader differs from its protected source";
+        i++;
+    }
+    var body = uniqueSignature(BODY), end = uniqueSignature(FINAL), reloc = uniqueSignature(RELOC);
+    if (!body || !end) throw "unsupported UCEXE copied-decoder body or finalizer";
+    if (reloc || DEBUGGER.readU8(end + 38) != 0x53) throw "UCEXE finalizer does not describe the supported COM zero-return stack";
+    chunkBreakpoint = DEBUGGER.setHardwareBreakpoint(body + 16, outputChunk);
+    if (reloc) relocBreakpoint = DEBUGGER.setHardwareBreakpoint(reloc + 5, segmentFixup);
+    DEBUGGER.setHardwareBreakpoint(end, completedDecoder, 1);
+}
+function outputChunk() {
+    if (finished || fixups.length || ++chunks > MAX_CHUNKS) throw "UCEXE output chunks exceed the bound or follow segment fixups";
+    var start = DEBUGGER.reg("es") * 16 + DEBUGGER.reg("di");
+    var length = DEBUGGER.readU16(DEBUGGER.reg("ds") * 16 + DEBUGGER.reg("si"));
+    if (!length || start != loadBase + imageSize || imageSize + length > MAX_IMAGE_SIZE || start + length > copiedBase)
+        throw "UCEXE output chunk has invalid or noncontiguous bounds";
+    imageSize += length;
+}
+function segmentFixup() {
+    if (finished || !chunks || DEBUGGER.reg("cx") != loadSegment || fixups.length >= MAX_RELOCATIONS)
+        throw "UCEXE segment-fixup phase has an invalid load base or count";
+    var at = DEBUGGER.reg("es") * 16 + DEBUGGER.reg("di") - loadBase;
+    if (at < 0 || at > imageSize - 2 || seen["r" + at] || seen["r" + (at - 1)] || seen["r" + (at + 1)])
+        throw "UCEXE segment fixup is outside the image or overlaps another word";
+    seen["r" + at] = true;
+    fixups.push({rva: at, original: DEBUGGER.readU16(loadBase + at)}); DEBUGGER.addRelocation(at, 16);
+}
+function completedDecoder() {
+    if (!chunks || !imageSize || DEBUGGER.reg("cs") * 16 != copiedBase) throw "UCEXE decoder ended without a complete load image";
+    finished = true; DEBUGGER.removeBreakpoint(chunkBreakpoint);
+    if (relocBreakpoint) DEBUGGER.removeBreakpoint(relocBreakpoint);
+    var i = 0;
+    while (i < fixups.length) {
+        if (DEBUGGER.readU16(loadBase + fixups[i].rva) != (fixups[i].original + loadSegment) % 0x10000)
+            throw "UCEXE runtime segment fixup differs from its captured original word";
+        i++;
+    }
+    DEBUGGER.setRelocationsComplete();
+    snapshot = DEBUGGER.dump(loadBase, imageSize);
+    if (snapshot == null || snapshot.size() != imageSize) throw "cannot read complete UCEXE restored image";
+    if (fixups.length) throw "UCEXE COM image unexpectedly contains segment relocations";
+    var entry = ((loadSegment + originalCS) % 0x10000) * 16 + originalIP;
+    if (entry < loadBase || entry >= loadBase + imageSize) throw "UCEXE original entry lies outside its restored image";
+    DEBUGGER.setHardwareBreakpoint(entry, originalEntry, 1);
+}
+function originalEntry() {
+    var cs = (loadSegment + originalCS) % 0x10000, ss = (loadSegment + originalSS) % 0x10000;
+    if (DEBUGGER.reg("cs") != cs || DEBUGGER.reg("ip_offset") != originalIP || DEBUGGER.reg("ss") != ss ||
+        DEBUGGER.reg("sp") != 0xfffe || DEBUGGER.reg("ds") != loadSegment - 16 || DEBUGGER.reg("es") != loadSegment - 16)
+        throw "UCEXE final entry or stack state disagrees with restore metadata";
+    var current = DEBUGGER.dump(loadBase, imageSize);
+    if (current == null || current.size() != imageSize) throw "cannot read UCEXE original-entry image";
+    var i = 0;
+    while (i < imageSize) {
+        var stackWord = ss * 16 + 0xfffe - loadBase;
+        if (i == stackWord || i == stackWord + 1) {
+            if (current.read(i, 1) != 0) throw "UCEXE COM finalizer did not write its zero return word";
+            i++; continue;
+        }
+        if (current.read(i, 1) != snapshot.read(i, 1)) throw "UCEXE final transfer changed the restored load image";
+        i++;
+    }
+    var output = snapshot;
+    if (output == null || !output.save(OUTFILE)) throw "cannot save UCEXE restored output";
+    saved = true; DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", relocations=" + fixups.length + ", OEP=" + hex(DEBUGGER.ip())); DEBUGGER.stop();
+}
+function exited() { if (!saved) throw "UCEXE target exited before restoring its original program"; }

@@ -1,0 +1,122 @@
+// Author: hors <horsicq@gmail.com>
+/* Static inverse of a bounded Obfy profile. No CLR or input code execution.
+ * Native DotNet supplies metadata, CIL and heap primitives. */
+var rows=[], methods=[], fields=[], types=[], memberRefs=[], blobWidth=0, output=null;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "Obfy .NET deobfuscator", version: "1.0.0" };
+}
+function getDescription() {
+    return "Restores hidden strings from the tested Obfy 1.3.0 XOR string-encryption profile; unused helpers remain and names are preserved.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="deobfuscated.dll";';
+}
+function need(ok, message) { if (!ok) throw "Obfy: " + message; }
+function expectOps(m,list) {
+    need(!m.extra&&m.il.length==list.length,"unsupported decryptor method layout");
+    var i=0;while(i<list.length){need(m.il[i].op==list[i],"decryptor instruction differs from profile");i++;}
+}
+function byteType(token) {return DotNet.typeRefIs(token,"System","Byte");}
+function arrayType(token) {
+    if(byteType(token))return "byte";
+    need(Math.floor(token/0x1000000)==27,"unsupported initializer array element type");
+    var rid=token%0x1000000;need(rid>0&&rid<=rows[27]&&DotNet.signature(DotNet.read(DotNet.row(27,rid),blobWidth),[0x1d,5]),"expected byte-array TypeSpec");return "vectors";
+}
+function initialize(m,owner) {
+    need(!m.extra&&m.length<=0x100000&&m.il.length>0&&m.il[m.il.length-1].op==0x2a,"initializer exceeds bounded profile or lacks RET");
+    var stack=[], assigned=[], i=0, seenArrays=0, byteCount=0;
+    while(i<m.il.length) {
+        var ins=m.il[i],n=DotNet.integer(m,ins),a,b,c;
+        if(n!=null)stack.push(n);
+        else if(ins.op==0x8d){
+            need(stack.length>0,"initializer stack underflow");n=stack.pop();need(typeof n=="number"&&n>=0&&n<=0x100000,"initializer array exceeds bound");
+            var kind=arrayType(ins.value);byteCount+=n;need(byteCount<=0x1000000&&++seenArrays<=0x10000,"initializer allocation exceeds bound");stack.push({kind:kind,values:[],written:[],size:n});
+        }
+        else if(ins.op==0x25){need(stack.length>0,"initializer DUP underflow");stack.push(stack[stack.length-1]);}
+        else if(ins.op==0x61){need(stack.length>=2,"initializer XOR underflow");b=stack.pop();a=stack.pop();need(typeof a=="number"&&typeof b=="number","initializer XOR operand is not an integer");stack.push(a^b);}
+        else if(ins.op==0xd2){need(stack.length>0,"initializer conversion underflow");a=stack.pop();need(typeof a=="number","initializer conversion is not numeric");stack.push(a&0xff);}
+        else if(ins.op==0x9c||ins.op==0xa2){
+            need(stack.length>=3,"initializer store underflow");c=stack.pop();b=stack.pop();a=stack.pop();
+            need(a!=null&&typeof a=="object"&&typeof b=="number"&&b>=0&&b<a.size&&Math.floor(b)==b&&!a.written[b],"invalid or repeated initializer array store");
+            if(ins.op==0x9c)need(a.kind=="byte"&&typeof c=="number"&&c>=0&&c<=0xff,"invalid initialized byte");
+            else need(a.kind=="vectors"&&c!=null&&typeof c=="object"&&c.kind=="byte","invalid initialized byte vector");
+            a.values[b]=c;a.written[b]=true;
+        }
+        else if(ins.op==0x80){
+            var rid=DotNet.fieldToken(ins.value);need(fields[rid].owner==owner&&(fields[rid].flags&0x10)&&assigned[rid]==null&&stack.length==1,"invalid static initializer assignment");assigned[rid]=stack.pop();
+        }
+        else if(ins.op==0x2a)need(i==m.il.length-1&&stack.length==0,"invalid initializer return");
+        else need(false,"initializer contains executable logic outside profile");
+        need(stack.length<=0x100,"initializer stack exceeds bound");i++;
+    }
+    return assigned;
+}
+function completeArray(a,kind) {
+    need(a!=null&&typeof a=="object"&&a.kind==kind,"initializer did not define expected array");
+    var i=0;while(i<a.size){need(a.written[i]==true,"incomplete initialized array");i++;}return a.values;
+}
+function hiddenProfile() {
+    var owner=0,i=1;
+    while(i<=rows[2]){if(DotNet.stringIs(types[i].name,"<StringDecryptor>")&&DotNet.stringIs(types[i].ns,"Obfy.Runtime")){need(!owner,"ambiguous string-decryptor type");owner=i;}i++;}
+    need(owner>0,"no supported Obfy string-decryptor type");
+    var key=0,data=0,cache=0,index=0,worker=null,ctor=null,getters=[];
+    i=1;while(i<=rows[4]){var f=fields[i];if(f.owner==owner){need((f.flags&0x10)!=0,"decoder field is not static");if(DotNet.stringIs(f.name,"_k")&&DotNet.signature(f.sig,[6,0x1d,5]))key=i;else if(DotNet.stringIs(f.name,"_s")&&DotNet.signature(f.sig,[6,0x1d,0x1d,5]))data=i;else if(DotNet.stringIs(f.name,"_c")&&DotNet.signature(f.sig,[6,0x1d,0x0e]))cache=i;else if(DotNet.stringIs(f.name,"_x")&&DotNet.signature(f.sig,[6,8]))index=i;else need(false,"unexpected string-decryptor field");}i++;}
+    need(key&&data&&cache&&index,"missing string-decryptor fields");
+    i=1;while(i<=rows[6]){var m=methods[i];if(m.owner==owner){need((m.flags&0x10)!=0,"decoder method is not static");if(DotNet.stringIs(m.name,"XorDecrypt")&&DotNet.signature(m.sig,[0,2,0x1d,5,0x1d,5,0x1d,5])){need(worker==null,"duplicate byte decryptor");worker=m;}else if(DotNet.stringIs(m.name,".cctor")&&DotNet.signature(m.sig,[0,0,1])){need(ctor==null,"duplicate initializer");ctor=m;}else if(DotNet.signature(m.sig,[0,1,0x0e,8]))getters.push(m);else need(false,"unsupported string-decryptor method");}i++;}
+    need(worker!=null&&ctor!=null&&getters.length==3,"incomplete XOR string profile");
+    expectOps(worker,[2,0x8e,0x69,0x8d,0xfe0e,0x16,0xfe0e,0x2b,0xfe0c,0xfe0c,2,0xfe0c,0x91,3,0xfe0c,3,0x8e,0x69,0x5d,0x91,0x61,0xd2,0x9c,0xfe0c,0x17,0x58,0xfe0e,0xfe0c,2,0x8e,0x69,0x32,0xfe0c,0x2a]);
+    need(worker.length==70&&byteType(worker.il[3].value),"wrong XOR byte-decryptor layout");
+    var localsAt=[4,6,8,9,11,14,23,26,27,32],localsExpected=[0,1,0,1,1,1,1,1,1,0];
+    i=0;while(i<localsAt.length){need(DotNet.codeRead(worker,worker.il[localsAt[i]].at+2,2)==localsExpected[i],"XOR decryptor local differs");i++;}
+    need(worker.targets.length==2&&worker.targets[0]==56&&worker.targets[1]==19,"XOR decryptor branches differ");
+    i=0;while(i<getters.length){
+        m=getters[i];expectOps(m,[2,0x7e,0x61,0xfe0e,0x7e,0x2c,0x7e,0xfe0c,0x9a,0x25,0x2d,0x26,0,0x28,0x7e,0xfe0c,0x9a,0x7e,0x28,0x6f,0xfe0e,0x7e,0x2d,0x7e,0x8e,0x69,0x8d,0x80,0,0x7e,0xfe0c,0xfe0c,0xa2,0xfe0c,0x2a,0,0x2a]);
+        need(m.length==113&&m.il[1].value==0x04000000+index&&m.il[14].value==0x04000000+data&&m.il[17].value==0x04000000+key&&m.il[18].value==0x06000000+worker.rid,"wrong string-decryptor bindings");
+        var localAt=[3,7,15,20,30,31,33],localExpected=[1,1,1,0,1,0,0],li=0;
+        while(li<localAt.length){need(DotNet.codeRead(m,m.il[localAt[li]].at+2,2)==localExpected[li],"wrong decoder local index");li++;}
+        var encSig=DotNet.blob(memberRefs[m.il[13].value%0x1000000].sig);
+        need(encSig.size>=4&&DotNet.read(encSig.at,1)==0&&DotNet.read(encSig.at+1,1)==0&&DotNet.read(encSig.at+2,1)==0x12,"wrong UTF8 accessor signature");
+        var encType=DotNet.compressed(encSig.at+3,encSig.at+encSig.size);need(encType.size+3==encSig.size&&DotNet.codedTypeRefIs(encType.value,"System.Text","Encoding"),"wrong UTF8 accessor return type");
+        var cacheAt=[4,6,21,27,29],j=0;while(j<cacheAt.length){need(m.il[cacheAt[j]].value==0x04000000+cache,"wrong cache field binding");j++;}
+        need(m.il[23].value==0x04000000+data&&DotNet.typeRefIs(m.il[26].value,"System","String"),"wrong string-array type");
+        need(DotNet.memberIs(m.il[13].value,"System.Text","Encoding","get_UTF8")&&DotNet.memberIs(m.il[19].value,"System.Text","Encoding","GetString"),"wrong UTF8 runtime references");
+        need(DotNet.signature(memberRefs[m.il[19].value%0x1000000].sig,[0x20,1,0x0e,0x1d,5]),"wrong UTF8 GetString signature");
+        need(m.targets.length==3&&m.targets[0]==32&&m.targets[1]==111&&m.targets[2]==91,"wrong decoder branch targets");i++;
+    }
+    var values=initialize(ctor,owner),keyBytes=completeArray(values[key],"byte"),encrypted=completeArray(values[data],"vectors"),xorIndex=values[index];
+    need(values[cache]==null&&keyBytes.length==32&&typeof xorIndex=="number"&&xorIndex>=0x100&&(xorIndex&1),"invalid Obfy key/index mask");
+    var decoded=[],j=0;
+    while(j<encrypted.length){var bytes=completeArray(encrypted[j],"byte"),plain=[],k=0;while(k<bytes.length){plain.push(bytes[k]^keyBytes[k%keyBytes.length]);k++;}decoded.push(plain);j++;}
+    need(decoded.length>0,"no encrypted strings in initializer");
+    return {getters:getters,strings:decoded,xorIndex:xorIndex,owner:owner};
+}
+// Start the target-specific workflow.
+function init() {
+    var image=DotNet.open(true,true), i=0, m;
+    rows=image.rows;
+    methods=image.methods;
+    fields=image.fields;
+    types=image.types;
+    memberRefs=image.memberRefs;
+    blobWidth=image.blobWidth;
+    need(rows[0]==1&&rows[2]>0&&rows[6]>0,"missing managed code or encrypted fields");
+    var profile=hiddenProfile(),pool=DotNet.userStringPool(),replacements=[],tokens=[],getterSet={},k=0;
+    i=0;while(i<profile.strings.length){tokens[i]=DotNet.appendString(pool,DotNet.utf16(profile.strings[i],0,profile.strings[i].length));i++;}
+    i=0;while(i<profile.getters.length){getterSet[0x06000000+profile.getters[i].rid]=true;i++;}
+    i=1;while(i<=rows[6]){m=methods[i];k=0;while(k<m.il.length){var ins=m.il[k];
+        if((ins.op==0x27||ins.op==0x28||ins.op==0x6f||ins.op==0x73||ins.op==0xd0||ins.op==0xfe06||ins.op==0xfe07)&&Math.floor(ins.value/0x1000000)==6){
+            var referenced=ins.value%0x1000000;need(referenced>0&&referenced<=rows[6],"invalid method reference");
+            if(m.owner!=profile.owner&&methods[referenced].owner==profile.owner)need(getterSet[ins.value]==true,"unsupported reference to string helper");
+        }
+        if((ins.op==0x27||ins.op==0x28||ins.op==0x6f||ins.op==0x73||ins.op==0xd0||ins.op==0xfe06||ins.op==0xfe07)&&getterSet[ins.value]){
+            need(ins.op==0x28&&k>0&&m.owner!=profile.owner,"unsupported decryptor reference");var first=m.il[k-1],encoded=DotNet.integer(m,first);need(encoded!=null,"expected encoded constant before string call");
+            var index=(encoded^profile.xorIndex)>>>0;need(index<tokens.length,"encrypted string index exceeds pool");var end=ins.at+ins.width;DotNet.safeSpan(m,first.at,end);need(end-first.at>=5,"replacement extent too short");replacements.push({at:m.code+first.at,size:end-first.at,token:tokens[index]});
+        }k++;}i++;}
+    need(replacements.length>0,"no protected string calls found");
+    var outfile=DEBUGGER.getOption("OUTFILE"); need(typeof outfile=="string"&&outfile.length>0,"OUTFILE must be a nonempty string");
+    output=DotNet.rebuildUserStrings(pool); need(output!=null,"cannot rebuild user-string metadata");
+    i=0; while(i<replacements.length) { var fix=replacements[i],n=5; need(output.write(fix.at,0x72,1)&&output.write(fix.at+1,fix.token,4),"cannot restore ldstr"); while(n<fix.size){need(output.write(fix.at+n,0,1),"cannot clear encoded call");n++;} i++; }
+    need(output.save(outfile),"cannot save deobfuscated assembly");
+    DEBUGGER.log("wrote "+outfile+": restored "+profile.strings.length+" strings at "+replacements.length+" call sites; unused helpers retained");
+}

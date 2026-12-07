@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+function getScriptInfo() {
+    return { name:  "SWAG Disk Update (DOS)", version: "1.0"};
+}
+
+function getDescription() {
+    return "Runs a SWAG Disk Update guest against the SWAG files on drive C:.";
+}
+
+function videoLine(row) {
+    var text = "";
+    for (var column = 0; column < 80; ++column) {
+        var character = DEBUGGER.readU8(0xb8000 + 160 * row + 2 * column);
+        text += String.fromCharCode(character >= 32 && character < 127 ? character : 32);
+    }
+    return text;
+}
+
+// Start the target-specific workflow.
+function init() {
+    var size = Binary.size();
+    if (size < 512 || Binary.readU8(0) !== 77 || Binary.readU8(1) !== 90 || PE.isPE())
+        throw "Expected a DOS SWAG Disk Update executable";
+    var last = Binary.readU8(2) + 256 * Binary.readU8(3);
+    var pages = Binary.readU8(4) + 256 * Binary.readU8(5);
+    var overlay = (pages - 1) * 512 + (last || 512);
+    var marker = [45, 115, 119, 49, 45]; // -sw1-
+    if (last > 512 || overlay < 512 || overlay + 7 > size || Binary.findBytes(overlay + 2, marker.length, marker) !== overlay + 2)
+        throw "Expected an embedded SWAG update packet";
+
+    // The compressed binaries have different keyboard polling addresses.
+    var update = null;
+    if (overlay === 0x12223 && size === 315241)
+        update = {name: "SWAG9502", destination: 0x1b222, archiveError: 0x1b30c};
+    else if (overlay === 0x11198 && size === 394990)
+        update = {name: "SWAG9702", destination: 0x1f81e};
+    else throw "This SWAG Disk Update layout is unsupported";
+
+    var confirmed = false;
+    DEBUGGER.onExit(function () {
+        var status = DEBUGGER.exitCode();
+        if (!confirmed) throw update.name + " exited before its destination prompt";
+        if (status !== 0) throw update.name + " exited with DOS status " + status;
+    });
+
+    DEBUGGER.create(function () {
+        var entry = 16 * DEBUGGER.reg("cs") + DEBUGGER.reg("ip_offset");
+        var relocation = entry - 0x8240;
+        var destination = DEBUGGER.setBreakpoint(update.destination + relocation, function () {
+            if (videoLine(0).indexOf("SWAG Disk Update Program") < 0 ||
+                videoLine(14).indexOf("SWAG Files Path : C:\\") < 0) return;
+            DEBUGGER.removeBreakpoint(destination);
+            confirmed = true;
+            if (!DEBUGGER.key(13)) throw "Could not accept the SWAG drive C destination";
+        });
+        if (update.archiveError !== undefined) {
+            DEBUGGER.setBreakpoint(update.archiveError + relocation, function () {
+                if (videoLine(12).indexOf("Error Check SWAG pack") >= 0)
+                    throw update.name + " reported an archive error. Check the existing SWAG v3.x files in the guest directory";
+            });
+        }
+    });
+}

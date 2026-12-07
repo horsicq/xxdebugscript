@@ -1,0 +1,318 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute a recognized Petite Windows unpacking stub and rebuild at its OEP.
+ * Generated output belongs in an external working directory.
+ */
+var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000, MAX_BOOT_STEPS=0x100000, MAX_RELOCATIONS=0x100000;
+var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
+var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
+var initialSP=0, initialReturn=0, initialPreserved=[], earlyLoader=false, tailBytes=[];
+function getScriptInfo() {
+    return { name:  "Petite (Windows)", version: "1.3.0"};
+}
+
+function getDescription() {
+    return "Unpacks recognized Petite 1.x PE32 loaders only at their restored entry/frame; rebuilds the PE and imports. Retains supported Petite 2.4 relocation-stream handling. Supports the observed stripped Petite 2.3 two-exception loader, validates original import bindings and restores only after its final handoff. Requires actual page-protection enforcement and the window-service runtime for the tested GUI payloads.";
+}
+
+function getDefaultOptions() {
+ return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x100000;MAX_BOOT_STEPS=0x100000;MAX_RELOCATIONS=0x100000;';
+}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ MAX_BOOT_STEPS=DEBUGGER.getOption("MAX_BOOT_STEPS"); MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
+ if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE!=MAX_SCAN_SIZE || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from16 to1048576";
+ if(typeof MAX_BOOT_STEPS!="number" || MAX_BOOT_STEPS!=MAX_BOOT_STEPS || MAX_BOOT_STEPS%1 || MAX_BOOT_STEPS<1 || MAX_BOOT_STEPS>0x1000000)throw "MAX_BOOT_STEPS must be an integer from1 to16777216";
+ if(typeof MAX_RELOCATIONS!="number" || MAX_RELOCATIONS!=MAX_RELOCATIONS || MAX_RELOCATIONS%1 || MAX_RELOCATIONS<1 || MAX_RELOCATIONS>0x1000000)throw "MAX_RELOCATIONS must be an integer from1 to16777216";
+ if(!PE.isPE()) throw "expected a Windows PE image";
+ var machine=PE.getMachine();
+ if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported Petite PE machine";
+ checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+}
+function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
+function earlyExit(){if(!saved) throw "Petite target exited before its original entry was rebuilt";}
+function need(address,size){if(typeof address!="number" || typeof size!="number" || address!=address || size!=size || address%1 || size%1 || size<1 || address<base || address>imageEnd-size) throw "Petite metadata outside image";}
+function u8(address){need(address,1);return DEBUGGER.readU8(address);}
+function u32(address){need(address,4);return DEBUGGER.readU32(address);}
+function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ if(base<0x10000 || base>0xfffff000)throw "invalid Petite PE32 image base";
+ var ntOffset=DEBUGGER.readU32(base+0x3c);
+ if(ntOffset<0x40 || ntOffset>0x100000)throw "invalid Petite NT header offset";
+ var nt=base+ntOffset, optional=nt+24;
+ var size=DEBUGGER.readU32(optional+56);
+ if(size<0x1000 || size>0x10000000 || base+size>0x100000000) throw "unsupported Petite image bounds";
+ imageEnd=base+size;need(nt,24);need(optional,224);
+ if(DEBUGGER.readU16(nt+20)<224)throw "short Petite PE32 optional header";
+ if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "Petite execution width mismatch";
+ sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid Petite sections";need(table,sectionCount*40);
+ var i=0;while(i<sectionCount){var p=table+i*40;var amount=u32(p+8),raw=u32(p+16);if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);ends[i]=starts[i]+amount;names[i]=PE.getSectionName(i);
+ if(ends[i]>imageEnd && starts[i]+u32(p+8)<=imageEnd)ends[i]=imageEnd;
+ if(starts[i]<base || ends[i]>imageEnd || ends[i]<starts[i]) throw "invalid Petite section range";
+ if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ packedRelocationsStripped=DEBUGGER.readU16(nt+22)%2==1 && u32(optional+136)==0 && u32(optional+140)==0;
+ initialSP=DEBUGGER.reg("esp");initialReturn=DEBUGGER.readU32(initialSP);
+ initialPreserved=[DEBUGGER.reg("ebx"),DEBUGGER.reg("esi"),DEBUGGER.reg("edi"),DEBUGGER.reg("ebp")];
+ locate();
+}
+function armEntry(address){
+ need(address,1);if(address==entry) throw "Petite handoff points back to packed entry";
+ originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+}
+function saveOriginal(){
+ if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "Petite did not reach its original entry";
+ if(earlyLoader)validateFrame();
+ if(petite23){validateFrame();validate23Imports();}
+ if(modernLoader && DEBUGGER.getOption("ADD_RELOCS") && !relocRecorded && !recognizedNoRelocations)throw "Petite original relocation stream was not recorded";
+ var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+ if(dump==null || !dump.save(OUTFILE)) throw "cannot save Petite rebuilt PE";
+ saved=true;DEBUGGER.log("Petite wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+}
+function checkFamily(){
+ if(wordSize!=4 || !(PE.isSectionNamePresent("petite") || PE.isSectionNamePresent(".petite"))) throw "expected a Petite PE32 image";
+}
+var virtualFree=0, virtualAlloc=0, tail=0, bootSteps=0;
+var modernLoader=false, allocatedStub=0, allocatedSize=0, relocationLoop=0, relocRecorded=false;
+var packedRelocationsStripped=false, recognizedNoRelocations=false;
+function locate(){
+ if(!stubEnd || entry>stubEnd-4)throw "Petite entry outside stub";
+ var early=DEBUGGER.findSignature("66 9C 60 E8",entry,4)==entry;
+ var middle=entry<=stubEnd-9 && u8(entry)==0xb8 && DEBUGGER.findSignature("66 9C 60 50",entry+5,4)==entry+5;
+ if(early || middle){
+  earlyLoader=true;
+  var amount=stubEnd-stubStart;if(amount>MAX_SCAN_SIZE)throw "Petite stub exceeds MAX_SCAN_SIZE";
+  var at=DEBUGGER.findSignature("61 66 9D E9 ?? ?? ?? ??",stubStart,amount);
+  if(at!=null){if(DEBUGGER.findSignature("61 66 9D E9 ?? ?? ?? ??",at+1,stubEnd-at-1)!=null)throw "ambiguous Petite finishing jump";armTail(at);return;}
+  // Petite 1.3/1.4 expand the finishing stub into the first section.
+  // Step only until that expanded code is entered, then use its final jump.
+  if(ends[0]-starts[0]>MAX_SCAN_SIZE)throw "Petite payload exceeds MAX_SCAN_SIZE";
+  DEBUGGER.onStep(atFinishingStep);DEBUGGER.step();return;
+ }
+ if(entry<=stubEnd-0x2a && DEBUGGER.findSignature("B8 ?? ?? ?? ?? 68 ?? ?? ?? ?? 64 FF 35 00 00 00 00 64 89 25 00 00 00 00 66 9C 60 50 8B D8",entry,0x1e)==entry){locate23();return;}
+ modernLoader=true;
+ // Petite 2.4 returns through VirtualFree after retiring its allocated stub.
+ // Resolve the actual loaded IAT, rather than assuming a host DLL address.
+ var nt=base+u32(base+0x3c), optional=nt+24, imports=u32(optional+104), limit=u32(optional+108);
+ if(!imports || imports>=imageEnd-base) throw "Petite import directory is absent";
+ if(!limit) limit=imageEnd-base-imports;
+ if(limit>0x100000) throw "unsupported Petite import directory";
+ var i=0;
+ while(i+20<=limit){var d=base+imports+i, lookup=u32(d), module=u32(d+12), iat=u32(d+16);
+  if(!lookup && !module && !iat) break;
+  if(!iat) throw "invalid Petite IAT";
+  var j=0;while(j<4096){var p=base+iat+j*4, address=u32(p);if(!address)break;
+   var name=DEBUGGER.symbolName(address);
+   if(name=="VirtualAlloc" || name=="kernel32.dll!VirtualAlloc" || name=="KERNEL32.dll!VirtualAlloc") virtualAlloc=address;
+   if(name=="VirtualFree" || name=="kernel32.dll!VirtualFree" || name=="KERNEL32.dll!VirtualFree") virtualFree=address;
+   j++;}
+  if(j==4096) throw "unterminated Petite IAT"; i+=20;
+ }
+ if(!virtualFree) throw "unsupported Petite layout without a loaded VirtualFree import (Petite 2.3 GlobalAlloc/SEH loader requires separate support)";
+ DEBUGGER.setHardwareBreakpoint(virtualFree,atVirtualFree,0);
+ if(!virtualAlloc)throw "Petite allocated-loader observation requires a loaded VirtualAlloc import";
+ DEBUGGER.setHardwareBreakpoint(virtualAlloc,atStubAllocation,2);
+}
+function armTail(address){
+ need(address,8);tail=address+3;tailBytes=[];
+ for(var i=0;i<8;i++)tailBytes.push(u8(address+i));
+ DEBUGGER.setHardwareBreakpoint(tail,atTail,1);
+}
+function validateFrame(){
+ var values=[DEBUGGER.reg("ebx"),DEBUGGER.reg("esi"),DEBUGGER.reg("edi"),DEBUGGER.reg("ebp")];
+ if(DEBUGGER.reg("esp")!=initialSP || DEBUGGER.readU32(initialSP)!=initialReturn)throw "Petite original entry frame was not restored";
+ for(var i=0;i<4;i++)if(values[i]!=initialPreserved[i])throw "Petite preserved registers were not restored";
+}
+function atFinishingStep(){
+ bootSteps++;if(bootSteps>MAX_BOOT_STEPS)throw "Petite expanded finishing stub did not execute within MAX_BOOT_STEPS";
+ var pc=DEBUGGER.ip();
+ if(pc>=starts[0] && pc<ends[0]){
+  var at=DEBUGGER.findSignature("61 66 9D E9 ?? ?? ?? ??",starts[0],ends[0]-starts[0]);
+  if(at==null)throw "unsupported Petite expanded finishing code";
+  if(DEBUGGER.findSignature("61 66 9D E9 ?? ?? ?? ??",at+1,ends[0]-at-1)!=null)throw "ambiguous Petite decoded finishing jump";
+  DEBUGGER.onStep(null);armTail(at);return;
+ }
+ DEBUGGER.step();
+}
+function atTail(){
+ for(var i=0;i<8;i++)if(u8(tail-3+i)!=tailBytes[i])throw "Petite finishing code changed";
+ if(u8(tail-3)!=0x61 || u8(tail-2)!=0x66 || u8(tail-1)!=0x9d || u8(tail)!=0xe9)throw "invalid Petite finishing code";
+ validateFrame();
+ var address=tail+5+signed32(u32(tail+1));
+ if(address<starts[0] || address>=ends[0])throw "invalid Petite finishing jump";
+ armEntry(address);
+}
+function atVirtualFree(){
+ var sp=DEBUGGER.reg("esp"), address=DEBUGGER.readU32(sp);
+ // The final tail releases its allocated code block and returns into the
+ // restored first section. Petite 2.4's packed entry shares that section.
+ if(allocatedStub && DEBUGGER.readU32(sp+4)==allocatedStub &&
+    address>=starts[0] && address<ends[0] && address!=entry &&
+    DEBUGGER.readU32(sp+8)==0 && DEBUGGER.readU32(sp+12)==0x8000) armEntry(address);
+}
+
+// Petite 2.4 decodes its loader into the first VirtualAlloc block.  Its
+// retained relocation stream is consumed and erased before the original
+// entry.  Observe that exact decoder; do not guess pointers from the image.
+function atStubAllocation(){
+ var sp=DEBUGGER.reg("esp"), caller=DEBUGGER.readU32(sp), size=DEBUGGER.readU32(sp+8);
+ if(caller<entry || caller>=stubEnd)return;
+ if(size<0x40 || size>MAX_SCAN_SIZE)throw "unsupported Petite allocated loader size";
+ allocatedSize=size;DEBUGGER.setHardwareBreakpoint(caller,atStubAllocated,2);
+}
+function atStubAllocated(){
+ allocatedStub=DEBUGGER.reg("eax");
+ if(allocatedStub<0x10000 || allocatedStub+allocatedSize>0x100000000)throw "invalid Petite allocated loader";
+ if(DEBUGGER.getOption("ADD_RELOCS"))DEBUGGER.setHardwareBreakpoint(allocatedStub,atDecodedLoader,2);
+}
+function atDecodedLoader(){
+ var signature="8D 8D ?? ?? ?? ?? 8B F9 8B D5 8B 01 85 C0 74 ?? 84 C0 75 ?? 83 C1 04 C1 E8 08 EB ?? 41 0F B6 C0 03 D0 8B 02 86 C4 C1 C0 10 86 C4 03 C5 89 02 EB ?? 2B CF F3 AA";
+ relocationLoop=DEBUGGER.findSignature(signature,allocatedStub,allocatedSize);
+ if(relocationLoop==null){
+  if(recognizeNoRelocations()){
+   recognizedNoRelocations=true;
+   DEBUGGER.log("Petite recognized a stripped loader without retained relocation metadata; preserving fixed-base restoration");
+   return;
+  }
+  throw "unsupported Petite retained relocation decoder";
+ }
+ if(DEBUGGER.findSignature(signature,relocationLoop+1,allocatedStub+allocatedSize-relocationLoop-1)!=null)throw "ambiguous Petite relocation decoder";
+ DEBUGGER.setHardwareBreakpoint(relocationLoop,recordPetiteRelocations,2);
+}
+function recordPetiteRelocations(){
+ if(DEBUGGER.reg("ebp")!=base)throw "Petite relocation decoder base mismatch";
+ var rva=DEBUGGER.readU32(relocationLoop+2), cursor=base+rva, target=base, count=0;
+ need(cursor,4);DEBUGGER.clearRelocations();
+ while(true){
+  var value=u32(cursor);if(!value)break;
+  var delta=value%0x100;
+  if(delta){cursor++;}else{delta=Math.floor(value/0x100);cursor+=4;}
+  if(!delta || delta>imageEnd-target-4)throw "invalid Petite relocation delta";
+  target+=delta;need(target,4);
+  if(++count>MAX_RELOCATIONS)throw "Petite relocation count exceeds MAX_RELOCATIONS";
+  DEBUGGER.addRelocation(target-base,3);
+ }
+ DEBUGGER.setRelocationsComplete();relocRecorded=true;
+ DEBUGGER.log("Petite recorded "+count+" original HIGHLOW relocations");
+}
+
+// In this observed stripped2.4 variant, the integrity-success branch lands
+// directly at the final header/protection/VirtualFree tail. Retained loaders
+// enter their relocation decoder there instead. Missing signatures alone are
+// never accepted as proof of an empty relocation stream.
+function recognizeNoRelocations(){
+ if(!packedRelocationsStripped)return false;
+ var branchSignature="3B F8 74 ?? E8 ?? ?? ?? ??";
+ var branch=DEBUGGER.findSignature(branchSignature,allocatedStub,allocatedSize);
+ if(branch==null || DEBUGGER.findSignature(branchSignature,branch+1,allocatedStub+allocatedSize-branch-1)!=null)return false;
+ var displacement=DEBUGGER.readU8(branch+3);if(displacement>=0x80)displacement-=0x100;
+ var target=branch+4+displacement;
+ if(target<allocatedStub || target>allocatedStub+allocatedSize-0x52)return false;
+ var tailSignature="8B 74 24 18 89 2E 81 C6 ?? ?? ?? ?? 8B 7B 18 87 5C 24 1C 50 0F B6 46 14 54 50 FF 76 0C D1 2C 24 FF 76 08 01 2C 24 FF D7 83 C6 15 83 3E 00 75 E4 54 6A 20 6A 01 53 FF D7 58 2B 5C 24 1C 01 5C 24 14 61 8D 54 10 09 68 00 80 00 00 6A 00 51 52 FF 60 20";
+ return DEBUGGER.findSignature(tailSignature,target,0x52)==target;
+}
+
+// Observed Petite 2.3: a protected header write enters the first guest SEH
+// handler; a subsequent null fetch enters its replacement handler. Observe
+// both real exceptions and the final restored transfer, without hooks.
+var petite23=false, first23=0, second23=0, allocation23=0, size23=0;
+var first23Seen=false, second23Seen=false, free23Seen=false, imports23=[];
+function locate23(){
+ petite23=true;
+ if(u32(entry+1)!=stubStart)throw "unsupported Petite 2.3 stub base";
+ first23=u32(entry+6);need(first23,5);
+ if(first23>=stubStart && first23<stubEnd)throw "invalid Petite 2.3 first handler";
+ if(DEBUGGER.getOption("ADD_RELOCS") && !packedRelocationsStripped)throw "unsupported Petite 2.3 retained relocations";
+ if(DEBUGGER.resolveApi("kernel32!GlobalAlloc")==null || DEBUGGER.resolveApi("kernel32!GlobalFree")==null)throw "Petite 2.3 allocation APIs unavailable";
+ DEBUGGER.setHardwareBreakpoint(first23,at23FirstHandler,1);
+ DEBUGGER.setApiBreakpoint("kernel32!GlobalAlloc",at23Allocation,1);
+ DEBUGGER.setApiBreakpoint("kernel32!GlobalFree",at23Free,1);
+}
+function at23Allocation(){
+ var sp=DEBUGGER.reg("esp"),caller=DEBUGGER.readU32(sp);
+ if(caller!=entry+0x2a || DEBUGGER.readU32(sp+4)!=0)throw "unsupported Petite 2.3 allocation call";
+ size23=DEBUGGER.readU32(sp+8);
+ if(size23<0x40 || size23>MAX_SCAN_SIZE)throw "invalid Petite 2.3 work buffer size";
+ DEBUGGER.setHardwareBreakpoint(caller,function(){
+  allocation23=DEBUGGER.reg("eax");
+  if(allocation23<0x10000 || allocation23+size23>0x100000000)throw "Petite 2.3 work buffer allocation failed";
+ },1);
+}
+function exception23(access,address){
+ var sp=DEBUGGER.reg("esp"),record=DEBUGGER.readU32(sp+4);
+ if(DEBUGGER.readU32(sp+8)!=initialSP-8 || DEBUGGER.readU32(record)!=0xc0000005 ||
+    DEBUGGER.readU32(record+0x10)<2 || DEBUGGER.readU32(record+0x14)!=access ||
+    DEBUGGER.readU32(record+0x18)!=address)throw "unexpected Petite 2.3 exception frame";
+ return DEBUGGER.readU32(record+0xc);
+}
+function at23FirstHandler(){
+ var fault=exception23(1,base);
+ if(!allocation23 || fault<stubStart || fault>=stubEnd)throw "unexpected Petite 2.3 protected-header fault";
+ first23Seen=true;
+ DEBUGGER.log("Petite 2.3 observed protected-header write fault at "+hex(fault));
+}
+function text23(address){
+ var out="";
+ for(var i=0;i<0x100;i++){
+  var ch=u8(address+i);if(!ch)return out;
+  if(ch<0x21 || ch>0x7e)throw "invalid Petite 2.3 import text";
+  out+=String.fromCharCode(ch);
+ }
+ throw "unterminated Petite 2.3 import text";
+}
+function record23Imports(){
+ var signature="8D B5 ?? ?? ?? ?? 8D 8D ?? ?? ?? ?? 8B D8 83 3E 00";
+ var amount=imageEnd-first23;if(amount>MAX_SCAN_SIZE)throw "Petite 2.3 handler exceeds MAX_SCAN_SIZE";
+ var at=DEBUGGER.findSignature(signature,first23,amount);
+ if(at==null || DEBUGGER.findSignature(signature,at+1,imageEnd-at-1)!=null)throw "ambiguous or unsupported Petite 2.3 import decoder";
+ var table=base+u32(at+2),moduleAt=base+u32(at+8);imports23=[];
+ for(var modules=0;modules<0x100;modules++){
+  var rva=u32(table);if(!rva){if(!imports23.length)throw "empty Petite 2.3 imports";return;}
+  var module=text23(moduleAt);if(!module.length)throw "empty Petite 2.3 module";
+  moduleAt+=module.length+1;table+=4;
+  for(var j=0;j<0x10000;j++){
+   var slot=base+rva+j*4,encoded=u32(slot);if(!encoded)break;
+   if(encoded>=0x80000000 && encoded<0xc0000000)throw "unsupported Petite 2.3 ordinal import variant";
+   var name=text23((slot+encoded)%0x100000000);
+   if(!name.length || imports23.length>=0x10000)throw "invalid Petite 2.3 import count";
+   imports23.push({rva:slot-base,module:module.toLowerCase(),name:name});
+  }
+  if(j==0x10000)throw "unterminated Petite 2.3 thunk array";
+ }
+ throw "unterminated Petite 2.3 module table";
+}
+function at23Free(){
+ var sp=DEBUGGER.reg("esp"),caller=DEBUGGER.readU32(sp);
+ if(!first23Seen || !allocation23 || DEBUGGER.readU32(sp+4)!=allocation23 || caller<first23 || caller>=first23+0x200)throw "unexpected Petite 2.3 cleanup";
+ record23Imports();free23Seen=true;
+ second23=DEBUGGER.readU32(initialSP-4);need(second23,0x10);
+ if(second23==first23 || (second23>=stubStart && second23<stubEnd))throw "invalid Petite 2.3 replacement handler";
+ DEBUGGER.setHardwareBreakpoint(second23,function(){
+  if(!free23Seen || exception23(8,0)!=0)throw "unexpected Petite 2.3 second fault";
+  second23Seen=true;DEBUGGER.log("Petite 2.3 observed null-fetch handoff fault");
+ },1);
+ DEBUGGER.setHardwareBreakpoint(entry,at23Tail,1);
+}
+function at23Tail(){
+ if(!first23Seen || !second23Seen)throw "Petite 2.3 exception stages incomplete";
+ need(entry-9,14);
+ if(DEBUGGER.findSignature("5F F3 AA 61 66 9D 83 C4 08 E9 ?? ?? ?? ??",entry-9,14)!=entry-9)throw "Petite 2.3 finishing code changed";
+ validateFrame();
+ var address=entry+5+signed32(u32(entry+1));
+ if(address<starts[0] || address>=ends[0])throw "invalid Petite 2.3 final jump";
+ armEntry(address);
+}
+function validate23Imports(){
+ var wrappers=0;
+ for(var i=0;i<imports23.length;i++){
+  var item=imports23[i],address=u32(base+item.rva),target=address;
+  if(address>=entry+5 && address<=stubEnd-5 && u8(address)==0xe9){target=address+5+signed32(u32(address+1));wrappers++;}
+  var expected=item.module+"!"+item.name;
+  if(DEBUGGER.symbolName(target,true)!=expected || DEBUGGER.resolveApi(expected)!=target)throw "Petite 2.3 original import binding mismatch at "+hex(item.rva);
+ }
+ DEBUGGER.log("Petite 2.3 import witness "+JSON.stringify({bindings:imports23.length,wrappers:wrappers}));
+}

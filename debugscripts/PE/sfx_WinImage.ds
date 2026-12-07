@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name: "WinImage Self Extractor", version: "1.0.0" };
+}
+
+function getDescription() {
+    return "Exports the original WinImage image archive in the guest and declines the separate floppy operation.";
+}
+
+function getDefaultOptions() {
+    return 'IMAGE_PATH="C:/winimage.IMZ"; TIMEOUT_MS=180000;';
+}
+
+function init() {
+    var path = DEBUGGER.getOption("IMAGE_PATH");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof path !== "string" || !/^c:[\\/][a-z0-9._\\/-]+\.imz$/i.test(path) ||
+        path.slice(3).split(/[\\/]/).some(function (part) { return !part || part === "." || part === ".."; }))
+        throw "IMAGE_PATH must be an absolute guest C: path ending in .IMZ";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+
+    WINDOWS.arguments(["/W:" + path.replace(/\//g, "\\"), "/H"]);
+    WINDOWS.useMemoryRegistry();
+    var sawWinImage = false;
+    var cancelledFloppy = false;
+    var declinedRetry = false;
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (!sawWinImage || exitCode !== 0) throw "WinImage exited with status " + exitCode;
+            return true;
+        }
+        if (objects.some(function (item) { return item.role === "dialog" && item.title === "WinImage Self Extractor"; }))
+            sawWinImage = true;
+        if (!sawWinImage) return undefined;
+        var dialogs = objects.filter(function (item) { return item.role === "dialog" && item.active && item.visible; });
+        for (var i = 0; i < dialogs.length; ++i) {
+            var dialog = dialogs[i];
+            var controls = objects.filter(function (item) { return item.parentUuid === dialog.uuid && item.visible && item.active; });
+            var message = controls.filter(function (item) { return item.role === "label"; })
+                .map(function (item) { return item.title; }).join(" ");
+            if (!cancelledFloppy && dialog.title === "Batch assistant" && /insert floppy to write/i.test(message)) {
+                var cancel = controls.filter(function (item) { return item.role === "button" && item.enabled && item.controlId === 2; })[0];
+                if (cancel) { cancelledFloppy = true; return cancel.uuid; }
+            }
+            if (cancelledFloppy && !declinedRetry && dialog.title === "Error" && /^do you want to retry[?\s]*$/i.test(message.trim())) {
+                var no = controls.filter(function (item) { return item.role === "button" && item.enabled && item.controlId === 7; })[0];
+                if (no) { declinedRetry = true; return no.uuid; }
+            }
+        }
+        return undefined;
+    }, timeout);
+}

@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name:  "7-Zip Windows SFX", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Runs the stock 7z.sfx guest extractor and drives its extraction dialog.";
+}
+
+function getDefaultOptions() {
+    return 'OUTPUT_DIR="C:/7zip"; ASSUME_YES=false; TIMEOUT_MS=180000;';
+}
+
+// Start the target-specific workflow.
+function init() {
+    var directory = DEBUGGER.getOption("OUTPUT_DIR");
+    var assumeYes = DEBUGGER.getOption("ASSUME_YES");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof directory !== "string" || !/^[Cc]:[\\/]/.test(directory) || /[\x00-\x1f"*?<>|:]/.test(directory.slice(2)))
+        throw "OUTPUT_DIR must be an absolute guest C: directory";
+    if (typeof assumeYes !== "boolean") throw "ASSUME_YES must be true or false";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+
+    var argv = ["-o" + directory.replace(/\//g, "\\")];
+    if (assumeYes) argv.push("-y");
+    WINDOWS.arguments(argv);
+    WINDOWS.useMemoryRegistry();
+
+    var started = false;
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (exitCode !== 0) throw "7-Zip SFX exited with status " + exitCode;
+            if (!started && !assumeYes) throw "7-Zip SFX extraction dialog was not observed";
+            return true;
+        }
+        var dialogs = objects.filter(function (object) {
+            return object.active && object.visible && object.role === "dialog";
+        });
+        for (var i = 0; i < dialogs.length; ++i) {
+            var dialog = dialogs[i];
+            var controls = objects.filter(function (object) {
+                return object.parentUuid === dialog.uuid && object.visible && object.active;
+            });
+            // Stock 7z.sfx and full 7-Zip share IDs but use different destination controls.
+            var destination = controls.some(function (object) {
+                return object.controlId === 100 && (object.role === "edit" || object.role === "combo");
+            });
+            var browse = controls.some(function (object) { return object.controlId === 101 && object.role === "button"; });
+            var confirm = controls.filter(function (object) {
+                return object.controlId === 1 && object.role === "button" && object.enabled;
+            })[0];
+            var cancel = controls.some(function (object) { return object.controlId === 2 && object.role === "button"; });
+            if (destination && browse && confirm && cancel) {
+                if (started) return undefined;
+                started = true;
+                return confirm.uuid;
+            }
+            if (controls.some(function (object) {
+                return object.controlId === 100 && object.className.toLowerCase() === "msctls_progress32";
+            })) continue;
+            if (controls.some(function (object) {
+                return object.role === "button" && object.enabled && object.controlId > 0 &&
+                    object.controlId <= 11 && object.controlId !== 2;
+            })) throw "7-Zip SFX requires manual input in dialog '" + dialog.title + "'";
+        }
+        return undefined;
+    }, timeout);
+}

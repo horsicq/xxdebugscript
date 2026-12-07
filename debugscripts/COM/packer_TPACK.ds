@@ -1,0 +1,60 @@
+// Author: hors <horsicq@gmail.com>
+/* TPACK 0.5 methods 1/2 do not retain the exact original COM file length.
+ * Keep every byte emitted by the real decoder. An optional independently known
+ * ORIGINAL_SIZE can select a shorter initialized prefix without guessing EOF. */
+var OUTFILE="unpacked.com",MAX_IMAGE_SIZE=0xff00,ORIGINAL_SIZE=0;
+var psp=0,base=0,decoder=0,codeSize=0,method=0,imageSize=0,initialSP=0,snapshot=null,saved=false;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "TPACK (MS-DOS COM)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Executes TPACK 0.5 method-1/2 COM decoders and saves their entire restored image; an optional known original size selects its exact prefix.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.com";MAX_IMAGE_SIZE=0xff00;ORIGINAL_SIZE=0;';
+}
+function value(at,n){if(at<0 || at>Binary.size()-n)throw "TPACK metadata exceeds file";var v=0,m=1,i=0;while(i<n){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");ORIGINAL_SIZE=DEBUGGER.getOption("ORIGINAL_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ if(typeof MAX_IMAGE_SIZE!="number" || MAX_IMAGE_SIZE%1 || MAX_IMAGE_SIZE<1 || MAX_IMAGE_SIZE>0xff00)throw "MAX_IMAGE_SIZE is outside its integer bounds";
+ if(typeof ORIGINAL_SIZE!="number" || ORIGINAL_SIZE%1 || ORIGINAL_SIZE<0 || ORIGINAL_SIZE>MAX_IMAGE_SIZE)throw "ORIGINAL_SIZE is outside its integer bounds";
+ if(Binary.size()<70 || Binary.size()>0xff00)throw "expected a supported TPACK COM image";
+ var displacement=value(24,2);if(displacement>=0x8000)displacement-=0x10000;
+ decoder=(0x11a+displacement+0x10000)%0x10000;codeSize=value(9,2)-decoder;
+ if((codeSize!=43 && codeSize!=96) || value(6,2)!=Binary.size()+0x100 || value(12,2)!=Binary.size()-25)throw "unsupported TPACK copy/decoder extent";
+ method=codeSize==43?1:2;
+ if(value(Binary.size()-8,2)!=0xfe81 || value(Binary.size()-6,2)!=decoder || value(Binary.size()-2,2)!=0xc361)throw "unsupported TPACK terminal/cursor layout";
+ DEBUGGER.onExit(function(){if(!saved)throw "TPACK exited before original COM capture";});DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(entry);});
+}
+function entry(){
+ psp=DEBUGGER.reg("cs");base=psp*16;initialSP=DEBUGGER.reg("sp");
+ if(DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("ss")!=psp || DEBUGGER.ip()!=base+0x100)throw "unsupported TPACK COM launch mapping";
+ if(DEBUGGER.findSignature("68 00 01 FD 60 BE ?? ?? BF ?? ?? B9 ?? ?? F3 A4 8B F7 BF 00 01 FC 46 E9 ?? ??",DEBUGGER.ip(),26)!=DEBUGGER.ip())throw "unsupported TPACK copy prelude";
+ DEBUGGER.setHardwareBreakpoint(base+decoder,decode,1);
+}
+function decode(){
+ var pattern=method==1?"AC 50 C0 E8 03 74 16 40 8A C8 58 24 07 C1 E0 08 AC 40 56 8B F7 2B F0 F3 A4 5E EB 07 90 58 40 8A C8 F3 A4 81 FE ?? ?? 76 D7 61 C3":"33 C0 AC 50 C0 E8 03 74 16 40 8A C8 58 24 07 C1 E0 08 AC 40 56 8B F7 2B F0 F3 A4 5E EB 3A 90 58 0B C0 74 07 8A C8 F3 A4 EB 2E 90 AC 50 C1 E8 07 74 21 58 25 7F 00 8A E0 AC 50 C1 E8 04 40 8B C8 58 25 0F 00 8A E0 AC 40 56 8B F7 2B F0 F3 A4 5E EB 06 90 58 8B C8 F3 A4 81 FE ?? ?? 76 A2 61 C3";
+ if(DEBUGGER.findSignature(pattern,base+decoder,codeSize)!=base+decoder)throw "TPACK copied decoder/terminator mismatch";
+ DEBUGGER.setHardwareBreakpoint(base+decoder+codeSize-2,decoded,1);
+}
+function decoded(){
+ var cursor=DEBUGGER.reg("si");
+ if(cursor<=decoder || cursor>decoder+2 || DEBUGGER.reg("cs")!=psp || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp)throw "TPACK decoder did not consume its bounded compressed stream";
+ imageSize=DEBUGGER.reg("di")-0x100;
+ if(imageSize<1 || imageSize>MAX_IMAGE_SIZE || 0x100+imageSize>decoder)throw "TPACK restored COM extent exceeds its bound";
+ if(ORIGINAL_SIZE){if(ORIGINAL_SIZE>imageSize)throw "ORIGINAL_SIZE exceeds actual decoder output";imageSize=ORIGINAL_SIZE;}
+ snapshot=DEBUGGER.dump(base+0x100,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot TPACK original COM";
+ DEBUGGER.clearRelocations();DEBUGGER.setRelocationsComplete();DEBUGGER.setHardwareBreakpoint(base+0x100,save,1);
+}
+function save(){
+ if(DEBUGGER.reg("cs")!=psp || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("ss")!=psp)throw "TPACK restored COM segments differ";
+ if(DEBUGGER.reg("sp")!=initialSP)throw "TPACK did not restore its original COM stack";
+ var output=DEBUGGER.dump(base+0x100,imageSize),i=0;
+ if(output==null || output.size()!=imageSize)throw "cannot read TPACK original COM";
+ while(i<imageSize){if(output.read(i,1)!=snapshot.read(i,1))throw "TPACK original COM changed after decoder completion";i++;}
+ if(!output.save(OUTFILE))throw "cannot save TPACK original COM";
+ saved=true;DEBUGGER.log("TPACK method "+method+" wrote "+OUTFILE+", bytes="+imageSize);DEBUGGER.stop();
+}

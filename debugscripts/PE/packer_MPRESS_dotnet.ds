@@ -1,0 +1,211 @@
+// Author: hors <horsicq@gmail.com>
+/* Static inverse of the verified managed MPress 0.71/0.75/0.77 and 2.12
+ * overlay loaders. Native Windows MPress has a different format; use
+ * MPress_win.ds for that format. No target code or CLR is executed here. */
+function getScriptInfo() {
+    return { name:  "MPress (.NET overlay)", version: "1.0.0"};
+}
+function getDescription() {
+    return "Statically unpacks the verified MPress 0.71/0.75/0.77 block-LZ and 2.12 nibble-LZMAT managed overlay loaders, preserving recovered PE bytes.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; MAX_OUTPUT=0x10000000;';
+}
+function need(ok, why) {
+    if (!ok) throw "MPress .NET: " + why;
+}
+function exactBody(method, text) {
+    if (method.length * 2 != text.length) return false;
+    for (var i = 0; i < method.length; i++) {
+        if (DotNet.codeRead(method, i, 1) != parseInt(text.substr(i * 2, 2), 0x10)) return false;
+    }
+    return true;
+}
+function profile(image) {
+    var owner = 0, found = {}, i, p, method;
+    for (i = 1; i < image.types.length; i++) {
+        if (DotNet.stringIs(image.types[i].ns, "mpress") && DotNet.stringIs(image.types[i].name, "_")) {
+            need(owner == 0, "ambiguous loader type"); owner = i;
+        }
+    }
+    need(owner != 0, "no supported mpress._ loader");
+    var names = ["lzmat", "lz", "lf", "Main"];
+    for (i = 1; i < image.methods.length; i++) {
+        method = image.methods[i];
+        if (method.owner != owner) continue;
+        for (var j = 0; j < names.length; j++) {
+            if (DotNet.stringIs(method.name, names[j])) {
+                need(found[names[j]] == null, "ambiguous loader method"); found[names[j]] = method;
+            }
+        }
+    }
+    for (i = 0; i < names.length; i++) need(found[names[i]] != null, "missing loader method " + names[i]);
+    need(DotNet.read(image.cli + 0x14, 4) == 0x06000000 + found.Main.rid, "entry does not select loader Main");
+    for (p = 0; p < MPRESS_PROFILES.length; p++) {
+        var match = true;
+        for (i = 0; i < names.length; i++) if (!exactBody(found[names[i]], MPRESS_PROFILES[p].methods[names[i]])) match = false;
+        if (match) return MPRESS_PROFILES[p].modern;
+    }
+    throw "MPress .NET: unsupported loader CIL profile";
+}
+var input, output, sourceSize, outputSize, written;
+function byte(at) {
+    need(at >= 0 && at < sourceSize, "truncated compressed token");
+    return input.read(at, 1);
+}
+function window(at, count) {
+    need(at >= 0 && at < sourceSize, "truncated compressed word");
+    var value = 0, factor = 1;
+    for (var i = 0; i < count && at + i < sourceSize; i++) {
+        value += input.read(at + i, 1) * factor; factor *= 0x100;
+    }
+    return value;
+}
+function emit(value) {
+    need(written < outputSize && output.write(written, value, 1), "decoded data exceeds declared size");
+    written++;
+}
+function repeat(distance, count, blockStart) {
+    need(distance > 0 && distance <= written - blockStart && count <= outputSize - written,
+        "invalid LZ distance or length");
+    while (count > 0) { emit(output.read(written - distance, 1)); count--; }
+}
+function oldFormat() {
+    sourceSize = input.size(); need(sourceSize >= 0x09, "truncated block header");
+    need(byte(7) == 0x4d && byte(8) == 0x5a, "block loader's PE marker is absent");
+    outputSize = input.read(0, 3); allocateOutput();
+    var p = 3, blocks = 0;
+    while (written < outputSize) {
+        need(++blocks <= 0x10000 && p <= sourceSize - 3, "invalid block table");
+        var length = input.read(p, 3); p += 3;
+        if (length < 0x800000) {
+            need(length > 0 && length <= sourceSize - p && length <= outputSize - written, "invalid stored block");
+            while (length > 0) { emit(byte(p)); p++; length--; }
+            continue;
+        }
+        length &= 0x7fffff;
+        need(length > 0 && length <= sourceSize - p, "compressed block exceeds input");
+        var end = p + length, blockStart = written;
+        while (p < end) {
+            var flags = byte(p++);
+            for (var bit = 0; bit < 8 && p < end && written < outputSize; bit++) {
+                if (flags & 0x80) {
+                    need(p <= end - 2, "truncated block match");
+                    var distance = byte(p) + (byte(p + 1) & 0x0f) * 0x100;
+                    var count = (byte(p + 1) >>> 4) + 3; p += 2;
+                    if (distance == 0) distance = 0x1000;
+                    if (count == 0x12) { need(p < end, "truncated extended match"); count = byte(p++) + 0x12; }
+                    if (count == 0x111) { need(p <= end - 2, "truncated long match"); count = input.read(p, 2) + 0x111; p += 2; }
+                    repeat(distance, count, blockStart);
+                } else emit(byte(p++));
+                flags = (flags << 1) & 0xff;
+            }
+        }
+        need(p == end, "compressed block did not end exactly");
+    }
+    need(p == sourceSize, "trailing block data");
+}
+function modernFormat() {
+    sourceSize = input.size(); need(sourceSize >= 8, "truncated LZMAT header");
+    need(byte(4) == 0x4d && byte(6) == 0x5a, "LZMAT loader's PE marker is absent");
+    outputSize = input.read(0, 4); allocateOutput();
+    /* The producer allocates eight extra zero bytes for its unsafe decoder.
+     * They are scratch padding; the header declares the actual PE length. */
+    emit(byte(4));
+    var p = 5, nibble = 0;
+    while (p < sourceSize - nibble) {
+        var flags = byte(p++);
+        if (nibble) flags = (flags >>> 4) | ((byte(p) << 4) & 0xff);
+        for (var bit = 0; bit < 8 && p < sourceSize - nibble; bit++) {
+            if (flags & 0x80) {
+                var value = (window(p, 4) >>> (nibble * 4)) & 0xfffff;
+                p++;
+                var distance = value >>> (written < 0x881 ? 1 : 2);
+                if (written < 0x881) {
+                    if (value & 1) { p += nibble; distance = (distance & 0x7ff) + 0x81; nibble ^= 1; }
+                    else distance = (distance & 0x7f) + 1;
+                } else {
+                    var mode = value & 3;
+                    if (mode == 0) distance = (distance & 0x3f) + 1;
+                    else if (mode == 1) { p += nibble; distance = (distance & 0x3ff) + 0x41; nibble ^= 1; }
+                    else if (mode == 2) { distance = (distance & 0x3fff) + 0x441; p++; }
+                    else { p += 1 + nibble; distance = (distance & 0x3ffff) + 0x4441; nibble ^= 1; }
+                }
+                var count = window(p, 2);
+                if (nibble) { count >>>= 4; nibble = 0; p++; }
+                else { count &= 0xfff; nibble = 1; }
+                if ((count & 0x0f) != 0x0f) count = (count & 0x0f) + 3;
+                else {
+                    p++;
+                    if (count != 0xfff) count = (count >>> 4) + 0x12;
+                    else {
+                        need(p <= sourceSize - (nibble ? 3 : 2), "truncated LZMAT extended length");
+                        count = (window(p, 4) >>> (nibble * 4)) & 0xffff; p += 2;
+                        if (count != 0xffff) count += 0x111;
+                        else {
+                            if (nibble) { count = (window(p - 4, 4) & 0xfc) << 5; p++; nibble = 0; }
+                            else count = (window(p - 5, 4) & 0xfc0) << 1;
+                            count = (count + (flags & 0x7f) + 4) * 8;
+                            need(count <= sourceSize - p && count <= outputSize - written, "invalid LZMAT stored run");
+                            while (count > 0) { emit(byte(p++)); count--; }
+                            break;
+                        }
+                    }
+                }
+                repeat(distance, count, 0);
+            } else {
+                value = byte(p);
+                if (nibble) value = (value >>> 4) | ((byte(p + 1) << 4) & 0xff);
+                emit(value); p++;
+            }
+            flags = (flags << 1) & 0xff;
+        }
+    }
+    need(p + nibble == sourceSize && written == outputSize, "LZMAT input/output extent mismatch");
+}
+function allocateOutput() {
+    var maximum = DEBUGGER.getOption("MAX_OUTPUT");
+    need(outputSize >= 0x100 && outputSize <= maximum, "declared output exceeds MAX_OUTPUT");
+    output = Binary.slice(0, 0);
+    need(output != null && output.resize(outputSize), "cannot allocate output"); written = 0;
+}
+// Start the target-specific workflow.
+function init() {
+    var filename = DEBUGGER.getOption("OUTFILE"), maximum = DEBUGGER.getOption("MAX_OUTPUT");
+    need(typeof filename == "string" && filename.length > 0, "OUTFILE must be nonempty");
+    need(typeof maximum == "number" && maximum % 1 == 0 && maximum >= 0x100 && maximum <= 0x10000000,
+        "MAX_OUTPUT must be an integer from 0x100 to 0x10000000");
+    var image = DotNet.open(false), modern = profile(image), size = Binary.size();
+    need(size <= 0x10000000 && image.opt - 0x18 <= size - 0x160, "invalid loader file bounds");
+    var offset = DotNet.read(image.opt - 0x18 + 0x15c, 4) + 0x10;
+    need(offset >= image.headerEnd && offset <= size - 9, "invalid compressed overlay offset");
+    input = Binary.slice(offset, size - offset);
+    if (modern) modernFormat(); else oldFormat();
+    need(written == outputSize && output.isPE(), "decompressed data is not a complete PE");
+    var info = output.assemblyInfo();
+    need(info != null && info.entryToken != 0 && !output.isNetTypePresent("mpress", "_"), "payload lacks its managed application entry");
+    need(output.save(filename), "cannot save output");
+    DEBUGGER.log("MPress .NET wrote " + filename + " (" + outputSize + " bytes)");
+}
+
+/* Exact verified helper CIL: unfamiliar loader code fails before decoding. */
+var MPRESS_PROFILES = [
+    {
+        "modern": false,
+        "methods": {
+            "lzmat": "000225130c2c06110c8e692d0516e00c2b09110c168f070000010c0525130c2c06110c8e692d0516e00d2b09110c168f070000010d0008d30358130409d30e04581305160a160b387c010000001105062517580a58471307161306384d01000000110720800000005f2080000000fe0116fe01130d110d3a110100000011050617585847130a110a1f0f5fd1130a110a1e62d1130a110a110506584758d1130a0617580a1105062517580a58471a6319581309110a16fe0116fe01130d110d2d072000100000130a110a07fe0216fe01130d110d2d0816130bdd1701000011091f12fe0116fe01130d110d2d2300060e05fe04130d110d2d0816130bddf40000001105062517580a58471f125813090011092011010000fe0116fe01130d110d2d35000618580e05fe0216fe01130d110d2d0816130bddba000000110506175858471e6211050658475820110100005813090618580a0007110a5913082b141104072517580b58110411082517581308584752110925175913091631060704fe042b0116130d110d2dd5002b121104072517580b581105062517580a5847520011061758130611071762d2130711061e2f0b060e052f060704fe042b0116130d110d3a99feffff00060e05fe04130d110d3a76feffff0016e00c16e00d060e05fe0416fe01130d110d2d0516130b2b0507130b2b0000110b2a",
+            "lz": "00031451021d911f4d3309021e911f5afe012b0116130711072d090016130638b0000000190c160d0216910217911e62580218911f106258130411048d070000010a2b7a0002089102081758911e625802081858911f1062580b0819580c072000008000fe0416fe01130711072d17000208060907280500000a000807580c0907580d002b37000720ffff7f005f0b06091104095902080728010000061305110516fe0116fe01130711072d06001613062b21091105580d0807580c0000091104fe04130711073a78ffffff0306511713062b0011062a",
+            "lf": "0002191717730600000a0a066f0700000a690b061f3c6a166f0800000a2606730900000a0c086f0a00000a0d0918320f0907200002000059fe0216fe012b0116130811082d05389f00000006096a166f0800000a26086f0b00000a130411042050450000fe01130811082d022b7c09205c010000580d06096a166f0800000a26086f0a00000a13051105072f0e11052000030000fe0416fe012b0116130811082d022b4611051f10581305071105590b078d0700000113060611056a166f0800000a2606110616076f0c00000a26066f0d00000a001106032802000006130811082d022b051713072b080314511613072b0011072a",
+            "Main": "00280f00000a12002803000006130611062d11007201000070281000000a261513052b6e0006281100000a80010000047e010000046f1200000a0b140d076f1300000a8e6916fe0216fe01130611062d10178d01000001130711071602a211070d0714096f1400000a1304110414fe01130611062d0a1104a5180000010c2b02160c00de072600150c00de00000813052b0011052a"
+        }
+    },
+    {
+        "modern": true,
+        "methods": {
+            "lzmat": "000225130c2c06110c8e692d0516e00d2b09110c168f070000010d0325130c2c06110c8e692d0616e013042b0a110c168f0700000113040009d31104d31ad35847521b0a170b160c3818030000001104d3062517580a584713060816fe01130d110d2d180011061a63d2130611061104d30658471a62d258d213060016130538c902000000110620800000005f2080000000fe0116fe01130d110d3a5d020000001104d306584a130a0816fe01130d110d2d06110a1a63130a0617580a110a20ffff0f005f130a072081080000fe0416fe01130d110d2d4000110a17631309110a175f17fe0116fe01130d110d2d1d000608580a110920ff0700005f2081000000581309081761d20c002b0911091f7f5f17581309002b7d00110a18631309110a195f130e110e4504000000020000000d000000250000003b0000002b5611091f3f5f175813092b4b0608580a110920ff0300005f1f41581309081761d20c2b33110920ff3f00005f20410400005813090617580a2b1d06170858580a110920ffff03005f2041440000581309081761d20c2b00001104d306584913080816fe01130d110d2d100011081a631308160c0617580a002b0e00110820ff0f00005f1308170c0011081f0f5f1f0ffe01130d110d2d100011081f0f5f195813080038e7000000000617580a110820ff0f0000fe01130d110d2d100011081a631f125813080038c2000000001104d306584a13080816fe01130d110d2d0611081a631308110820ffff00005f13080618580a110820ffff0000fe0116fe01130d110d2d7e000816fe01130d110d2d1d001104d306581ad3594a20fc0000005f1b6213080617580a160c002b15001104d306581bd3594a20c00f00005f1762130800110811061f7f5f1a585813081108176213082b150009d307581104d306584a54061a580a071a580b001108251759130816fe0116fe01130d110d2dd838a50000001108201101000058130800000711095913072b1409d3072517580b5809d3110725175813075847521108251759130816fe0116fe01130d110d2dd9002b420009d307581104d3065847520816fe01130d110d2d230009d3075809d30758471a63d25209d3075825471104d306175858471a62d258d252000717580b0617580a000011051758130511061762d2130611051e2f0806040859fe042b0116130d110d3a20fdffff0006040859fe04130d110d3ad9fcffff0016e00d16e0130407130b2b00110b2a",
+            "lz": "00031451021a911f4d3309021c911f5afe012b01160d092d04160c2b3c1e021691580217911e62580218911f1062580219911f1862580b078d070000010a060204280100000616fe010d092d0800030651170c2b04160c2b00082a",
+            "lf": "0002191717730500000a0a066f0600000a690b061f3c6a166f0700000a2606730800000a0c086f0900000a0d0918320f0907200002000059fe0216fe012b0116130811082d0538a000000006096a166f0700000a26086f0a00000a130411042050450000fe01130811082d022b7d09205c010000580d06096a166f0700000a26086f0900000a13051105072f0e11052000030000fe0416fe012b0116130811082d022b4711051f10581305071105590b078d0700000113060611056a166f0700000a2606110616076f0b00000a26066f0c00000a00110603072802000006130811082d022b051713072b080314511613072b0011072a",
+            "Main": "00280e00000a12002803000006130611062d160072010000707223000070280f00000a261513052b6e0006281000000a80010000047e010000046f1100000a0b140d076f1200000a8e6916fe0216fe01130611062d10178d01000001130711071602a211070d0714096f1300000a1304110414fe01130611062d0a1104a5170000010c2b02160c00de072600150c00de00000813052b0011052a"
+        }
+    }
+];

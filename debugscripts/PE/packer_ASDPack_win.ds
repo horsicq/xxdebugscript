@@ -1,0 +1,166 @@
+// Author: hors <horsicq@gmail.com>
+/* ASDPack 1.0 decompresses from a TLS callback before the unchanged PE
+ * entry. ASDPack 2.0 returns to its original entry with PUSH EAX / RET.
+ * Decode the executed callback/final-transfer code rather than an OEP offset. */
+var OUTFILE = "unpacked.exe";
+var MAX_IMAGE_SIZE = 0x10000000, base = 0, imageEnd = 0, entry = 0;
+var sections = [];
+var stubStart = 0, stubEnd = 0, rebuilt = false;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "ASDPack (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported ASDPack Windows PE32 files, restores the original TLS metadata when present, and rebuilds the PE image and imports.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_IMAGE_SIZE=0x10000000;';
+}
+function fileValue(offset, width) {
+    if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
+    var value = 0, factor = 1, i = 0;
+    while (i < width) { value += Binary.readU8(offset+i)*factor; factor *= 256; i++; }
+    return value;
+}
+function bounded(value, low, high, name) {
+    if (typeof value != "number" || value % 1 || value < low || value > high) throw "invalid " + name;
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
+        throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+    bounded(MAX_IMAGE_SIZE,0x1000,0x10000000,"MAX_IMAGE_SIZE");
+    if (Binary.size() < 64 || fileValue(0,2) != 0x5a4d) throw "expected a Windows PE";
+    var nt = fileValue(60,4);
+    if (nt > Binary.size()-24 || fileValue(nt,4) != 0x4550 || fileValue(nt+4,2) != 0x14c)
+        throw "ASDPack requires an x86 PE32 image";
+    var opt = nt+24, optSize = fileValue(nt+20,2), count = fileValue(nt+6,2);
+    if (optSize < 96 || opt > Binary.size()-optSize || fileValue(opt,2) != 0x10b || !count || count > 96)
+        throw "invalid PE32 header";
+    base = fileValue(opt+28,4);
+    var size = fileValue(opt+56,4), table = opt+optSize;
+    if (!base || size < 0x1000 || size > MAX_IMAGE_SIZE || base+size > 0x100000000 || table > Binary.size()-count*40)
+        throw "invalid PE image or section bounds";
+    imageEnd = base+size; entry = base+fileValue(opt+16,4);
+    if (entry < base || entry >= imageEnd) throw "entry exceeds the PE image";
+    var i = 0;
+    while (i < count) {
+        var p = table+i*40, rva = fileValue(p+12,4), vs = fileValue(p+8,4), rs = fileValue(p+16,4);
+        var size = vs > rs ? vs : rs;
+        if (rva > MAX_IMAGE_SIZE || size > MAX_IMAGE_SIZE-rva ||
+            rva > imageEnd-base || vs > imageEnd-base-rva) throw "invalid PE section extent";
+        if (size > imageEnd-base-rva) size = imageEnd-base-rva;
+        if (size) sections.push({start:base+rva,end:base+rva+size});
+        i++;
+    }
+    DEBUGGER.onExit(function(){if(!rebuilt)throw "ASDPack exited before its final transfer";});
+    DEBUGGER.create(prepareLoader);
+}
+function sectionAt(address) {
+    var i = 0;
+    while (i < sections.length) { if (address >= sections[i].start && address < sections[i].end) return sections[i]; i++; }
+    return null;
+}
+
+var tlsMode = false, tlsCallback = 0, tlsSeen = false, originalTls = 0;
+var transfer = 0, originalEntry = 0, tlsDirectoryField = 0, tlsComplete = 0;
+function signed32(value) { return value >= 0x80000000 ? value-0x100000000 : value; }
+function fileRva(rva,width) {
+    var nt = fileValue(60,4), opt = nt+24, table = opt+fileValue(nt+20,2), count = fileValue(nt+6,2), i = 0;
+    if (rva < fileValue(opt+60,4)) return fileValue(rva,width);
+    while (i < count) {
+        var p = table+i*40, va = fileValue(p+12,4), size = fileValue(p+16,4), offset = fileValue(p+20,4);
+        if (rva >= va && rva-va <= size-width) return fileValue(offset+rva-va,width);
+        i++;
+    }
+    throw "ASDPack metadata is outside file-backed sections";
+}
+function prepareLoader() {
+    if (DEBUGGER.pointerSize() != 4 || DEBUGGER.imageBase() != base)
+        throw "PE execution layout differs from its headers";
+    var nt = fileValue(60,4), opt = nt+24, tlsRva = 0;
+    if (fileValue(nt+20,2) >= 176 && fileValue(opt+92,4) > 9) tlsRva = fileValue(opt+168,4);
+    if (tlsRva) {
+        if (tlsRva > imageEnd-base-24) throw "invalid ASDPack TLS directory";
+        var callbacks = fileRva(tlsRva+12,4);
+        if (callbacks < base || callbacks > imageEnd-4) throw "invalid ASDPack TLS callback array";
+        tlsCallback = fileRva(callbacks-base,4);
+        if (tlsCallback < base || tlsCallback > imageEnd-10 ||
+            DEBUGGER.findSignature("55 8B EC 56 53 E8 ?? ?? ?? ??",tlsCallback,10) != tlsCallback)
+            throw "unsupported ASDPack 1.0 TLS loader";
+        var target = tlsCallback+10+signed32(DEBUGGER.readU32(tlsCallback+6));
+        if (target < base || target > imageEnd-11 ||
+            DEBUGGER.findSignature("5B 81 EB ?? ?? ?? ?? 83 7D 0C 01",target,11) != target)
+            throw "unsupported ASDPack TLS position metadata";
+        var context = tlsCallback+10-DEBUGGER.readU32(target+3);
+        var section = sectionAt(tlsCallback);
+        if (section == null || target < section.start || target >= section.end) throw "ASDPack TLS loader exceeds its section";
+        stubStart = section.start; stubEnd = section.end;
+        var signature = "8B B3 ?? ?? ?? ?? 03 B3 ?? ?? ?? ?? 8B 76 0C AD";
+        var at = DEBUGGER.findSignature(signature,target,stubEnd-target);
+        if (!at || DEBUGGER.findSignature(signature,at+1,stubEnd-at-1)) throw "missing or ambiguous ASDPack original TLS metadata";
+        var pointer = context+DEBUGGER.readU32(at+2);
+        if (pointer < base || pointer > imageEnd-8) throw "invalid ASDPack original TLS metadata";
+        originalTls = DEBUGGER.readU32(pointer);
+        originalEntry = base+DEBUGGER.readU32(pointer+4);
+        if (originalEntry != entry) throw "ASDPack TLS metadata disagrees with the PE entry";
+        tlsComplete = at;
+        if (originalTls && originalTls > imageEnd-base-24) throw "invalid ASDPack original TLS directory";
+        tlsDirectoryField = base+opt+168;
+        tlsMode = true;
+        DEBUGGER.setHardwareBreakpoint(tlsCallback,atTlsCallback,1);
+    }
+    DEBUGGER.setEntryPointBreakpoint(atEntry);
+}
+function atTlsCallback() {
+    if (DEBUGGER.ip() != tlsCallback) throw "ASDPack TLS callback mismatch";
+    tlsSeen = true;
+    DEBUGGER.setHardwareBreakpoint(tlsComplete,atTlsComplete,1);
+}
+function atEntry() {
+    if (DEBUGGER.ip() != entry) throw "ASDPack PE entry breakpoint mismatch";
+    if (tlsMode) {
+        if (tlsSeen) throw "ASDPack entry reached before its TLS completion breakpoint";
+        return;
+    }
+    if (DEBUGGER.findSignature("8B 44 24 04 56 57 53 E8 ?? ?? ?? ?? C3",entry,13) != entry)
+        throw "unsupported ASDPack 2.0 entry loader";
+    var section = sectionAt(entry);
+    if (section == null) throw "ASDPack entry is outside its loader section";
+    stubStart = section.start; stubEnd = section.end;
+    var signature = "5B 5F 5E 50 C3";
+    var at = DEBUGGER.findSignature(signature,entry,stubEnd-entry);
+    if (!at || DEBUGGER.findSignature(signature,at+1,stubEnd-at-1)) throw "missing or ambiguous ASDPack final return";
+    transfer = at+3;
+    DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
+}
+function atTransfer() {
+    if (DEBUGGER.ip() != transfer || DEBUGGER.readU16(transfer) != 0xc350)
+        throw "ASDPack final return changed";
+    originalEntry = DEBUGGER.reg("eax");
+    if (originalEntry < base || originalEntry >= stubStart || sectionAt(originalEntry) == null)
+        throw "ASDPack entry target is outside the restored image";
+    DEBUGGER.setHardwareBreakpoint(originalEntry,atOriginalEntry,1);
+}
+function atTlsComplete() {
+    if (!tlsSeen || DEBUGGER.ip() != tlsComplete) throw "ASDPack TLS completion breakpoint mismatch";
+    if (!DEBUGGER.writeU32(tlsDirectoryField,originalTls) ||
+        !DEBUGGER.writeU32(tlsDirectoryField+4,originalTls ? 24 : 0)) throw "cannot restore the original TLS directory";
+    saveImage();
+}
+function atOriginalEntry() {
+    if (DEBUGGER.ip() != originalEntry) throw "ASDPack did not reach its original entry";
+    saveImage();
+}
+function saveImage() {
+    var output = DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+    if (output == null || !output.save(OUTFILE)) throw "cannot save the rebuilt ASDPack PE";
+    rebuilt = true;
+    DEBUGGER.log("wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(originalEntry)+(tlsMode ? " (TLS unpack complete, before original TLS chaining)" : ""));
+    DEBUGGER.stop();
+}

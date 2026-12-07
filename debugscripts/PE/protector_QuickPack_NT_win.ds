@@ -1,0 +1,72 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute a recognized QuickPack_NT Windows unpacking stub and rebuild at its OEP.
+ * Generated output belongs in an external working directory.
+ */
+var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000;
+var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
+var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "QuickPack NT (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported QuickPack NT Windows PE32 files and rebuilds the restored PE image and imports.";
+}
+
+function getDefaultOptions() {
+ return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x100000;';
+}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
+ if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from16 to1048576";
+ if(!PE.isPE()) throw "expected a Windows PE image";
+ var machine=PE.getMachine();
+ if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported QuickPack_NT PE machine";
+ checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+}
+function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
+function earlyExit(){if(!saved) throw "QuickPack_NT target exited before its original entry was rebuilt";}
+function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "QuickPack_NT metadata outside image";}
+function u8(address){need(address,1);return DEBUGGER.readU8(address);}
+function u32(address){need(address,4);return DEBUGGER.readU32(address);}
+function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
+ var size=DEBUGGER.readU32(optional+56);
+ if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported QuickPack_NT image bounds";
+ imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "QuickPack_NT execution width mismatch";
+ sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid QuickPack_NT sections";need(table,sectionCount*40);
+ var i=0;while(i<sectionCount){var p=table+i*40;var amount=u32(p+8),raw=u32(p+16);if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);ends[i]=starts[i]+amount;names[i]=PE.getSectionName(i);
+ if(starts[i]<base || ends[i]>imageEnd || ends[i]<starts[i]) throw "invalid QuickPack_NT section range";
+ if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ locate();
+}
+function armEntry(address){
+ need(address,1);if(address==entry) throw "QuickPack_NT handoff points back to packed entry";
+ originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+}
+function saveOriginal(){
+ if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "QuickPack_NT did not reach its original entry";
+ var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+ if(dump==null || !dump.save(OUTFILE)) throw "cannot save QuickPack_NT rebuilt PE";
+ saved=true;DEBUGGER.log("QuickPack_NT wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+}
+function checkFamily(){if(wordSize!=4)throw "expected a QuickPack NT PE32 image";}
+function locate(){
+ var nt=u32(base+0x3c);
+ if(entry!=base || nt!=0x0c || u8(base+3)!=0xeb || u8(base+6)!=0x52 || u8(base+7)!=0xe9) throw "unsupported QuickPack NT overlapping-header entry";
+ var size=0x1000;if(imageEnd-base<size)size=imageEnd-base;if(size>MAX_SCAN_SIZE)size=MAX_SCAN_SIZE;
+ if(DEBUGGER.findSignature("E8 00 00 00 00 5D 8D AD ?? ?? ?? ?? 8D 9D",base,size)==null)throw "unsupported QuickPack NT startup";
+ var at=DEBUGGER.findSignature("89 E8 05 ?? ?? ?? ?? FF E0 83 C8 FF C3",base,size);
+ if(at==null)throw "unsupported QuickPack NT final transfer";
+ var target=base+u32(at+3);
+ if(target<starts[0] || target>=ends[0])throw "invalid QuickPack NT original entry";armEntry(target);
+}

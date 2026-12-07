@@ -1,0 +1,58 @@
+// Author: hors <horsicq@gmail.com>
+/* XPACK/LZCOM 1.67.1's copied decoder retains the exact COM length. */
+var OUTFILE="unpacked.com",MAX_IMAGE_SIZE=0xff00;
+var psp=0,base=0,copyCS=0,copyBase=0,imageSize=0,initialSP=0,snapshot=null,saved=false;
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name: "XPACK/LZCOM (MS-DOS COM)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Runs the recognized XPACK/LZCOM 1.67.1 COM decoder, verifies its retained original length and completed output, then saves the exact restored COM at its real entry.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.com";MAX_IMAGE_SIZE=0xff00;';
+}
+function value(at,n){if(at<0 || at>Binary.size()-n)throw "XPACK metadata exceeds file";var v=0,m=1,i=0;while(i<n){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
+function match(pattern,at,size){if(DEBUGGER.findSignature(pattern,at,size)!=at)throw "unsupported XPACK COM decoder layout";}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
+ if(typeof MAX_IMAGE_SIZE!="number" || MAX_IMAGE_SIZE%1 || MAX_IMAGE_SIZE<1 || MAX_IMAGE_SIZE>0xff00)throw "MAX_IMAGE_SIZE is outside its integer bounds";
+ if(Binary.size()<0x16e || Binary.size()>0xff00 || value(0,3)!=0x0053e9)throw "expected a supported XPACK COM image";
+ imageSize=value(0x16a,2);
+ if(imageSize<1 || imageSize>MAX_IMAGE_SIZE)throw "XPACK original COM length exceeds its bound";
+ var copyBytes=value(0x1f,2)*2;
+ if(copyBytes<Binary.size() || copyBytes>0xff00)throw "XPACK copy extent exceeds its segment";
+ DEBUGGER.onExit(function(){if(!saved)throw "XPACK exited before original COM capture";});
+ DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(entry);});
+}
+function entry(){
+ psp=DEBUGGER.reg("cs");base=psp*16;copyCS=psp+0x1000;copyBase=copyCS*16;initialSP=DEBUGGER.reg("sp");
+ if(DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("ss")!=psp || DEBUGGER.ip()!=base+0x100 || copyBase+0x100+value(0x1f,2)*2>0xa0000)throw "unsupported XPACK COM launch mapping";
+ match("8B F7 8C C8 05 00 10 8E C0 FC B9 ?? ?? F3 A5 C3",base+0x114,16);
+ match("FA 8B EC E8 AE FF FB 06 BF 00 01 57 E8 AF FF 06 B8 71 01 50 BE 6A 02 BF 00 01 CB",base+0x156,27);
+ DEBUGGER.setHardwareBreakpoint(copyBase+0x171,copied,1);
+}
+function copied(){
+ if(DEBUGGER.reg("cs")!=copyCS || DEBUGGER.reg("si")!=0x26a || DEBUGGER.reg("di")!=0x100)throw "XPACK did not enter its copied decoder";
+ match("1E 06 1F 07 E8 11 00 33 C0 8B D8 8B C8 8B D0 8B F0 8B F8 8B E8 06 1F CB 53 52 56 55 57 8B 04 83 C6 02 50 33 DB 33 C9 33 ED F8 AD 95 BA 10 00 EB 22",copyBase+0x171,49);
+ match("AC 02 C8 80 D5 00 3C FF 75 C1 EB 28",copyBase+0x22b,12);
+ match("58 8B CF 5F 2B CF 5D 5E 5A 5B C3",copyBase+0x25f,11);
+ if(DEBUGGER.readU16(copyBase+0x26a)!=imageSize)throw "XPACK retained original length changed";
+ DEBUGGER.setHardwareBreakpoint(copyBase+0x25f,decoded,1);
+}
+function decoded(){
+ var cursor=DEBUGGER.reg("si"),sp=DEBUGGER.reg("sp");
+ if(DEBUGGER.reg("cs")!=copyCS || DEBUGGER.reg("ds")!=copyCS || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("ss")!=psp || cursor<0x26e || cursor>0x100+Binary.size()+1 || DEBUGGER.reg("di")!=0x100+imageSize || DEBUGGER.readU16(base+sp)!=imageSize)throw "XPACK decoder length/cursor/stack verification failed";
+ snapshot=DEBUGGER.dump(base+0x100,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot XPACK original COM";
+ DEBUGGER.clearRelocations();DEBUGGER.setRelocationsComplete();DEBUGGER.setHardwareBreakpoint(base+0x100,save,1);
+}
+function save(){
+ if(DEBUGGER.reg("cs")!=psp || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("ss")!=psp || DEBUGGER.reg("sp")!=initialSP)throw "XPACK did not restore the original COM entry/stack";
+ var output=DEBUGGER.dump(base+0x100,imageSize),i=0;
+ if(output==null || output.size()!=imageSize)throw "cannot read XPACK original COM";
+ while(i<imageSize){if(output.read(i,1)!=snapshot.read(i,1))throw "XPACK original COM changed after decoder completion";i++;}
+ if(!output.save(OUTFILE))throw "cannot save XPACK original COM";
+ saved=true;DEBUGGER.log("XPACK/LZCOM wrote "+OUTFILE+", bytes="+imageSize);DEBUGGER.stop();
+}

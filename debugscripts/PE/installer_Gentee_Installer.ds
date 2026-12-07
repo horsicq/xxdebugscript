@@ -1,0 +1,103 @@
+// Author: hors <horsicq@gmail.com>
+function getScriptInfo() {
+    return {name: "Gentee CreateInstall Wizard", version: "1.0.1"};
+}
+
+function getDescription() {
+    return "Unpacks through the Gentee CreateInstall guest wizard. ACCEPT_LICENSE authorizes accepting an English license page. SAVE_REGISTRY controls Registry.ini export.";
+}
+
+function getDefaultOptions() {
+    return 'ACCEPT_LICENSE=false; TIMEOUT_MS=180000; SAVE_REGISTRY=true; REGISTRY_DIRECTORY="";';
+}
+
+function caption(control) {
+    return (control.title || "").replace(/&/g, "").trim();
+}
+
+function control(objects, role, id) {
+    return objects.filter(function (object) {
+        return object.role === role && object.controlId === id && object.enabled;
+    })[0];
+}
+
+function init() {
+    var acceptLicense = DEBUGGER.getOption("ACCEPT_LICENSE");
+    var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
+    var registryDirectory = DEBUGGER.getOption("REGISTRY_DIRECTORY");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof acceptLicense !== "boolean" || typeof saveRegistry !== "boolean" || typeof registryDirectory !== "string")
+        throw "Invalid Gentee CreateInstall options";
+    if (typeof timeout !== "number" || timeout < 1 || timeout > 900000)
+        throw "TIMEOUT_MS must be between 1 and 900000";
+
+    var accepted = false, leftLicense = false, leftDirectory = false, started = false, directory = "";
+    var clearedOptions = {};
+    WINDOWS.useMemoryRegistry();
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (!started || exitCode !== 0) throw "Gentee CreateInstall exited with status " + exitCode;
+            if (saveRegistry) WINDOWS.exportRegistry(registryDirectory || directory);
+            return true;
+        }
+        if (!objects.some(function (object) { return object.role === "window" && object.className === "CreateInstall"; })) return undefined;
+        var active = objects.filter(function (object) { return object.visible && object.active; });
+        var forward = control(active, "button", 1008);
+        var license = active.some(function (object) {
+            return object.controlId === 1023 && /must accept this License Agreement/i.test(object.title || "");
+        });
+        if (license && !leftLicense) {
+            if (!acceptLicense) throw "Review the Gentee CreateInstall license before enabling ACCEPT_LICENSE";
+            var check = control(active, "checkbox", 1027);
+            if (check && !accepted) { accepted = true; return check.uuid; }
+            if (accepted && forward) { leftLicense = true; return forward.uuid; }
+        }
+        var destination = control(active, "edit", 1002);
+        if (!leftDirectory && forward && destination && control(active, "button", 1001) && /^[a-z]:\\/i.test(destination.title)) {
+            directory = destination.title;
+            leftDirectory = true;
+            return forward.uuid;
+        }
+        if (!leftDirectory) return undefined;
+        var finish = control(active, "button", 1007);
+        var offerVisit = control(active, "checkbox", 1050);
+        var offerReadme = control(active, "checkbox", 1051);
+        if (started && finish && /^ok$/i.test(caption(finish)) && offerVisit && offerReadme &&
+            /^visit\b/i.test(caption(offerVisit)) && /^view.*readme/i.test(caption(offerReadme))) {
+            var selected = [offerVisit, offerReadme].filter(function (object) { return object.checkState > 0; })[0];
+            if (selected) {
+                if (clearedOptions[selected.uuid]) throw "A selected Gentee CreateInstall finish action requires manual input";
+                clearedOptions[selected.uuid] = true;
+                return selected.uuid;
+            }
+            return finish.uuid;
+        }
+        if (!forward) return undefined;
+        if (!started && /^start$/i.test(caption(forward))) {
+            var startFolder = control(active, "checkbox", 1050);
+            if (!startFolder || !/start menu/i.test(caption(startFolder))) return undefined;
+            var checked = active.filter(function (object) {
+                return object.role === "checkbox" && object.checkState > 0 && /start menu|shortcut|launch|run/i.test(caption(object));
+            })[0];
+            if (checked) {
+                if (!checked.enabled || clearedOptions[checked.uuid]) throw "A selected Gentee CreateInstall action requires manual input";
+                clearedOptions[checked.uuid] = true;
+                return checked.uuid;
+            }
+            started = true;
+            return forward.uuid;
+        }
+        if (started && /^(finish|close|exit)$/i.test(caption(forward))) {
+            var run = active.filter(function (object) {
+                return object.role === "checkbox" && object.checkState > 0 && /launch|run|start (the|now)/i.test(caption(object));
+            })[0];
+            if (run) {
+                if (!run.enabled || clearedOptions[run.uuid]) throw "A selected Gentee CreateInstall finish action requires manual input";
+                clearedOptions[run.uuid] = true;
+                return run.uuid;
+            }
+            return forward.uuid;
+        }
+        return undefined;
+    }, timeout);
+}

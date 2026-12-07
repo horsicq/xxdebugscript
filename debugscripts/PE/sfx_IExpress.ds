@@ -1,0 +1,59 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name:  "Microsoft IExpress CAB SFX", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Runs an IExpress WExtract guest stub in its extract-only mode.";
+}
+
+function getDefaultOptions() {
+    return 'OUTPUT_DIR="C:/IExpress"; TIMEOUT_MS=180000;';
+}
+
+// Start the target-specific workflow.
+function init() {
+    var directory = DEBUGGER.getOption("OUTPUT_DIR");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof directory !== "string" || !/^[Cc]:[\\/]/.test(directory) || /[\x00- \x7f"*?<>|:]/.test(directory.slice(2)))
+        throw "OUTPUT_DIR must be an absolute guest C: directory without spaces";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+
+    // WExtract /C extracts the package files and leaves its setup command alone.
+    WINDOWS.arguments(["/T:" + directory.replace(/\//g, "\\"), "/C"]);
+    WINDOWS.useMemoryRegistry();
+
+    var acknowledged = false;
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (exitCode !== 0) throw "IExpress SFX exited with status " + exitCode;
+            return true;
+        }
+        var dialogs = objects.filter(function (object) {
+            return object.role === "dialog" && object.visible && object.active;
+        });
+        for (var i = 0; i < dialogs.length; ++i) {
+            var dialog = dialogs[i];
+            var controls = objects.filter(function (object) {
+                return object.parentUuid === dialog.uuid && object.active && object.visible;
+            });
+            var buttons = controls.filter(function (object) {
+                return object.role === "button" && object.enabled && object.controlId !== 2 && object.controlId !== 61536;
+            });
+            if (!buttons.length) continue;
+            var complete = controls.some(function (object) {
+                return object.role === "label" && /^extraction (is )?(complete|completed)( successfully)?[.!]?$/i.test(object.title.trim());
+            });
+            if (complete && buttons.length === 1 && buttons[0].controlId === 1) {
+                if (acknowledged) return undefined;
+                acknowledged = true;
+                return buttons[0].uuid;
+            }
+            throw "IExpress SFX requires manual input in dialog '" + dialog.title + "'";
+        }
+        return undefined;
+    }, timeout);
+}

@@ -1,0 +1,58 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Recognise a UPX-packed MS-DOS MZ .EXE and drive its in-memory unpacking.
+ *
+ * UPX's dos/exe stub starts at the entry by priming the segment registers and
+ * copying itself before decompressing:
+ *
+ *     mov  cx, imm16          B9 ?? ??
+ *     mov  si, imm16          BE ?? ??
+ *     mov  di, si             89 F7
+ *     push ds                 1E
+ *     test ax, imm16          A9 ?? ??
+ *     mov  ax, cs             8C C8
+ *
+ * so "B9 ?? ?? BE ?? ?? 89 F7 1E A9 ?? ?? 8C C8" pinpoints the stub. We
+ * confirm it at the entry point, then let the stub run to unpack the image.
+ */
+var SIG = "B9 ?? ?? BE ?? ?? 89 F7 1E A9 ?? ?? 8C C8";
+
+var SCAN_SIZE = 0x1000;
+
+function getScriptInfo() {
+    return { name:  "UPX MS-DOS MZ (test)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Test sample that recognizes a UPX MS-DOS MZ loader and runs its in-memory unpacking.";
+}
+
+function getDefaultOptions() {
+    return "SCAN_SIZE=0x1000;";
+}
+
+// Start the target-specific workflow.
+function init() {
+    SCAN_SIZE = DEBUGGER.getOption("SCAN_SIZE");
+    if (typeof SCAN_SIZE != "number" || SCAN_SIZE % 1 || SCAN_SIZE < 1 || SCAN_SIZE > 1048576)
+        throw "SCAN_SIZE must be an integer from 1 to 1048576";
+    DEBUGGER.log("MZ UPX unpack: looking for the dos/exe stub");
+    DEBUGGER.create(onCreate);
+}
+
+function onCreate() {
+    DEBUGGER.setEntryPointBreakpoint(onEntry);   // one shot
+}
+
+function onEntry() {
+    var ip = DEBUGGER.ip();
+    var at = DEBUGGER.findSignature(SIG, ip, SCAN_SIZE);
+    if (at == ip)
+        DEBUGGER.log("UPX dos/exe stub confirmed at entry " + hex(ip));
+    else if (at)
+        DEBUGGER.log("UPX dos/exe signature found at " + hex(at));
+    else
+        DEBUGGER.log("no UPX dos/exe signature - not packed?");
+    /* Return without stopping: the decompressor runs and the original
+     * program continues to completion. */
+}

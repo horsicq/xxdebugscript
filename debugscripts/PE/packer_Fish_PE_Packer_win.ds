@@ -1,0 +1,232 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute Fish_PE_Packer's observed x86 register-save loader, stop at its final
+ * transfer, and rebuild the restored PE. The ESP watch is armed after PUSHAD
+ * and accepted only when the complete saved register frame has been popped.
+ * Output is unpacked.exe in the host working directory; use external scratch. */
+var OUTFILE = "unpacked.exe", MAX_BOOT_STEPS = 0x100, MAX_TAIL_STEPS = 0x100;
+var MAX_IMAGE_SIZE = 0x10000000, base = 0, imageEnd = 0, entry = 0;
+var sections = [], initialSP = 0, watch = 0, bootSteps = 0, tailSteps = 0;
+var stubStart = 0, stubEnd = 0, rebuilt = false, savePC = 0;
+function getScriptInfo() {
+    return { name:  "Fish PE Packer (Windows)", version: "1.1.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported Fish PE Packer Windows PE32 files and rebuilds the restored PE image and imports.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_BOOT_STEPS=0x100; MAX_TAIL_STEPS=0x100; MAX_IMAGE_SIZE=0x10000000;';
+}
+function fileValue(offset, width) {
+    if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
+    var value = 0, factor = 1, i = 0;
+    while (i < width) { value += Binary.readU8(offset+i)*factor; factor *= 256; i++; }
+    return value;
+}
+function bounded(value, low, high, name) {
+    if (typeof value != "number" || value % 1 || value < low || value > high) throw "invalid " + name;
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_BOOT_STEPS = DEBUGGER.getOption("MAX_BOOT_STEPS");
+    MAX_TAIL_STEPS = DEBUGGER.getOption("MAX_TAIL_STEPS");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
+        throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+    bounded(MAX_BOOT_STEPS,1,0x100000,"MAX_BOOT_STEPS");
+    bounded(MAX_TAIL_STEPS,1,0x100000,"MAX_TAIL_STEPS");
+    bounded(MAX_IMAGE_SIZE,0x1000,0x10000000,"MAX_IMAGE_SIZE");
+    if (Binary.size() < 64 || fileValue(0,2) != 0x5a4d) throw "expected a Windows PE";
+    var nt = fileValue(60,4);
+    if (nt > Binary.size()-24 || fileValue(nt,4) != 0x4550 || fileValue(nt+4,2) != 0x14c)
+        throw "Fish_PE_Packer requires an x86 PE32 image";
+    var opt = nt+24, optSize = fileValue(nt+20,2), count = fileValue(nt+6,2);
+    if (optSize < 96 || opt > Binary.size()-optSize || fileValue(opt,2) != 0x10b || !count || count > 96)
+        throw "invalid PE32 header";
+    base = fileValue(opt+28,4);
+    var size = fileValue(opt+56,4), table = opt+optSize;
+    if (!base || size < 0x1000 || size > MAX_IMAGE_SIZE || base+size > 0x100000000 || table > Binary.size()-count*40)
+        throw "invalid PE image or section bounds";
+    imageEnd = base+size; entry = base+fileValue(opt+16,4);
+    if (entry < base || entry >= imageEnd) throw "entry exceeds the PE image";
+    var i = 0;
+    while (i < count) {
+        var p = table+i*40, rva = fileValue(p+12,4), vs = fileValue(p+8,4), rs = fileValue(p+16,4);
+        var size = vs > rs ? vs : rs;
+        if (rva > MAX_IMAGE_SIZE || size > MAX_IMAGE_SIZE-rva ||
+            rva > imageEnd-base || vs > imageEnd-base-rva) throw "invalid PE section extent";
+        if (size > imageEnd-base-rva) size = imageEnd-base-rva;
+        if (size) sections.push({start:base+rva,end:base+rva+size});
+        i++;
+    }
+    DEBUGGER.onExit(function(){if(!rebuilt)throw "Fish_PE_Packer exited before its final transfer";});
+    DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+}
+function sectionAt(address) {
+    var i = 0;
+    while (i < sections.length) { if (address >= sections[i].start && address < sections[i].end) return sections[i]; i++; }
+    /* FishPE rewrites the section table while restoring the image; the OEP
+     * can land in a section that only exists in the live (restored) headers. */
+    var nt = DEBUGGER.readU32(base + 0x3c);
+    if (DEBUGGER.readU32(base + nt) != 0x4550) return null;
+    var count = DEBUGGER.readU32(base + nt + 6) & 0xffff;
+    var optSize = DEBUGGER.readU32(base + nt + 20) & 0xffff;
+    var table = base + nt + 24 + optSize;
+    i = 0;
+    while (i < count) {
+        var p = table + i * 40;
+        var rva = DEBUGGER.readU32(p + 12), vs = DEBUGGER.readU32(p + 8), rs = DEBUGGER.readU32(p + 16);
+        var sz = vs > rs ? vs : rs;
+        if (sz && address >= base + rva && address < base + rva + sz) return {start: base + rva, end: base + rva + sz};
+        i++;
+    }
+    return null;
+}
+function atEntry() {
+    if (DEBUGGER.ip() != entry || DEBUGGER.pointerSize() != 4 || DEBUGGER.imageBase() != base)
+        throw "PE execution layout differs from its headers";
+    validateEntry();
+    /* FishPE 1.02+ derives its image base from the initial thread frame: the
+     * stub reads [entry_EBP+0xc] (pushal-saved EBP, aliased to the engine's
+     * frame slot) and uses that value as the image base for its section-
+     * restore table; its closing RET later pops the same slot as the transfer
+     * target for the engine's OEP redirect. Store the image base there. The
+     * engine keeps the XP-faithful kernel32 return address in the slot, which
+     * scan-down protectors (UPX Lock 1.0 class) require. */
+    DEBUGGER.writeU32(DEBUGGER.reg("esp"), base);
+    DEBUGGER.onStep(findRegisterSave);
+    findRegisterSave();
+}
+function findRegisterSave() {
+    bootSteps++;
+    if (bootSteps > MAX_BOOT_STEPS) throw "Fish_PE_Packer register-save search exceeded MAX_BOOT_STEPS";
+    var pc = DEBUGGER.ip();
+    if (pc < base || pc >= imageEnd) throw "Fish_PE_Packer bootstrap left the image";
+    if (DEBUGGER.readU8(pc) == 0x60) {
+        validateRegisterSave(pc);
+        var section = sectionAt(pc);
+        if (section == null) throw "Fish_PE_Packer register save is outside its loader section";
+        stubStart = section.start; stubEnd = section.end;
+        savePC = pc;
+        initialSP = DEBUGGER.reg("esp");
+        if (initialSP < 32 || initialSP > 0xffffffff) throw "invalid PUSHAD stack frame";
+        DEBUGGER.onStep(savedRegisters);
+    }
+    DEBUGGER.step();
+}
+function savedRegisters() {
+    if (DEBUGGER.reg("esp") != initialSP-32) {
+        if (DEBUGGER.ip() != savePC+1) {
+            DEBUGGER.onStep(null);
+            DEBUGGER.setHardwareBreakpoint(savePC,resumeRegisterSave,1);
+            return;
+        }
+        throw "Fish_PE_Packer PUSHAD did not save a complete register frame";
+    }
+    DEBUGGER.onStep(null);
+    /* Watch the pushad-saved-ESP slot ([initialSP-0x14]): FishPE's stub reads
+     * it exactly once, right before depositing the OEP and restoring
+     * registers, so the watch fires late in the stub regardless of whether
+     * the restore uses a full POPAD or the 1.02 manual pop triplet (which
+     * never touches [initialSP-4]). */
+    watch = DEBUGGER.setAccessWatch(initialSP-0x14,4,registersRestored,0);
+    if (DEBUGGER.readU8(savePC+6) == 0xff && DEBUGGER.readU8(savePC+7) == 0xd0 &&
+        DEBUGGER.readU8(savePC+1) == 0xe8) {
+        /* 1.16/1.17 class: entry is "pushal; call body; call eax" and the stub
+         * body returns the OEP in eax without ever reading the saved-ESP slot,
+         * so the watch above stays silent. Break at entry+6 and step the call
+         * itself. (1.04's entry is "pushal; mov eax,imm32; call eax": its
+         * call eax fires immediately after pushal and is a stage jump, not the
+         * transfer — the saved-ESP watch owns it, so the bp must not fire.) */
+        DEBUGGER.setHardwareBreakpoint(savePC+6, transferCallEax, 1);
+    }
+}
+function transferCallEax() {
+    DEBUGGER.onStep(finalTransfer);
+    DEBUGGER.step();
+}
+function resumeRegisterSave() {
+    if (DEBUGGER.ip() != savePC || DEBUGGER.readU8(savePC) != 0x60) throw "Fish_PE_Packer register save changed during TLS startup";
+    initialSP = DEBUGGER.reg("esp");
+    DEBUGGER.onStep(savedRegisters);
+    DEBUGGER.step();
+}
+var restorePhase = 0;
+function registersRestored() {
+    if (restorePhase == 2) return;
+    if (DEBUGGER.reg("esp") != initialSP) {
+        /* The watch fired before the final ret 0x20 realigned ESP: switch to
+         * synchronous stepping (an onStep alone would starve in free-run)
+         * until ESP is back at initialSP. */
+        restorePhase = 1;
+        DEBUGGER.onStep(watchRestoreTail);
+        DEBUGGER.step();
+        return;
+    }
+    beginFinalTransfer();
+}
+function watchRestoreTail() {
+    if (DEBUGGER.reg("esp") == initialSP) {
+        DEBUGGER.onStep(null);
+        beginFinalTransfer();
+        return;
+    }
+    DEBUGGER.step();
+}
+function beginFinalTransfer() {
+    if (restorePhase == 2) return;
+    restorePhase = 2;
+    if (watch) { DEBUGGER.removeBreakpoint(watch); watch = 0; }
+    DEBUGGER.onStep(finalTransfer);
+    finalTransfer();
+}
+function finalTransfer() {
+    tailSteps++;
+    if (tailSteps > MAX_TAIL_STEPS) throw "Fish_PE_Packer final transfer exceeded MAX_TAIL_STEPS";
+    var pc = DEBUGGER.ip();
+    if (pc >= base && pc < stubStart && sectionAt(pc) != null) {
+        /* FishPE Shield decrypts .text in its kernel driver (DeviceIoControl to
+         * \\.\FishPE Shield Driver); emulation never runs the driver, so the
+         * OEP region is still zero here. Reject instead of dumping an empty
+         * image. */
+        if (DEBUGGER.readU32(pc) == 0 && DEBUGGER.readU32(pc+4) == 0)
+            throw "FishPE Shield requires its kernel driver to decrypt the image (unsupported)";
+        DEBUGGER.onStep(null);
+        var output = DEBUGGER.dumpAndRebuildAsPE(pc);
+        if (output == null || !output.save(OUTFILE)) throw "cannot save the rebuilt Fish_PE_Packer PE";
+        rebuilt = true;
+        DEBUGGER.log("wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(pc));
+        DEBUGGER.stop(); return;
+    }
+    if (pc == base) {
+        /* The stub's closing ret popped the image base stored in the primary
+         * return slot; the emulator redirects that marker to the deposited
+         * OEP on the next step. */
+        DEBUGGER.step();
+        return;
+    }
+    if ((pc < stubStart || pc >= stubEnd) && !DEBUGGER.symbolName(pc))
+        throw "Fish_PE_Packer restored registers but did not transfer to the original image";
+    DEBUGGER.step();
+}
+function validateEntry() {
+    if (DEBUGGER.readU8(entry) != 0x60 ||
+        (DEBUGGER.readU8(entry+1) != 0xe8 && DEBUGGER.readU8(entry+1) != 0xb8))
+        throw "unsupported Fish PE Packer entry loader";
+    var nt = fileValue(60,4), table = nt+24+fileValue(nt+20,2), count = fileValue(nt+6,2), found = false, i = 0;
+    while (i < count) {
+        var n0 = fileValue(table+i*40,4), n1 = fileValue(table+i*40+4,4);
+        /* ".FISHPEP" (Packer 1.03/1.04), ".FishPE" (1.02/1.16/1.17), ".FishPe2" (Shield 2.0.1) */
+        if ((n0 == 0x5349462e && n1 == 0x50455048) ||
+            (n0 == 0x7369462e && n1 == 0x00455068) ||
+            (n0 == 0x7369462e && n1 == 0x32655068)) found = true;
+        i++;
+    }
+    if (!found) throw "missing Fish PE Packer loader section";
+}
+function validateRegisterSave(pc) {
+    if (pc != entry) throw "unexpected Fish PE Packer register-save address";
+}

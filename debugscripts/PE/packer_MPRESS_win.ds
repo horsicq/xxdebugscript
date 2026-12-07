@@ -1,0 +1,98 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute a recognized MPress Windows unpacking stub and rebuild at its OEP.
+ * Generated output belongs in an external working directory.
+ */
+var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000;
+var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
+var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
+function getScriptInfo() {
+    return { name:  "MPress (Windows)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported MPress Windows x86 and x64 PE files and rebuilds the restored PE image and imports.";
+}
+
+function getDefaultOptions() {
+ return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x100000;';
+}
+// Start the target-specific workflow.
+function init() {
+ OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+ if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
+ if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from 16 to 1048576";
+ if(!PE.isPE()) throw "expected a Windows PE image";
+ var machine=PE.getMachine();
+ if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported MPress PE machine";
+ checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+}
+function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
+function earlyExit(){if(!saved) throw "MPress target exited before its original entry was rebuilt";}
+function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "MPress metadata outside image";}
+function u8(address){need(address,1);return DEBUGGER.readU8(address);}
+function u32(address){need(address,4);return DEBUGGER.readU32(address);}
+function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function atEntry(){
+ base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
+ var size=DEBUGGER.readU32(optional+56);
+ if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported MPress image bounds";
+ imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "MPress execution width mismatch";
+ sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid MPress sections";need(table,sectionCount*40);
+ var i=0;while(i<sectionCount){var p=table+i*40;var amount=u32(p+8),raw=u32(p+16);if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);ends[i]=starts[i]+amount;names[i]=PE.getSectionName(i);
+ if(starts[i]<base || ends[i]>imageEnd || ends[i]<starts[i]) throw "invalid MPress section range";
+ if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ locate();
+}
+function armEntry(address){
+ need(address,1);if(address==entry) throw "MPress handoff points back to packed entry";
+ originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+}
+function saveOriginal(){
+ if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "MPress did not reach its original entry";
+ var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+ if(dump==null || !dump.save(OUTFILE)) throw "cannot save MPress rebuilt PE";
+ saved=true;DEBUGGER.log("MPress wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+}
+function checkFamily(){if(!PE.isSectionNamePresent(".MPRESS1") || !PE.isSectionNamePresent(".MPRESS2"))throw "expected an MPRESS image";}
+var transfer=0,payloadStart=0,payloadEnd=0;
+function locate(){
+ if(!stubStart)throw "MPRESS packed entry is outside sections";
+ var i=0;while(i<sectionCount){if(names[i]==".MPRESS1"){payloadStart=starts[i];payloadEnd=ends[i];}i++;}
+ if(!payloadStart)throw "missing MPRESS payload";
+ var limit=stubEnd-entry;if(limit>MAX_SCAN_SIZE)throw "MPRESS stub exceeds MAX_SCAN_SIZE";
+ var p=entry+1;while(p<=stubEnd-5){
+  if(u8(p)==0xe9 && (u8(p-1)==0xc3 || (p>=entry+3 && u8(p-3)==0xc2 && u8(p-2)==4 && u8(p-1)==0))){var target=p+5+signed32(u32(p+1));
+   if(target>=payloadStart && target<payloadEnd){if(transfer)throw "ambiguous MPRESS final transfer";transfer=p;originalEntry=target;}}
+  p++;
+ }
+ if(!transfer)throw "unsupported MPRESS final-transfer stub";
+ DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
+}
+function atTransfer(){
+ if(u8(transfer)!=0xe9 || transfer+5+signed32(u32(transfer+1))!=originalEntry)throw "MPRESS outer jump changed";
+ DEBUGGER.setHardwareBreakpoint(originalEntry,payloadReady,1);
+}
+function payloadReady(){
+ /* The outer decompressor enters an import-restoring loader in MPRESS1.
+  * Its final register-restore/E9 tail is the actual payload handoff. */
+ var patterns=wordSize==8?["AB 48 83 C4 28 41 58 5A 59 5B 5E 5F E9 ?? ?? ?? ??","AB 48 83 C4 28 5E 5F 5B 5A 59 E9 ?? ?? ?? ??"]:["AB 61 E9 ?? ?? ?? ??","AB 83 C4 28 61 E9 ?? ?? ?? ??","AB 83 C4 28 5E 5F 5B 5A 59 E9 ?? ?? ?? ??"];
+ var offsets=wordSize==8?[12,10]:[2,5,9],i=0,found=0;
+ if(payloadEnd-payloadStart>MAX_SCAN_SIZE)throw "MPRESS decoded loader exceeds MAX_SCAN_SIZE";
+ while(i<patterns.length){var p=DEBUGGER.findSignature(patterns[i],payloadStart,payloadEnd-payloadStart);
+  if(p!=null){var jump=p+offsets[i],address=jump+5+signed32(u32(jump+1));
+   if(address>=payloadStart && address<payloadEnd && address!=DEBUGGER.ip()){
+    if(found)throw "ambiguous MPRESS decoded final jump";found=jump;originalEntry=address;
+   }}i++;
+ }
+ if(!found)throw "unsupported MPRESS decoded register-restore tail";
+ transfer=found;DEBUGGER.setHardwareBreakpoint(transfer,finalTransfer,1);
+}
+function finalTransfer(){
+ if(u8(transfer)!=0xe9 || transfer+5+signed32(u32(transfer+1))!=originalEntry)throw "MPRESS final jump changed";
+ armEntry(originalEntry);
+}

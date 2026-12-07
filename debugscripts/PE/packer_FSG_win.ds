@@ -1,0 +1,159 @@
+// Author: hors <horsicq@gmail.com>
+/* FSG 1.x ends its import decoder with DEC/JZ to the restored entry.
+ * FSG 2.0 uses its header-resident decoder and JMP [EBX+0x0c]. Break on
+ * the executed final branch before installing an OEP breakpoint. */
+var OUTFILE = "unpacked.exe";
+var MAX_IMAGE_SIZE = 0x10000000, base = 0, imageEnd = 0, entry = 0;
+var sections = [];
+var stubStart = 0, stubEnd = 0, rebuilt = false;
+function getScriptInfo() {
+    return { name:  "FSG (Windows)", version: "1.1.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported FSG Windows PE32 files and rebuilds the restored PE image and imports.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_IMAGE_SIZE=0x10000000;';
+}
+function fileValue(offset, width) {
+    if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
+    var value = 0, factor = 1, i = 0;
+    while (i < width) { value += Binary.readU8(offset+i)*factor; factor *= 256; i++; }
+    return value;
+}
+function bounded(value, low, high, name) {
+    if (typeof value != "number" || value % 1 || value < low || value > high) throw "invalid " + name;
+}
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
+        throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+    bounded(MAX_IMAGE_SIZE,0x1000,0x10000000,"MAX_IMAGE_SIZE");
+    if (Binary.size() < 64 || fileValue(0,2) != 0x5a4d) throw "expected a Windows PE";
+    var nt = fileValue(60,4);
+    if (nt > Binary.size()-24 || fileValue(nt,4) != 0x4550 || fileValue(nt+4,2) != 0x14c)
+        throw "FSG requires an x86 PE32 image";
+    var opt = nt+24, optSize = fileValue(nt+20,2), count = fileValue(nt+6,2);
+    if (optSize < 96 || opt > Binary.size()-optSize || fileValue(opt,2) != 0x10b || !count || count > 96)
+        throw "invalid PE32 header";
+    base = fileValue(opt+28,4);
+    var size = fileValue(opt+56,4), table = opt+optSize;
+    if (!base || size < 0x1000 || size > MAX_IMAGE_SIZE || base+size > 0x100000000 || table > Binary.size()-count*40)
+        throw "invalid PE image or section bounds";
+    imageEnd = base+size; entry = base+fileValue(opt+16,4);
+    if (entry < base || entry >= imageEnd) throw "entry exceeds the PE image";
+    var i = 0;
+    while (i < count) {
+        var p = table+i*40, rva = fileValue(p+12,4), vs = fileValue(p+8,4), rs = fileValue(p+16,4);
+        var size = vs > rs ? vs : rs;
+        if (rva > MAX_IMAGE_SIZE || size > MAX_IMAGE_SIZE-rva ||
+            rva > imageEnd-base || vs > imageEnd-base-rva) throw "invalid PE section extent";
+        if (size > imageEnd-base-rva) size = imageEnd-base-rva;
+        if (size) sections.push({start:base+rva,end:base+rva+size});
+        i++;
+    }
+    DEBUGGER.onExit(function(){if(!rebuilt)throw "FSG exited before its final transfer";});
+    DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+}
+function sectionAt(address) {
+    var i = 0;
+    while (i < sections.length) { if (address >= sections[i].start && address < sections[i].end) return sections[i]; i++; }
+    return null;
+}
+
+var transfer = 0, originalEntry = 0, branchWatch = 0, indirect = false;
+function unique(signature,start,size) {
+    var found = DEBUGGER.findSignature(signature,start,size);
+    if (!found || DEBUGGER.findSignature(signature,found+1,start+size-found-1)) return 0;
+    return found;
+}
+function atEntry() {
+    if (DEBUGGER.ip() != entry || DEBUGGER.pointerSize() != 4 || DEBUGGER.imageBase() != base)
+        throw "PE execution layout differs from its headers";
+    var section = sectionAt(entry), limit = 0;
+    if (section == null) {
+        var nt = fileValue(60,4), headers = fileValue(nt+24+60,4);
+        if (entry < base || entry >= base+headers || headers > MAX_IMAGE_SIZE)
+            throw "FSG entry is outside its loader section or PE headers";
+        stubStart = base; stubEnd = base+headers;
+    } else { stubStart = section.start; stubEnd = section.end; }
+    limit = stubEnd-entry;
+    if (limit > 0x1000) limit = 0x1000;
+    if (DEBUGGER.findSignature("87 25 ?? ?? ?? ?? 61 94 55 A4 B6 80 FF 13",entry,14) == entry) {
+        var at = unique("8B 07 40 78 ?? 75 ?? FF 63 0C 50 55 FF 53 14",entry,limit);
+        if (!at) throw "missing or ambiguous FSG 2.0 final import transfer";
+        transfer = at+7; indirect = true;
+    } else {
+        if (DEBUGGER.findSignature("BB ?? ?? ?? ?? BF ?? ?? ?? ?? BE ?? ?? ?? ?? 53",entry,16) != entry &&
+            DEBUGGER.findSignature("BE ?? ?? ?? ?? AD 93 AD 97 AD 56 96",entry,12) != entry)
+            throw "unsupported FSG entry decoder";
+        var at = unique("FE 0F 0F 84 ?? ?? ?? ?? 57 55 FF 53 04",entry,limit);
+        var other = unique("FE 0E 0F 84 ?? ?? ?? ?? 56 55 FF 53 04",entry,limit);
+        if ((!at && !other) || (at && other)) throw "missing or ambiguous FSG 1.x final import transfer";
+        transfer = (at ? at : other)+2;
+    }
+    branchWatch = DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,0);
+}
+function atTransfer() {
+    if (DEBUGGER.ip() != transfer) throw "FSG final transfer breakpoint mismatch";
+    if (indirect) {
+        if (DEBUGGER.findSignature("FF 63 0C",transfer,3) != transfer) throw "FSG indirect final transfer changed";
+        var pointer = DEBUGGER.reg("ebx")+12;
+        if (pointer < base || pointer > imageEnd-4) throw "FSG final entry pointer is outside its image";
+        originalEntry = DEBUGGER.readU32(pointer);
+    } else {
+        if (DEBUGGER.readU16(transfer) != 0x840f) throw "FSG conditional final transfer changed";
+        if (!(DEBUGGER.reg("eflags") & 0x40)) return;
+        var delta = DEBUGGER.readU32(transfer+2);
+        if (delta >= 0x80000000) delta -= 0x100000000;
+        originalEntry = transfer+6+delta;
+    }
+    if (originalEntry < base || originalEntry >= imageEnd || sectionAt(originalEntry) == null ||
+        (originalEntry >= stubStart && originalEntry < stubEnd))
+        throw "FSG entry target is outside the restored image";
+    DEBUGGER.removeBreakpoint(branchWatch); branchWatch = 0;
+    DEBUGGER.setHardwareBreakpoint(originalEntry,atOriginalEntry,1);
+}
+function atOriginalEntry() {
+    if (DEBUGGER.ip() != originalEntry) throw "FSG did not reach its final transfer target";
+    var output = DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+    if (output == null) throw "cannot rebuild the FSG PE";
+    markReachedEntryCode(output,originalEntry);
+    if (!output.save(OUTFILE)) throw "cannot save the rebuilt FSG PE";
+    rebuilt = true;
+    DEBUGGER.log("wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(originalEntry));
+    DEBUGGER.stop();
+}
+
+// Repair only the serialized section that owns the actually reached entry.
+// These are required execute/code attributes, not a claim of original flags.
+// Editing the owned dump leaves guest memory and execution unchanged.
+function markReachedEntryCode(dump,address){
+ var size=dump.size(),nt=dump.read(0x3c,4);
+ if(size<0x40 || dump.read(0,2)!=0x5a4d || nt>size-24 || dump.read(nt,4)!=0x4550 || dump.read(nt+4,2)!=0x14c)
+  throw "invalid rebuilt FSG PE32 header";
+ var opt=nt+24,optSize=dump.read(nt+20,2),count=dump.read(nt+6,2),table=opt+optSize,found=-1;
+ if(optSize<96 || opt>size-optSize || dump.read(opt,2)!=0x10b || !count || count>96 || table>size-count*40)
+  throw "invalid rebuilt FSG section table";
+ var imageSize=dump.read(opt+56,4),imageBase=dump.read(opt+28,4),rva=address-imageBase;
+ if(imageBase!=base || rva<0 || rva>=imageSize || dump.read(opt+16,4)!=rva)
+  throw "rebuilt FSG entry differs from its executed entry";
+ for(var i=0;i<count;i++){
+  var p=table+i*40,start=dump.read(p+12,4),vs=dump.read(p+8,4),raw=dump.read(p+16,4),offset=dump.read(p+20,4);
+  if(start>imageSize || vs>imageSize-start || offset>size || raw>size-offset)
+   throw "invalid rebuilt FSG section extent";
+  var extent=vs>raw?vs:raw;if(extent>imageSize-start)extent=imageSize-start;
+  if(rva>=start && rva<start+extent){
+   if(found>=0 || rva-start>=raw)throw "ambiguous or non-file-backed FSG entry";
+   found=p;
+  }
+ }
+ if(found<0)throw "rebuilt FSG entry has no section";
+ var flags=dump.read(found+36,4),repaired=(flags|0x20000020)>>>0;
+ if(!dump.write(found+36,repaired,4))throw "cannot restore FSG entry code attributes";
+}

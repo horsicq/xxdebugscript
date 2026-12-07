@@ -1,0 +1,64 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Recognise a UPX-packed ELF64 (linux/amd64) and drive its in-memory
+ * unpacking.
+ *
+ * UPX's amd64 ELF stub opens by saving two registers and entering the
+ * decompressor:
+ *
+ *     push rax                50
+ *     push rdx                52
+ *     call decompress         E8 ?? ?? ?? ??
+ *     push rbp                55
+ *     push rbx                53
+ *     push rcx                51
+ *     push rdx                52
+ *     add  rsi, rdi           48 01 FE
+ *     push rsi                56
+ *
+ * so "50 52 E8 ?? ?? ?? ?? 55 53 51 52 48 01 FE 56" pinpoints the stub. We
+ * confirm it at the entry point, then let the stub run: it mmaps scratch
+ * space, decompresses the original PT_LOAD segments to their proper addresses
+ * and jumps to the original entry point.
+ */
+var SIG = "50 52 E8 ?? ?? ?? ?? 55 53 51 52 48 01 FE 56";
+
+var SCAN_SIZE = 0x1000;
+
+function getScriptInfo() {
+    return { name:  "UPX Linux ELF64 (test)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Test sample that recognizes a UPX Linux x64 ELF stub and runs its in-memory unpacking.";
+}
+
+function getDefaultOptions() {
+    return "SCAN_SIZE=0x1000;";
+}
+
+// Start the target-specific workflow.
+function init() {
+    SCAN_SIZE = DEBUGGER.getOption("SCAN_SIZE");
+    if (typeof SCAN_SIZE != "number" || SCAN_SIZE % 1 || SCAN_SIZE < 1 || SCAN_SIZE > 1048576)
+        throw "SCAN_SIZE must be an integer from 1 to 1048576";
+    DEBUGGER.log("ELF64 UPX unpack: looking for the linux/amd64 stub");
+    DEBUGGER.create(onCreate);
+}
+
+function onCreate() {
+    DEBUGGER.setEntryPointBreakpoint(onEntry);   // one shot
+}
+
+function onEntry() {
+    var ip = DEBUGGER.ip();
+    var at = DEBUGGER.findSignature(SIG, ip, SCAN_SIZE);
+    if (at == ip)
+        DEBUGGER.log("UPX linux/amd64 stub confirmed at entry " + hex(ip));
+    else if (at)
+        DEBUGGER.log("UPX linux/amd64 signature found at " + hex(at));
+    else
+        DEBUGGER.log("no UPX linux/amd64 signature - not packed?");
+    /* Return without stopping: the decompressor runs and the original
+     * program continues to completion. */
+}

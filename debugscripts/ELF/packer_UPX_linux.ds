@@ -1,0 +1,169 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Execute a real UPX Linux stub and rebuild a runnable static ELF.
+ * Selects i386/AMD64/ARM32/ARM64 and MIPS32 LE/BE ET_EXEC automatically. Tested with UPX
+ * 4.2.4 NRV2E and LZMA. PIE, interpreters and dynamic linking are unsupported.
+ * Output: unpacked.elf in the HOST working directory; use external scratch.
+ * On Linux, chmod +x unpacked.elf before running it directly.
+ */
+var OUTFILE = "unpacked.elf";
+var MAX_IMAGE = 0x10000000, MAX_ADDRESS = 0x1fffffffffffff;
+var wordSize = 0, machine = 0, packedEntry = 0;
+var expectedBase = 0, base = 0, stubStart = 0;
+var entryWatch = 0, entryBreakpoint = 0, originalEntry = 0;
+var entryWrites = 0;
+var rebuilt = false;
+var MAX_ENTRY_WRITES = 0x400;
+var bigEndian = false;
+
+function getScriptInfo() {
+    return { name:  "UPX (Linux)", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Unpacks supported UPX static Linux ELF executables for x86, x64, ARM32, ARM64, and MIPS32 LE/BE; rebuilds the restored loadable segments.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.elf"; MAX_ENTRY_WRITES=0x400;';
+}
+
+function fileValue(offset, width) {
+    if (offset < 0 || offset > Binary.size() - width) throw "truncated ELF file metadata";
+    var value = 0, factor = 1, i = 0;
+    while (i < width) {
+        value += Binary.readU8(bigEndian ? offset + width - 1 - i : offset + i) * factor;
+        factor *= 256;
+        i++;
+    }
+    if (value > MAX_ADDRESS) throw "ELF address exceeds script integer precision";
+    return value;
+}
+
+function memoryValue(address, width) {
+    var value = 0, factor = 1, i = 0;
+    while (i < width) {
+        value += DEBUGGER.readU8(bigEndian ? address + width - 1 - i : address + i) * factor;
+        factor *= 256;
+        i++;
+    }
+    if (value > MAX_ADDRESS) throw "ELF address exceeds script integer precision";
+    return value;
+}
+
+// Start the target-specific workflow.
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_ENTRY_WRITES = DEBUGGER.getOption("MAX_ENTRY_WRITES");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof MAX_ENTRY_WRITES != "number" || MAX_ENTRY_WRITES % 1 || MAX_ENTRY_WRITES < 1 || MAX_ENTRY_WRITES > 1048576)
+        throw "MAX_ENTRY_WRITES must be an integer from 1 to 1048576";
+    if (Binary.size() < 52 || fileValue(0, 4) != 0x464c457f)
+        throw "expected a Linux ELF file";
+    var elfClass = fileValue(4, 1);
+    var encoding = fileValue(5, 1);
+    if ((elfClass != 1 && elfClass != 2) || (encoding != 1 && encoding != 2) || fileValue(6, 1) != 1)
+        throw "expected an ELF32 or ELF64 file with a known byte order";
+    bigEndian = encoding == 2;
+    wordSize = elfClass == 2 ? 8 : 4;
+    machine = fileValue(18, 2);
+    if ((wordSize == 8 && machine != 62 && machine != 183) ||
+        (wordSize == 4 && machine != 3 && machine != 40 && machine != 8) || (bigEndian && machine != 8))
+        throw "unsupported Linux ELF machine or byte order " + hex(machine);
+    if (fileValue(16, 2) != 2) throw "Linux UPX sample requires static ET_EXEC; PIE/ET_DYN is unsupported";
+    var headerSize = wordSize == 8 ? 64 : 52;
+    var phSize = wordSize == 8 ? 56 : 32;
+    if (fileValue(wordSize == 8 ? 52 : 40, 2) != headerSize ||
+        fileValue(wordSize == 8 ? 54 : 42, 2) != phSize)
+        throw "invalid ELF header or program-header entry size";
+    var phoff = fileValue(wordSize == 8 ? 32 : 28, wordSize);
+    var count = fileValue(wordSize == 8 ? 56 : 44, 2);
+    packedEntry = fileValue(24, wordSize);
+    if (!count || count > 128 || phoff < headerSize || phoff > Binary.size() - count * phSize)
+        throw "invalid ELF program-header table";
+    var i = 0;
+    while (i < count) {
+        var p = phoff + i * phSize;
+        var type = fileValue(p, 4);
+        if (type == 2 || type == 3) throw "dynamic ELF/PT_INTERP images are unsupported";
+        if (type == 1) {
+            var offset = fileValue(p + (wordSize == 8 ? 8 : 4), wordSize);
+            var address = fileValue(p + (wordSize == 8 ? 16 : 8), wordSize);
+            var size = fileValue(p + (wordSize == 8 ? 32 : 16), wordSize);
+            var memorySize = fileValue(p + (wordSize == 8 ? 40 : 20), wordSize);
+            var flags = fileValue(p + (wordSize == 8 ? 4 : 24), 4);
+            if (size > memorySize || memorySize > MAX_IMAGE || address > MAX_ADDRESS - memorySize)
+                throw "invalid packed ELF PT_LOAD bounds";
+            if (wordSize == 4 && address + memorySize > 4294967296)
+                throw "ELF32 PT_LOAD exceeds its 32-bit address space";
+            if (!offset && size >= phoff + count * phSize && (!expectedBase || address < expectedBase))
+                expectedBase = address;
+            if (flags % 2 && packedEntry >= address && packedEntry < address + size) stubStart = address;
+        }
+        i++;
+    }
+    if (!expectedBase || stubStart <= expectedBase) throw "unsupported UPX ELF load layout";
+    // UPX's loader-info signature precedes its packed data near the headers.
+    var marker = false;
+    var end = Binary.size() < 4096 ? Binary.size() : 4096;
+    i = headerSize;
+    while (i <= end - 4) {
+        if (fileValue(i, 4) == (bigEndian ? 0x55505821 : 0x21585055)) marker = true;
+        i++;
+    }
+    if (!marker) throw "expected a retained UPX loader-info signature";
+    DEBUGGER.onExit(targetExited);
+    DEBUGGER.create(created);
+}
+
+function created() { DEBUGGER.setEntryPointBreakpoint(atPackedEntry); }
+
+function targetExited() {
+    if (!rebuilt) throw "UPX Linux target exited before its original entry was rebuilt";
+}
+
+function atPackedEntry() {
+    base = DEBUGGER.imageBase();
+    if (base != expectedBase || DEBUGGER.ip() != packedEntry || DEBUGGER.pointerSize() != wordSize)
+        throw "ELF execution address or width does not match the packed file";
+    var prefix = "", prefixSize = 0;
+    if (machine == 3) { prefix = "50 E8 ?? ?? ?? ??"; prefixSize = 6; }
+    else if (machine == 62) { prefix = "50 52 E8 ?? ?? ?? ??"; prefixSize = 7; }
+    else if (machine == 40) { prefix = "03 00 2D E9 18 D0 4D E2"; prefixSize = 8; }
+    else if (machine == 183) { prefix = "E0 07 BF A9 ?? ?? ?? 18 ?? ?? ?? 94"; prefixSize = 12; }
+    else { prefix = bigEndian ? "04 11 ?? ?? 27 FE 00 00" : "?? ?? 11 04 00 00 FE 27"; prefixSize = 8; }
+    if (DEBUGGER.findSignature(prefix, packedEntry, prefixSize) != packedEntry)
+        throw "unsupported UPX Linux entry stub";
+    // UPX restores the original ELF header before the remaining load segments.
+    // Hardware execute breakpoints survive later writes to the OEP's code.
+    entryWatch = DEBUGGER.setWriteWatch(base + 24, wordSize, entryChanged, 0);
+}
+
+function entryChanged() {
+    entryWrites++;
+    if (entryWrites > MAX_ENTRY_WRITES) throw "UPX ELF entry changed too often";
+    var candidate = memoryValue(base + 24, wordSize);
+    if (candidate == originalEntry) return;
+    // Bytewise decompression exposes partial values; replace any earlier BP.
+    if (entryBreakpoint) DEBUGGER.removeBreakpoint(entryBreakpoint);
+    entryBreakpoint = 0;
+    originalEntry = 0;
+    if (candidate < base || candidate >= stubStart) return;
+    originalEntry = candidate;
+    var physicalEntry = machine == 40 ? originalEntry - originalEntry % 2 : originalEntry;
+    entryBreakpoint = DEBUGGER.setHardwareBreakpoint(physicalEntry, atOriginalEntry, 1);
+}
+
+function atOriginalEntry() {
+    var entry = memoryValue(base + 24, wordSize);
+    var physicalEntry = machine == 40 ? originalEntry - originalEntry % 2 : originalEntry;
+    if (!originalEntry || DEBUGGER.ip() != physicalEntry || entry != originalEntry)
+        throw "restored ELF entry does not match the stopped original entry";
+    DEBUGGER.removeBreakpoint(entryWatch);
+    var output = DEBUGGER.dumpAndRebuildAsELF(base, originalEntry);
+    if (output == null || !output.isELF() || !output.save(OUTFILE))
+        throw "cannot save the rebuilt ELF";
+    rebuilt = true;
+    DEBUGGER.log("wrote " + OUTFILE + " (" + output.size() + " bytes), OEP=" + hex(originalEntry));
+    DEBUGGER.stop();
+}

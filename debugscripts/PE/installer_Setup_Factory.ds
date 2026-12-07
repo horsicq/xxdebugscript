@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+// Script metadata identifies this workflow to the host.
+function getScriptInfo() {
+    return { name:  "Setup Factory", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Runs a Setup Factory package in its native silent mode inside the Windows guest.";
+}
+
+function getDefaultOptions() {
+    return 'ACCEPT_LICENSE=false; SAVE_REGISTRY=true; REGISTRY_DIRECTORY="C:/"; TIMEOUT_MS=180000;';
+}
+
+// Start the target-specific workflow.
+function init() {
+    var acceptLicense = DEBUGGER.getOption("ACCEPT_LICENSE");
+    var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
+    var directory = DEBUGGER.getOption("REGISTRY_DIRECTORY");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if (typeof acceptLicense !== "boolean" || typeof saveRegistry !== "boolean")
+        throw "ACCEPT_LICENSE and SAVE_REGISTRY must be true or false";
+    if (!acceptLicense)
+        throw "Setup Factory requires ACCEPT_LICENSE=true to start a silent installation";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+    if (saveRegistry &&
+        (typeof directory !== "string" || !/^[Cc]:[\\/]/.test(directory) ||
+         /[:*?"<>|\x00-\x1f]/.test(directory.slice(2)) ||
+         directory.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; })))
+        throw "REGISTRY_DIRECTORY must name an absolute guest C directory";
+    WINDOWS.useMemoryRegistry();
+
+    WINDOWS.arguments(["/S"]);
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (exitCode !== 0) throw "Setup Factory exited with status " + exitCode;
+            if (saveRegistry) WINDOWS.exportRegistry(directory);
+            return true;
+        }
+
+        var visible = objects.filter(function (object) { return object.active && object.visible; });
+        var dialogs = visible.filter(function (object) { return object.role === "dialog"; });
+        for (var i = 0; i < dialogs.length; i++) {
+            var dialog = dialogs[i];
+            var controls = visible.filter(function (object) { return object.parentUuid === dialog.uuid; });
+            var progress = controls.some(function (object) {
+                return /^msctls_progress32$/i.test(object.className);
+            });
+            var prompt = controls.some(function (object) {
+                if (!object.enabled) return false;
+                if (object.role === "button")
+                    return object.controlId !== 61536 &&
+                        !(progress && (object.controlId === 2 || object.controlId === 1021));
+                return object.role === "radio" || object.role === "checkbox" ||
+                    object.role === "edit" || object.role === "combo" || object.role === "list";
+            });
+            if (prompt) throw "Setup Factory requires interactive input in '" + dialog.title + "'";
+        }
+        return undefined;
+    }, timeout);
+}
