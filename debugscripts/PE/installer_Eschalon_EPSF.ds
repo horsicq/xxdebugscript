@@ -10,7 +10,7 @@ function getDescription() {
 }
 
 function getDefaultOptions() {
-    return 'ACCEPT_LICENSE=false; SAVE_REGISTRY=true; USER_NAME=""; ORGANIZATION=""; INCLUDE_BUNDLED_JRE=false; TIMEOUT_MS=300000;';
+    return 'ACCEPT_LICENSE=false; SAVE_REGISTRY=true; USER_NAME=""; ORGANIZATION=""; INCLUDE_BUNDLED_JRE=false; TIMEOUT_MS=360000;';
 }
 
 function init() {
@@ -91,10 +91,12 @@ function init() {
         var cancel = find(buttons, function (button) { return button.enabled && /^Cancel$/i.test(label(button)); });
         var finish = find(buttons, function (button) { return button.enabled && /^Finish$/i.test(label(button)); });
         var agreement = find(active, function (object) { return classIs(object, "TEPRichEdit") && object.enabled; });
+        var richLabel = find(active, function (object) { return classIs(object, "TEPRichLabel") && page && object.parentUuid === page.uuid; });
 
-        if (installing && !finishing && finish && page) {
+        var close = find(buttons, function (button) { return button.enabled && /^Close$/i.test(label(button)); });
+        if (installing && !finishing && page && (finish || (webCut && close && richLabel && richLabel.height === 54))) {
             finishing = true;
-            return click(finish);
+            return click(finish || close);
         }
 
         if (!welcomed && next && back && !back.enabled && cancel && !agreement) {
@@ -145,10 +147,10 @@ function init() {
         var tree = find(active, function (object) { return classIs(object, "TTreeView") && object.parentUuid === page.uuid && object.enabled; });
         if (tree && next) {
             if (webCut && customPage && tree.width === 321 && tree.height === 87) {
-                /* The verified WebCut project sorts JRE 1.1.5 before WebCut Core Classes. */
+                /* This WebCut project inserts Core Classes and then JRE into a two-row state-image tree. */
                 if (componentPage !== page.uuid) {
                     componentPage = page.uuid;
-                    return WINDOWS.clickAt(tree.x + 26, tree.y + 8, tree.uuid);
+                    return WINDOWS.clickAt(tree.x + 8, tree.y + 24, tree.uuid);
                 }
                 visited[page.uuid] = true;
                 return click(next);
@@ -173,8 +175,7 @@ function init() {
             visited[page.uuid] = true;
             return click(next);
         }
-        var readyLabel = find(active, function (object) { return classIs(object, "TEPRichLabel") && object.parentUuid === page.uuid; });
-        if (!installing && webCut && pathCount === 3 && selectedShortcuts && readyLabel && readyLabel.height === 80 &&
+        if (!installing && webCut && pathCount === 3 && selectedShortcuts && richLabel && richLabel.height === 80 &&
             !folder && !browse && next && back && back.enabled && cancel) {
             installing = true;
             visited[page.uuid] = true;
