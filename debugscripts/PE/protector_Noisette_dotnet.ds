@@ -2,8 +2,10 @@
 /* Static inverse of the bounded Noisette constant-outlining profile.
  * No CLR, native target or decryption method is executed. Identifier renaming
  * is not reversed. Unreferenced helper methods and their data are retained. */
-var rows=[], methods=[], usHeap=null, output=null;
-// Script metadata identifies this workflow to the host.
+var rows = [],
+    methods = [],
+    usHeap = null,
+    output = null;
 function getScriptInfo() {
     return { name: "Noisette .NET constant-outlining deobfuscator", version: "1.0.0" };
 }
@@ -13,52 +15,122 @@ function getDescription() {
 function getDefaultOptions() {
     return 'OUTFILE="deobfuscated.exe";';
 }
-function need(ok, message) { if (!ok) throw "Noisette: " + message; }
-// Start the target-specific workflow.
+function need(ok, message) {
+    if (!ok) throw "Noisette: " + message;
+}
 function init() {
-    var image=DotNet.open(true,true), i=0, m;
-    rows=image.rows;
-    methods=image.methods;
-    usHeap=image.usHeap;
-    need(rows[0]==1&&rows[2]>0&&rows[6]>0,"missing managed code");
-    need(usHeap!=null,"outlined strings need a #US heap");
-    var getterTokens=[], changes=[], candidates=0;
-    i=1; while(i<=rows[6]) {
-        var g=methods[i], kind=0, value=0;
-        if((g.flags&0x17)==0x16 && !g.extra) {
-            if(DotNet.signature(g.sig,[0,0,0x0e]) && DotNet.match(g,[0,0x72,-1,-1,-1,-1,0x0a,0x2b,0,6,0x2a])) {
-                value=DotNet.codeRead(g,2,4); var index=value%0x1000000;
-                need(Math.floor(value/0x1000000)==0x70&&index>0&&index<usHeap.size,"invalid outlined string token");
-                var length=DotNet.compressed(usHeap.at+index,usHeap.at+usHeap.size);
-                need(length.value>0&&length.value%2==1&&length.value<=usHeap.size-index-length.size,"invalid outlined user string");
-                kind=0x72;
-            } else if(DotNet.signature(g.sig,[0,0,8])) {
-                if(DotNet.match(g,[0,0x20,-1,-1,-1,-1,0x0a,0x2b,0,6,0x2a])) {kind=0x20;value=DotNet.codeRead(g,2,4);}
-                else if(DotNet.match(g,[0,0x16,0x0a,0x2b,0,6,0x2a])) {kind=0x20;value=0;}
+    var image = DotNet.open(true, true),
+        i = 0,
+        m;
+    rows = image.rows;
+    methods = image.methods;
+    usHeap = image.usHeap;
+    need(rows[0] == 1 && rows[2] > 0 && rows[6] > 0, "missing managed code");
+    need(usHeap != null, "outlined strings need a #US heap");
+    var getterTokens = [],
+        changes = [],
+        candidates = 0;
+    i = 1;
+    while (i <= rows[6]) {
+        var g = methods[i],
+            kind = 0,
+            value = 0;
+        if ((g.flags & 0x17) == 0x16 && !g.extra) {
+            if (
+                DotNet.signature(g.sig, [0, 0, 0x0e]) &&
+                DotNet.match(g, [0, 0x72, -1, -1, -1, -1, 0x0a, 0x2b, 0, 6, 0x2a])
+            ) {
+                value = DotNet.codeRead(g, 2, 4);
+                var index = value % 0x1000000;
+                need(
+                    Math.floor(value / 0x1000000) == 0x70 && index > 0 && index < usHeap.size,
+                    "invalid outlined string token"
+                );
+                var length = DotNet.compressed(usHeap.at + index, usHeap.at + usHeap.size);
+                need(
+                    length.value > 0 &&
+                        length.value % 2 == 1 &&
+                        length.value <= usHeap.size - index - length.size,
+                    "invalid outlined user string"
+                );
+                kind = 0x72;
+            } else if (DotNet.signature(g.sig, [0, 0, 8])) {
+                if (DotNet.match(g, [0, 0x20, -1, -1, -1, -1, 0x0a, 0x2b, 0, 6, 0x2a])) {
+                    kind = 0x20;
+                    value = DotNet.codeRead(g, 2, 4);
+                } else if (DotNet.match(g, [0, 0x16, 0x0a, 0x2b, 0, 6, 0x2a])) {
+                    kind = 0x20;
+                    value = 0;
+                }
             }
-            if(kind) {getterTokens[i]={opcode:kind,value:value};candidates++;}
+            if (kind) {
+                getterTokens[i] = { opcode: kind, value: value };
+                candidates++;
+            }
         }
         i++;
     }
-    need(candidates>0,"Noisette string-outlining helpers not found");
-    i=1; while(i<=rows[6]) {
-        var method=methods[i], k=0;
-        while(k<method.il.length) {
-            var ins=method.il[k], rid=ins.value%0x1000000;
-            if((ins.op==0x28||ins.op==0x6f||ins.op==0xfe06||ins.op==0xfe07||ins.op==0x27||ins.op==0xd0)&&Math.floor(ins.value/0x1000000)==6&&getterTokens[rid]!=null) {
-                var getter=methods[rid];
-                need(ins.op==0x28&&ins.width==5&&getter.owner==method.owner,"unsupported outlining reference");
-                var n=1; while(n<=rows[6]) { need(methods[n].owner!=getter.owner||!DotNet.stringIs(methods[n].name,".cctor"),"outlined type has a static initializer"); n++; }
-                changes.push({at:method.code+ins.at,opcode:getterTokens[rid].opcode,value:getterTokens[rid].value});
+    need(candidates > 0, "Noisette string-outlining helpers not found");
+    i = 1;
+    while (i <= rows[6]) {
+        var method = methods[i],
+            k = 0;
+        while (k < method.il.length) {
+            var ins = method.il[k],
+                rid = ins.value % 0x1000000;
+            if (
+                (ins.op == 0x28 ||
+                    ins.op == 0x6f ||
+                    ins.op == 0xfe06 ||
+                    ins.op == 0xfe07 ||
+                    ins.op == 0x27 ||
+                    ins.op == 0xd0) &&
+                Math.floor(ins.value / 0x1000000) == 6 &&
+                getterTokens[rid] != null
+            ) {
+                var getter = methods[rid];
+                need(
+                    ins.op == 0x28 && ins.width == 5 && getter.owner == method.owner,
+                    "unsupported outlining reference"
+                );
+                var n = 1;
+                while (n <= rows[6]) {
+                    need(
+                        methods[n].owner != getter.owner || !DotNet.stringIs(methods[n].name, ".cctor"),
+                        "outlined type has a static initializer"
+                    );
+                    n++;
+                }
+                changes.push({
+                    at: method.code + ins.at,
+                    opcode: getterTokens[rid].opcode,
+                    value: getterTokens[rid].value
+                });
             }
             k++;
         }
         i++;
     }
-    need(changes.length>0,"Noisette outlined calls not found");
-    var outfile=DEBUGGER.getOption("OUTFILE"); need(typeof outfile=="string"&&outfile.length>0,"OUTFILE must be a nonempty string");
-    output=Binary.copy(); need(output!=null,"cannot copy PE");
-    i=0; while(i<changes.length) { need(output.write(changes[i].at,changes[i].opcode,1)&&output.write(changes[i].at+1,changes[i].value,4),"cannot restore outlined string"); i++; }
-    need(output.save(outfile),"cannot save deobfuscated assembly");
-    DEBUGGER.log("wrote "+outfile+": restored "+changes.length+" Noisette constant loads; unused helpers retained");
+    need(changes.length > 0, "Noisette outlined calls not found");
+    var outfile = DEBUGGER.getOption("OUTFILE");
+    need(typeof outfile == "string" && outfile.length > 0, "OUTFILE must be a nonempty string");
+    output = Binary.copy();
+    need(output != null, "cannot copy PE");
+    i = 0;
+    while (i < changes.length) {
+        need(
+            output.write(changes[i].at, changes[i].opcode, 1) &&
+                output.write(changes[i].at + 1, changes[i].value, 4),
+            "cannot restore outlined string"
+        );
+        i++;
+    }
+    need(output.save(outfile), "cannot save deobfuscated assembly");
+    DEBUGGER.log(
+        "wrote " +
+            outfile +
+            ": restored " +
+            changes.length +
+            " Noisette constant loads; unused helpers retained"
+    );
 }

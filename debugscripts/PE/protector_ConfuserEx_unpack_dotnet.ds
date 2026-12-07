@@ -2,12 +2,15 @@
 /* Static inverse of the tested ConfuserEx compressor normal/dynamic key
  * schedules. Only bounded arithmetic derivation instructions are interpreted;
  * no method, CLR entry point or external native process is executed. */
-// Script metadata identifies this workflow to the host.
 function getScriptInfo() {
     return { name: "ConfuserEx .NET compressor unpacker", version: "1.0.0" };
 }
 function getDescription() {
-    return "Statically decrypts supported ConfuserEx normal/dynamic compressor payloads and embedded dependencies, decompresses LZMA, and restores an executable assembly entry point for compatibility and netmodule profiles.";
+    return (
+        "Statically decrypts supported ConfuserEx normal/dynamic compressor payloads and " +
+        "embedded dependencies, decompresses LZMA, and restores an executable assembly entry " +
+        "point for compatibility and netmodule profiles."
+    );
 }
 function getDefaultOptions() {
     return 'OUTDIR="unpacked"; OUTFILE="unpacked.exe"; MAX_OUTPUT=0x10000000;';
@@ -16,7 +19,11 @@ function need(ok, message) {
     if (!ok) throw "ConfuserEx unpacker: " + message;
 }
 function multiply32(a, b) {
-    return ((a & 0xffff) * (b & 0xffff) + (((a >>> 16) * (b & 0xffff) + (a & 0xffff) * (b >>> 16)) & 0xffff) * 0x10000) >>> 0;
+    return (
+        ((a & 0xffff) * (b & 0xffff) +
+            (((a >>> 16) * (b & 0xffff) + (a & 0xffff) * (b >>> 16)) & 0xffff) * 0x10000) >>>
+        0
+    );
 }
 function multiplyMod(a, b, modulus) {
     var result = 0;
@@ -29,8 +36,14 @@ function multiplyMod(a, b, modulus) {
     return result;
 }
 function filename(value) {
-    return typeof value === "string" && value.length > 0 && value.length < 0x100 &&
-        /^[A-Za-z0-9_.-]+$/.test(value) && value !== "." && value !== "..";
+    return (
+        typeof value === "string" &&
+        value.length > 0 &&
+        value.length < 0x100 &&
+        /^[A-Za-z0-9_.-]+$/.test(value) &&
+        value !== "." &&
+        value !== ".."
+    );
 }
 function normalizedOpcode(op) {
     if ((op >= 0x06 && op <= 0x09) || op === 0x11 || op === 0xfe0c) return 0x11;
@@ -60,9 +73,17 @@ function storeLocal(method, instruction) {
     return -1;
 }
 function derive(method, begin, end, words, key) {
-    var stack = [], locals = [words, key], i;
+    var stack = [],
+        locals = [words, key],
+        i;
     for (i = begin; i < end; i++) {
-        var instruction = method.il[i], op = instruction.op, local = loadLocal(method, instruction), a, b, array, index;
+        var instruction = method.il[i],
+            op = instruction.op,
+            local = loadLocal(method, instruction),
+            a,
+            b,
+            array,
+            index;
         if (local >= 0) {
             need(local < 0x10000 && locals[local] != null, "uninitialized derivation local");
             stack.push(locals[local]);
@@ -75,21 +96,32 @@ function derive(method, begin, end, words, key) {
             stack.push(DotNet.integer(method, instruction) >>> 0);
         } else if (op === 0x95) {
             need(stack.length >= 2, "derivation array load underflow");
-            index = stack.pop(); array = stack.pop();
-            need((array === words || array === key) && index < 0x10, "derivation array load exceeds bounds");
+            index = stack.pop();
+            array = stack.pop();
+            need(
+                (array === words || array === key) && index < 0x10,
+                "derivation array load exceeds bounds"
+            );
             stack.push(array[index]);
         } else if (op === 0x9e) {
             need(stack.length >= 3, "derivation array store underflow");
-            a = stack.pop(); index = stack.pop(); array = stack.pop();
-            need(array === words && index < 0x10 && typeof a === "number", "derivation writes outside output key");
+            a = stack.pop();
+            index = stack.pop();
+            array = stack.pop();
+            need(
+                array === words && index < 0x10 && typeof a === "number",
+                "derivation writes outside output key"
+            );
             words[index] = a >>> 0;
         } else if (op === 0x65 || op === 0x66) {
             need(stack.length >= 1, "derivation unary underflow");
-            a = stack.pop(); need(typeof a === "number", "noninteger derivation operand");
-            stack.push(op === 0x65 ? (-a) >>> 0 : (~a) >>> 0);
+            a = stack.pop();
+            need(typeof a === "number", "noninteger derivation operand");
+            stack.push(op === 0x65 ? -a >>> 0 : ~a >>> 0);
         } else {
             need(stack.length >= 2, "derivation binary underflow");
-            b = stack.pop(); a = stack.pop();
+            b = stack.pop();
+            a = stack.pop();
             need(typeof a === "number" && typeof b === "number", "noninteger derivation operands");
             if (op === 0x58) a = (a + b) >>> 0;
             else if (op === 0x59) a = (a - b) >>> 0;
@@ -108,25 +140,44 @@ function derive(method, begin, end, words, key) {
     need(stack.length === 0, "derivation stack is unbalanced");
 }
 function base64(value) {
-    var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", result = [], bits = 0, accumulator = 0, i, padding = false;
-    need(value.length > 0 && value.length <= 0x10000 && value.length % 4 === 0, "unsupported dependency resource name");
+    var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+        result = [],
+        bits = 0,
+        accumulator = 0,
+        i,
+        padding = false;
+    need(
+        value.length > 0 && value.length <= 0x10000 && value.length % 4 === 0,
+        "unsupported dependency resource name"
+    );
     for (i = 0; i < value.length; i++) {
-        var character = value.charAt(i), digit = alphabet.indexOf(character);
-        if (character === "=") { padding = true; need(i >= value.length - 2, "invalid base64 padding"); }
-        else {
+        var character = value.charAt(i),
+            digit = alphabet.indexOf(character);
+        if (character === "=") {
+            padding = true;
+            need(i >= value.length - 2, "invalid base64 padding");
+        } else {
             need(digit >= 0 && !padding, "invalid dependency resource base64");
             accumulator = (accumulator << 6) | digit;
             bits += 6;
-            if (bits >= 8) { bits -= 8; result.push((accumulator >>> bits) & 0xff); }
+            if (bits >= 8) {
+                bits -= 8;
+                result.push((accumulator >>> bits) & 0xff);
+            }
         }
     }
     need(bits < 8 && (accumulator & ((1 << bits) - 1)) === 0, "noncanonical dependency base64 tail");
     return result;
 }
 function decrypt(buffer, seed, method, end, maximum) {
-    need(buffer != null && buffer.size() > 0 && buffer.size() <= maximum && buffer.size() % 4 === 0,
-        "invalid encrypted word buffer");
-    var words = [], key = [], state = seed >>> 0, i;
+    need(
+        buffer != null && buffer.size() > 0 && buffer.size() <= maximum && buffer.size() % 4 === 0,
+        "invalid encrypted word buffer"
+    );
+    var words = [],
+        key = [],
+        state = seed >>> 0,
+        i;
     for (i = 0; i < 0x10; i++) {
         state = multiplyMod(state, state, 0x143fc089);
         key.push(state);
@@ -134,45 +185,117 @@ function decrypt(buffer, seed, method, end, maximum) {
     }
     derive(method, 0x29, end, words, key);
     for (i = 0; i < buffer.size(); i += 4) {
-        var at = (i / 4) & 0x0f, plain = (buffer.read(i, 4) ^ words[at]) >>> 0;
+        var at = (i / 4) & 0x0f,
+            plain = (buffer.read(i, 4) ^ words[at]) >>> 0;
         words[at] = ((words[at] ^ plain) + 0x3ddb2819) >>> 0;
         need(buffer.write(i, plain, 4), "cannot write decrypted words");
     }
     if (method.compactHeader) {
         var compressedSize = buffer.size();
-        need(compressedSize >= 0x0e && compressedSize <= 0x10000000 - 4 && buffer.resize(compressedSize + 4), "cannot normalize compact LZMA header");
-        for (i = compressedSize - 1; i >= 9; i--) need(buffer.write(i + 4, buffer.read(i, 1), 1), "cannot shift compact LZMA data");
+        need(
+            compressedSize >= 0x0e &&
+                compressedSize <= 0x10000000 - 4 &&
+                buffer.resize(compressedSize + 4),
+            "cannot normalize compact LZMA header"
+        );
+        for (i = compressedSize - 1; i >= 9; i--)
+            need(buffer.write(i + 4, buffer.read(i, 1), 1), "cannot shift compact LZMA data");
         need(buffer.write(9, 0, 4), "cannot normalize LZMA size high word");
     }
     var result = buffer.decompressLzma(maximum);
     need(result != null, "invalid or oversized LZMA payload");
     for (i = 0; i < result.size(); i++) {
-        need(result.write(i, result.read(i, 1) ^ (state & 0xff), 1), "cannot restore final payload bytes");
+        need(
+            result.write(i, result.read(i, 1) ^ (state & 0xff), 1),
+            "cannot restore final payload bytes"
+        );
         if ((i & 0xff) === 0) state = multiplyMod(state, state, 0x8a5cb7);
     }
-    need(result.size() >= 0x100 && result.read(0, 2) === 0x5a4d, "decrypted payload lacks a PE/DOS header");
+    need(
+        result.size() >= 0x100 && result.read(0, 2) === 0x5a4d,
+        "decrypted payload lacks a PE/DOS header"
+    );
     return result;
 }
 
-var DECRYPT_PREFIX = [0x1f, 0x8d, 0xa, 0x1f, 0x8d, 0xb, 0x3, 0x6e, 0xc, 0x16, 0x13, 0x2b, 0x8, 0x8, 0x5a, 0x20, 0x6a, 0x5e, 0xc, 0x7, 0x11, 0x8, 0x6d, 0x9e, 0x6, 0x11, 0x8, 0x8, 0x5a, 0x20, 0x6a, 0x5e, 0x6d, 0x9e, 0x11, 0x17, 0x58, 0x13, 0x11, 0x1f, 0x32];
-var DECRYPT_SUFFIX = [0x7, 0x16, 0x1f, 0x28, 0x2, 0x8e, 0x69, 0x18, 0x62, 0x8d, 0xd, 0x16, 0x13, 0x16, 0x13, 0x2b, 0x2, 0x11, 0x95, 0x6, 0x11, 0x1f, 0x5f, 0x95, 0x61, 0x13, 0x6, 0x11, 0x1f, 0x5f, 0x6, 0x11, 0x1f, 0x5f, 0x95, 0x11, 0x61, 0x20, 0x58, 0x9e, 0x9, 0x11, 0x11, 0xd2, 0x9c, 0x9, 0x11, 0x17, 0x58, 0x11, 0x1e, 0x64, 0xd2, 0x9c, 0x9, 0x11, 0x18, 0x58, 0x11, 0x1f, 0x64, 0xd2, 0x9c, 0x9, 0x11, 0x19, 0x58, 0x11, 0x1f, 0x64, 0xd2, 0x9c, 0x11, 0x1a, 0x58, 0x13, 0x11, 0x17, 0x58, 0x13, 0x11, 0x2, 0x8e, 0x69, 0x32, 0x6, 0x16, 0x1f, 0x28, 0x9, 0x28, 0x13, 0x9, 0x16, 0x9, 0x8e, 0x69, 0x28, 0x11, 0x19, 0x28, 0x13, 0x8, 0x20, 0x6a, 0x5e, 0x26, 0x16, 0x13, 0x2b, 0x11, 0x11, 0x8f, 0x25, 0x47, 0x8, 0xd2, 0x61, 0xd2, 0x52, 0x11, 0x20, 0x5f, 0x2d, 0x8, 0x8, 0x5a, 0x20, 0x6a, 0x5e, 0xc, 0x11, 0x17, 0x58, 0x13, 0x11, 0x11, 0x8e, 0x69, 0x32, 0x11, 0x2a];
-var DECRYPT_CONSTANTS = [[0x1, 0x0], [0x2, 0x10], [0x7, 0x2], [0xb, 0x0], [0xd, 0x0], [0x15, 0xf], [0x1c, 0xf], [0x20, 0xf], [0x25, 0x3ddb2819], [0x2f, 0x1], [0x32, 0x8], [0x38, 0x2], [0x3b, 0x10], [0x41, 0x3], [0x44, 0x18], [0x49, 0x4], [0x4d, 0x1], [0x56, 0x0], [0x57, 0x10], [0x5d, 0x0], [0x63, 0x3], [0x67, 0x8a5cb7], [0x6b, 0x0], [0x79, 0xff], [0x7f, 0x8a5cb7], [0x84, 0x1]];
+var DECRYPT_PREFIX = [
+    0x1f, 0x8d, 0xa, 0x1f, 0x8d, 0xb, 0x3, 0x6e, 0xc, 0x16, 0x13, 0x2b, 0x8, 0x8, 0x5a, 0x20, 0x6a, 0x5e,
+    0xc, 0x7, 0x11, 0x8, 0x6d, 0x9e, 0x6, 0x11, 0x8, 0x8, 0x5a, 0x20, 0x6a, 0x5e, 0x6d, 0x9e, 0x11, 0x17,
+    0x58, 0x13, 0x11, 0x1f, 0x32
+];
+var DECRYPT_SUFFIX = [
+    0x7, 0x16, 0x1f, 0x28, 0x2, 0x8e, 0x69, 0x18, 0x62, 0x8d, 0xd, 0x16, 0x13, 0x16, 0x13, 0x2b, 0x2,
+    0x11, 0x95, 0x6, 0x11, 0x1f, 0x5f, 0x95, 0x61, 0x13, 0x6, 0x11, 0x1f, 0x5f, 0x6, 0x11, 0x1f, 0x5f,
+    0x95, 0x11, 0x61, 0x20, 0x58, 0x9e, 0x9, 0x11, 0x11, 0xd2, 0x9c, 0x9, 0x11, 0x17, 0x58, 0x11, 0x1e,
+    0x64, 0xd2, 0x9c, 0x9, 0x11, 0x18, 0x58, 0x11, 0x1f, 0x64, 0xd2, 0x9c, 0x9, 0x11, 0x19, 0x58, 0x11,
+    0x1f, 0x64, 0xd2, 0x9c, 0x11, 0x1a, 0x58, 0x13, 0x11, 0x17, 0x58, 0x13, 0x11, 0x2, 0x8e, 0x69, 0x32,
+    0x6, 0x16, 0x1f, 0x28, 0x9, 0x28, 0x13, 0x9, 0x16, 0x9, 0x8e, 0x69, 0x28, 0x11, 0x19, 0x28, 0x13, 0x8,
+    0x20, 0x6a, 0x5e, 0x26, 0x16, 0x13, 0x2b, 0x11, 0x11, 0x8f, 0x25, 0x47, 0x8, 0xd2, 0x61, 0xd2, 0x52,
+    0x11, 0x20, 0x5f, 0x2d, 0x8, 0x8, 0x5a, 0x20, 0x6a, 0x5e, 0xc, 0x11, 0x17, 0x58, 0x13, 0x11, 0x11,
+    0x8e, 0x69, 0x32, 0x11, 0x2a
+];
+var DECRYPT_CONSTANTS = [
+    [0x1, 0x0], [0x2, 0x10], [0x7, 0x2], [0xb, 0x0], [0xd, 0x0], [0x15, 0xf], [0x1c, 0xf], [0x20, 0xf],
+    [0x25, 0x3ddb2819], [0x2f, 0x1], [0x32, 0x8], [0x38, 0x2], [0x3b, 0x10], [0x41, 0x3], [0x44, 0x18],
+    [0x49, 0x4], [0x4d, 0x1], [0x56, 0x0], [0x57, 0x10], [0x5d, 0x0], [0x63, 0x3], [0x67, 0x8a5cb7],
+    [0x6b, 0x0], [0x79, 0xff], [0x7f, 0x8a5cb7], [0x84, 0x1]
+];
 
-var YCK_DECRYPT_SUFFIX = [0x7, 0x16, 0x1f, 0x28, 0x2, 0x8e, 0x69, 0x18, 0x62, 0x8d, 0x13, 0x16, 0x13, 0x16, 0x13, 0x2b, 0x2, 0x11, 0x95, 0x6, 0x11, 0x1f, 0x5f, 0x95, 0x61, 0x13, 0x6, 0x11, 0x1f, 0x5f, 0x6, 0x11, 0x1f, 0x5f, 0x95, 0x11, 0x61, 0x20, 0x58, 0x9e, 0x11, 0x11, 0xe0, 0x11, 0xd2, 0x9c, 0x11, 0x11, 0x17, 0x58, 0xe0, 0x11, 0x1e, 0x64, 0xd2, 0x9c, 0x11, 0x11, 0x18, 0x58, 0xe0, 0x11, 0x1f, 0x64, 0xd2, 0x9c, 0x11, 0x11, 0x19, 0x58, 0xe0, 0x11, 0x1f, 0x64, 0xd2, 0x9c, 0x11, 0x1a, 0x58, 0x13, 0x11, 0x17, 0x58, 0x13, 0x11, 0x2, 0x8e, 0x69, 0x32, 0x6, 0x16, 0x1f, 0x28, 0x11, 0x28, 0x13, 0x11, 0x16, 0x11, 0x8e, 0x69, 0x28, 0x11, 0x19, 0x28, 0x13, 0x8, 0x20, 0x6a, 0x5e, 0x26, 0x16, 0x13, 0x2b, 0x11, 0x11, 0x8f, 0x25, 0x71, 0x8, 0xd2, 0x61, 0xd2, 0x81, 0x11, 0x20, 0x5f, 0x2d, 0x8, 0x8, 0x5a, 0x20, 0x6a, 0x5e, 0xc, 0x11, 0x17, 0x58, 0x13, 0x11, 0x11, 0x8e, 0x69, 0x32, 0x11, 0x2a];
-var YCK_DECRYPT_CONSTANTS = [[0x1, 0x0], [0x2, 0x10], [0x7, 0x2], [0xb, 0x0], [0xd, 0x0], [0x15, 0xf], [0x1c, 0xf], [0x20, 0xf], [0x25, 0x3ddb2819], [0x30, 0x1], [0x34, 0x8], [0x3a, 0x2], [0x3e, 0x10], [0x44, 0x3], [0x48, 0x18], [0x4d, 0x4], [0x51, 0x1], [0x5a, 0x0], [0x5b, 0x10], [0x61, 0x0], [0x67, 0x3], [0x6b, 0x8a5cb7], [0x6f, 0x0], [0x7d, 0xff], [0x83, 0x8a5cb7], [0x88, 0x1]];
+var YCK_DECRYPT_SUFFIX = [
+    0x7, 0x16, 0x1f, 0x28, 0x2, 0x8e, 0x69, 0x18, 0x62, 0x8d, 0x13, 0x16, 0x13, 0x16, 0x13, 0x2b, 0x2,
+    0x11, 0x95, 0x6, 0x11, 0x1f, 0x5f, 0x95, 0x61, 0x13, 0x6, 0x11, 0x1f, 0x5f, 0x6, 0x11, 0x1f, 0x5f,
+    0x95, 0x11, 0x61, 0x20, 0x58, 0x9e, 0x11, 0x11, 0xe0, 0x11, 0xd2, 0x9c, 0x11, 0x11, 0x17, 0x58, 0xe0,
+    0x11, 0x1e, 0x64, 0xd2, 0x9c, 0x11, 0x11, 0x18, 0x58, 0xe0, 0x11, 0x1f, 0x64, 0xd2, 0x9c, 0x11, 0x11,
+    0x19, 0x58, 0xe0, 0x11, 0x1f, 0x64, 0xd2, 0x9c, 0x11, 0x1a, 0x58, 0x13, 0x11, 0x17, 0x58, 0x13, 0x11,
+    0x2, 0x8e, 0x69, 0x32, 0x6, 0x16, 0x1f, 0x28, 0x11, 0x28, 0x13, 0x11, 0x16, 0x11, 0x8e, 0x69, 0x28,
+    0x11, 0x19, 0x28, 0x13, 0x8, 0x20, 0x6a, 0x5e, 0x26, 0x16, 0x13, 0x2b, 0x11, 0x11, 0x8f, 0x25, 0x71,
+    0x8, 0xd2, 0x61, 0xd2, 0x81, 0x11, 0x20, 0x5f, 0x2d, 0x8, 0x8, 0x5a, 0x20, 0x6a, 0x5e, 0xc, 0x11,
+    0x17, 0x58, 0x13, 0x11, 0x11, 0x8e, 0x69, 0x32, 0x11, 0x2a
+];
+var YCK_DECRYPT_CONSTANTS = [
+    [0x1, 0x0], [0x2, 0x10], [0x7, 0x2], [0xb, 0x0], [0xd, 0x0], [0x15, 0xf], [0x1c, 0xf], [0x20, 0xf],
+    [0x25, 0x3ddb2819], [0x30, 0x1], [0x34, 0x8], [0x3a, 0x2], [0x3e, 0x10], [0x44, 0x3], [0x48, 0x18],
+    [0x4d, 0x4], [0x51, 0x1], [0x5a, 0x0], [0x5b, 0x10], [0x61, 0x0], [0x67, 0x3], [0x6b, 0x8a5cb7],
+    [0x6f, 0x0], [0x7d, 0xff], [0x83, 0x8a5cb7], [0x88, 0x1]
+];
 
-// Start the target-specific workflow.
 function init() {
-    var directory = DEBUGGER.getOption("OUTDIR"), outfile = DEBUGGER.getOption("OUTFILE"), maximum = DEBUGGER.getOption("MAX_OUTPUT");
-    need(typeof directory === "string" && directory.length > 0 && filename(outfile), "OUTDIR and relative OUTFILE must be valid strings");
-    need(typeof maximum === "number" && maximum >= 0x100 && maximum <= 0x10000000 && Math.floor(maximum) === maximum,
-        "MAX_OUTPUT must be an integer from 0x100 through 0x10000000");
-    var image = DotNet.open(false), entryToken = DotNet.read(image.cli + 0x14, 4), i, j;
-    need(Math.floor(entryToken / 0x1000000) === 6 && entryToken % 0x1000000 > 0, "managed compressor entry missing");
+    var directory = DEBUGGER.getOption("OUTDIR"),
+        outfile = DEBUGGER.getOption("OUTFILE"),
+        maximum = DEBUGGER.getOption("MAX_OUTPUT");
+    need(
+        typeof directory === "string" && directory.length > 0 && filename(outfile),
+        "OUTDIR and relative OUTFILE must be valid strings"
+    );
+    need(
+        typeof maximum === "number" &&
+            maximum >= 0x100 &&
+            maximum <= 0x10000000 &&
+            Math.floor(maximum) === maximum,
+        "MAX_OUTPUT must be an integer from 0x100 through 0x10000000"
+    );
+    var image = DotNet.open(false),
+        entryToken = DotNet.read(image.cli + 0x14, 4),
+        i,
+        j;
+    need(
+        Math.floor(entryToken / 0x1000000) === 6 && entryToken % 0x1000000 > 0,
+        "managed compressor entry missing"
+    );
     var main = image.methods[entryToken % 0x1000000];
-    need(main != null && DotNet.stringIs(main.name, "Main") && DotNet.signature(main.sig, [0, 1, 8, 0x1d, 0x0e]),
-        "unsupported compressor entry signature");
-    var decryptMethod = null, seed = 0, words = 0, field = 0, signature = 0, calls = 0, loaders = 0;
+    need(
+        main != null &&
+            DotNet.stringIs(main.name, "Main") &&
+            DotNet.signature(main.sig, [0, 1, 8, 0x1d, 0x0e]),
+        "unsupported compressor entry signature"
+    );
+    var decryptMethod = null,
+        seed = 0,
+        words = 0,
+        field = 0,
+        signature = 0,
+        calls = 0,
+        loaders = 0;
     for (i = 0; i < main.il.length; i++) {
         var ins = main.il[i];
         if (ins.op === 0x28 && Math.floor(ins.value / 0x1000000) === 6) {
@@ -180,7 +303,8 @@ function init() {
             if (candidate != null && DotNet.stringIs(candidate.name, "Decrypt")) {
                 need(i > 0, "missing compressor seed");
                 seed = DotNet.integer(main, main.il[i - 1]) >>> 0;
-                decryptMethod = candidate; calls++;
+                decryptMethod = candidate;
+                calls++;
             }
         }
         if (ins.op === 0x8d && DotNet.typeRefIs(ins.value, "System", "UInt32")) {
@@ -188,34 +312,72 @@ function init() {
             words = DotNet.integer(main, main.il[i - 1]);
         }
         if (ins.op === 0xd0 && Math.floor(ins.value / 0x1000000) === 4) {
-            need(field === 0, "ambiguous encrypted payload field"); field = ins.value % 0x1000000;
+            need(field === 0, "ambiguous encrypted payload field");
+            field = ins.value % 0x1000000;
         }
-        if (ins.op === 0x6f && DotNet.memberIs(ins.value, "System.Reflection", "Module", "ResolveSignature")) {
+        if (
+            ins.op === 0x6f &&
+            DotNet.memberIs(ins.value, "System.Reflection", "Module", "ResolveSignature")
+        ) {
             need(i > 0 && signature === 0, "ambiguous compressor entry signature token");
             signature = DotNet.integer(main, main.il[i - 1]) >>> 0;
         }
-        if ((ins.op === 0x28 || ins.op === 0x6f) &&
-            (DotNet.memberIs(ins.value, "System.Reflection", "Assembly", "Load") || DotNet.memberIs(ins.value, "System.Reflection", "Assembly", "LoadModule"))) loaders++;
+        if (
+            (ins.op === 0x28 || ins.op === 0x6f) &&
+            (DotNet.memberIs(ins.value, "System.Reflection", "Assembly", "Load") ||
+                DotNet.memberIs(ins.value, "System.Reflection", "Assembly", "LoadModule"))
+        )
+            loaders++;
     }
-    need(calls === 1 && decryptMethod != null && loaders === 1 && words > 0 && words <= maximum / 4 &&
-        field > 0 && field <= image.rows[4] && Math.floor(signature / 0x1000000) === 0x11,
-        "unsupported compressor payload coordinates");
-    var blob = DotNet.blob(decryptMethod.sig), type = DotNet.compressed(blob.at + 3, blob.at + blob.size);
-    need(blob.size === type.size + 6 && DotNet.read(blob.at, 1) === 0 && DotNet.read(blob.at + 1, 1) === 2 &&
-        DotNet.read(blob.at + 2, 1) === 0x11 && DotNet.codedTypeRefIs(type.value, "System.Runtime.InteropServices", "GCHandle") &&
-        DotNet.read(blob.at + 3 + type.size, 1) === 0x1d && DotNet.read(blob.at + 4 + type.size, 1) === 9 &&
-        DotNet.read(blob.at + 5 + type.size, 1) === 9, "unsupported decrypt helper signature");
-    need(decryptMethod.il.length > DECRYPT_PREFIX.length + DECRYPT_SUFFIX.length && decryptMethod.il.length <= 0x10000,
-        "decrypt helper size outside supported bounds");
-    for (i = 0; i < DECRYPT_PREFIX.length; i++) need(normalizedOpcode(decryptMethod.il[i].op) === normalizedOpcode(DECRYPT_PREFIX[i]), "unsupported key expansion prefix");
-    need(DotNet.integer(decryptMethod, decryptMethod.il[0]) === 0x10 && DotNet.integer(decryptMethod, decryptMethod.il[3]) === 0x10 &&
-        DotNet.integer(decryptMethod, decryptMethod.il[0x0f]) === 0x143fc089 &&
-        DotNet.integer(decryptMethod, decryptMethod.il[0x1d]) === 0x444d56fb &&
-        DotNet.integer(decryptMethod, decryptMethod.il[0x27]) === 0x10, "unsupported key expansion constants");
+    need(
+        calls === 1 &&
+            decryptMethod != null &&
+            loaders === 1 &&
+            words > 0 &&
+            words <= maximum / 4 &&
+            field > 0 &&
+            field <= image.rows[4] &&
+            Math.floor(signature / 0x1000000) === 0x11,
+        "unsupported compressor payload coordinates"
+    );
+    var blob = DotNet.blob(decryptMethod.sig),
+        type = DotNet.compressed(blob.at + 3, blob.at + blob.size);
+    need(
+        blob.size === type.size + 6 &&
+            DotNet.read(blob.at, 1) === 0 &&
+            DotNet.read(blob.at + 1, 1) === 2 &&
+            DotNet.read(blob.at + 2, 1) === 0x11 &&
+            DotNet.codedTypeRefIs(type.value, "System.Runtime.InteropServices", "GCHandle") &&
+            DotNet.read(blob.at + 3 + type.size, 1) === 0x1d &&
+            DotNet.read(blob.at + 4 + type.size, 1) === 9 &&
+            DotNet.read(blob.at + 5 + type.size, 1) === 9,
+        "unsupported decrypt helper signature"
+    );
+    need(
+        decryptMethod.il.length > DECRYPT_PREFIX.length + DECRYPT_SUFFIX.length &&
+            decryptMethod.il.length <= 0x10000,
+        "decrypt helper size outside supported bounds"
+    );
+    for (i = 0; i < DECRYPT_PREFIX.length; i++)
+        need(
+            normalizedOpcode(decryptMethod.il[i].op) === normalizedOpcode(DECRYPT_PREFIX[i]),
+            "unsupported key expansion prefix"
+        );
+    need(
+        DotNet.integer(decryptMethod, decryptMethod.il[0]) === 0x10 &&
+            DotNet.integer(decryptMethod, decryptMethod.il[3]) === 0x10 &&
+            DotNet.integer(decryptMethod, decryptMethod.il[0x0f]) === 0x143fc089 &&
+            DotNet.integer(decryptMethod, decryptMethod.il[0x1d]) === 0x444d56fb &&
+            DotNet.integer(decryptMethod, decryptMethod.il[0x27]) === 0x10,
+        "unsupported key expansion constants"
+    );
     var end = 0;
     for (i = DECRYPT_PREFIX.length; i < decryptMethod.il.length; i++) {
         ins = decryptMethod.il[i];
-        if (ins.op === 0x28 && DotNet.memberIs(ins.value, "System", "Array", "Clear")) { end = i - 3; break; }
+        if (ins.op === 0x28 && DotNet.memberIs(ins.value, "System", "Array", "Clear")) {
+            end = i - 3;
+            break;
+        }
     }
     need(end > DECRYPT_PREFIX.length, "unsupported key derivation boundary");
     var constants = null;
@@ -224,15 +386,22 @@ function init() {
     need(constants != null, "unsupported decrypt feedback/decompression suffix");
     for (i = 0; i < constants.length; i++) {
         var fixed = constants[i];
-        need((DotNet.integer(decryptMethod, decryptMethod.il[end + fixed[0]]) >>> 0) === fixed[1], "unsupported decrypt feedback constant");
+        need(
+            DotNet.integer(decryptMethod, decryptMethod.il[end + fixed[0]]) >>> 0 === fixed[1],
+            "unsupported decrypt feedback constant"
+        );
     }
     var decompressor = null;
     for (i = end; i < decryptMethod.il.length; i++) {
         ins = decryptMethod.il[i];
         if (ins.op === 0x28 && Math.floor(ins.value / 0x1000000) === 6) {
             candidate = image.methods[ins.value % 0x1000000];
-            need(candidate != null && DotNet.stringIs(candidate.name, "Decompress") && decompressor == null,
-                "unsupported LZMA decompressor call");
+            need(
+                candidate != null &&
+                    DotNet.stringIs(candidate.name, "Decompress") &&
+                    decompressor == null,
+                "unsupported LZMA decompressor call"
+            );
             decompressor = candidate;
         }
     }
@@ -240,7 +409,8 @@ function init() {
     decryptMethod.compactHeader = false;
     for (i = 0; i < decompressor.il.length; i++) {
         ins = decompressor.il[i];
-        if (ins.op === 0x28 && DotNet.memberIs(ins.value, "System", "BitConverter", "ToInt32")) decryptMethod.compactHeader = true;
+        if (ins.op === 0x28 && DotNet.memberIs(ins.value, "System", "BitConverter", "ToInt32"))
+            decryptMethod.compactHeader = true;
     }
     var payload = 0;
     for (i = 1; i <= image.rows[0x1d]; i++) {
@@ -251,32 +421,61 @@ function init() {
         }
     }
     need(payload > 0 && (image.fields[field].flags & 0x100) !== 0, "encrypted FieldRVA payload missing");
-    var row = DotNet.row(0x11, signature % 0x1000000), keyBlob = DotNet.blob(DotNet.read(row, image.blobWidth));
+    var row = DotNet.row(0x11, signature % 0x1000000),
+        keyBlob = DotNet.blob(DotNet.read(row, image.blobWidth));
     need(keyBlob.size >= 4, "entry signature blob is truncated");
     var originalEntry = DotNet.read(keyBlob.at, 4);
     need(Math.floor(originalEntry / 0x1000000) === 6, "original entry is not a MethodDef");
-    var donor = Binary.copy(), recovered = decrypt(Binary.slice(payload, words * 4), seed, decryptMethod, end, maximum);
+    var donor = Binary.copy(),
+        recovered = decrypt(Binary.slice(payload, words * 4), seed, decryptMethod, end, maximum);
     recovered = recovered.toAssembly(donor, originalEntry);
     need(recovered != null, "cannot restore original assembly entry point");
     var identity = recovered.assemblyInfo();
     need(identity != null && identity.name.length > 0, "recovered main lacks an assembly identity");
-    var outputs = [{ name: outfile, data: recovered }], names = {};
+    var outputs = [{ name: outfile, data: recovered }],
+        names = {};
     names[outfile.toLowerCase()] = true;
-    var resources = DotNet.resources(), total = recovered.size();
+    var resources = DotNet.resources(),
+        total = recovered.size();
     need(resources.length <= 0x100, "too many embedded dependency resources");
     for (i = 0; i < resources.length; i++) {
         var resource = resources[i];
         if (resource.implementation !== 0) continue;
-        var encoded = base64(resource.name), dependencySeed = 0x6fff61;
-        for (j = 0; j < encoded.length; j++) dependencySeed = (multiply32(dependencySeed, 0x5e3f1f) + encoded[j]) >>> 0;
-        var dependency = decrypt(Binary.slice(resource.offset, resource.size), dependencySeed, decryptMethod, end, maximum);
+        var encoded = base64(resource.name),
+            dependencySeed = 0x6fff61;
+        for (j = 0; j < encoded.length; j++)
+            dependencySeed = (multiply32(dependencySeed, 0x5e3f1f) + encoded[j]) >>> 0;
+        var dependency = decrypt(
+            Binary.slice(resource.offset, resource.size),
+            dependencySeed,
+            decryptMethod,
+            end,
+            maximum
+        );
         var dependencyIdentity = dependency.assemblyInfo();
-        need(dependencyIdentity != null && filename(dependencyIdentity.name), "unsafe or absent dependency identity");
+        need(
+            dependencyIdentity != null && filename(dependencyIdentity.name),
+            "unsafe or absent dependency identity"
+        );
         var name = dependencyIdentity.name + ".dll";
-        need(!names[name.toLowerCase()], "duplicate output filename"); names[name.toLowerCase()] = true;
-        total += dependency.size(); need(total <= maximum, "combined recovered files exceed MAX_OUTPUT");
+        need(!names[name.toLowerCase()], "duplicate output filename");
+        names[name.toLowerCase()] = true;
+        total += dependency.size();
+        need(total <= maximum, "combined recovered files exceed MAX_OUTPUT");
         outputs.push({ name: name, data: dependency });
     }
-    for (i = 0; i < outputs.length; i++) need(outputs[i].data.saveTo(directory, outputs[i].name), "cannot save recovered file " + outputs[i].name);
-    DEBUGGER.log("wrote " + directory + "/" + outfile + ": recovered main and " + (outputs.length - 1) + " embedded dependencies without executing the loader");
+    for (i = 0; i < outputs.length; i++)
+        need(
+            outputs[i].data.saveTo(directory, outputs[i].name),
+            "cannot save recovered file " + outputs[i].name
+        );
+    DEBUGGER.log(
+        "wrote " +
+            directory +
+            "/" +
+            outfile +
+            ": recovered main and " +
+            (outputs.length - 1) +
+            " embedded dependencies without executing the loader"
+    );
 }

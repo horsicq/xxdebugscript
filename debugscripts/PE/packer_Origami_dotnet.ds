@@ -2,13 +2,16 @@
 /* Static inverse of the pinned Origami section/debug-data loader.
  * Uses the file-backed payload coordinates and the loader's actual entry-name
  * key. Does not execute pointer loader code or recover absent sidecar DLLs. */
-// Script metadata identifies this workflow to the host.
 function getScriptInfo() {
     return { name: "Origami .NET unpacker", version: "1.0.0" };
 }
 
 function getDescription() {
-    return "Recovers the original managed PE from supported Origami section or debug-data payloads by reversing entry-name XOR and raw Deflate; external dependencies remain external.";
+    return (
+        "Recovers the original managed PE from supported Origami section or debug-data " +
+        "payloads by reversing entry-name XOR and raw Deflate; external dependencies remain " +
+        "external."
+    );
 }
 
 function getDefaultOptions() {
@@ -19,19 +22,32 @@ function need(ok, message) {
     if (!ok) throw "Origami: " + message;
 }
 
-// Start the target-specific workflow.
 function init() {
-    var outfile = DEBUGGER.getOption("OUTFILE"), maximum = DEBUGGER.getOption("MAX_OUTPUT");
+    var outfile = DEBUGGER.getOption("OUTFILE"),
+        maximum = DEBUGGER.getOption("MAX_OUTPUT");
     need(typeof outfile === "string" && outfile.length > 0, "OUTFILE must be a nonempty string");
-    need(typeof maximum === "number" && maximum >= 0x100 && maximum <= 0x10000000 && Math.floor(maximum) === maximum,
-        "MAX_OUTPUT must be an integer from 0x100 through 0x10000000");
-    var image = DotNet.open(false), token = DotNet.read(image.cli + 0x14, 4);
+    need(
+        typeof maximum === "number" &&
+            maximum >= 0x100 &&
+            maximum <= 0x10000000 &&
+            Math.floor(maximum) === maximum,
+        "MAX_OUTPUT must be an integer from 0x100 through 0x10000000"
+    );
+    var image = DotNet.open(false),
+        token = DotNet.read(image.cli + 0x14, 4);
     need(Math.floor(token / 0x1000000) === 6 && token % 0x1000000 > 0, "managed entry point missing");
     var method = image.methods[token % 0x1000000];
-    need(method != null && method.owner > 0 && DotNet.stringIs(image.types[method.owner].name, "<Origami>") &&
-        DotNet.signature(method.sig, [0, 1, 1, 0x1d, 0x0e]) && method.length === 0xf7,
-        "unsupported Origami entry point");
-    var key = [], i, at = image.strHeap.at + method.name;
+    need(
+        method != null &&
+            method.owner > 0 &&
+            DotNet.stringIs(image.types[method.owner].name, "<Origami>") &&
+            DotNet.signature(method.sig, [0, 1, 1, 0x1d, 0x0e]) &&
+            method.length === 0xf7,
+        "unsupported Origami entry point"
+    );
+    var key = [],
+        i,
+        at = image.strHeap.at + method.name;
     need(method.name + 0x81 <= image.strHeap.size, "entry-name key exceeds string heap");
     for (i = 0; i < 0x80; i++) {
         var c = DotNet.read(at + i, 1);
@@ -39,24 +55,45 @@ function init() {
         key.push(c);
     }
     need(DotNet.read(at + 0x80, 1) === 0, "entry-name key must contain 0x80 characters");
-    var expected = [0x21, 0xe0, 0x0a, 0x20, 0x8d, 0x0b, 0xd0, 0x28, 0x6f, 0x6f, 0x6f, 0x0c, 0x07, 0x16, 0x8f, 0x13, 0x11, 0xe0, 0x13, 0x16, 0x13, 0x2b, 0x11, 0x11, 0x58, 0x06, 0x11, 0x58, 0x47, 0x08, 0x11, 0x08, 0x6f, 0x5d, 0x6f, 0x61, 0xd2, 0x52, 0x11, 0x17, 0x58, 0x13, 0x11, 0x07, 0x8e, 0x69, 0x32, 0x16, 0xe0, 0x13, 0x07, 0x73, 0x0d, 0x73, 0x13, 0x09, 0x16, 0x73, 0x13, 0x11, 0x11, 0x6f, 0x11, 0x6f, 0x28, 0x6f, 0x25, 0x2d, 0x26, 0x72, 0x73, 0x7a, 0x25, 0x6f, 0x8e, 0x69, 0x8d, 0x13, 0x11, 0x8e, 0x2c, 0x11, 0x16, 0x02, 0xa2, 0x14, 0x11, 0x6f, 0x26, 0xde, 0x11, 0x2c, 0x11, 0x6f, 0xdc, 0x11, 0x2c, 0x11, 0x6f, 0xdc, 0x09, 0x2c, 0x09, 0x6f, 0xdc, 0x2a];
+    var expected = [
+        0x21, 0xe0, 0x0a, 0x20, 0x8d, 0x0b, 0xd0, 0x28, 0x6f, 0x6f, 0x6f, 0x0c, 0x07, 0x16, 0x8f, 0x13,
+        0x11, 0xe0, 0x13, 0x16, 0x13, 0x2b, 0x11, 0x11, 0x58, 0x06, 0x11, 0x58, 0x47, 0x08, 0x11, 0x08,
+        0x6f, 0x5d, 0x6f, 0x61, 0xd2, 0x52, 0x11, 0x17, 0x58, 0x13, 0x11, 0x07, 0x8e, 0x69, 0x32, 0x16,
+        0xe0, 0x13, 0x07, 0x73, 0x0d, 0x73, 0x13, 0x09, 0x16, 0x73, 0x13, 0x11, 0x11, 0x6f, 0x11, 0x6f,
+        0x28, 0x6f, 0x25, 0x2d, 0x26, 0x72, 0x73, 0x7a, 0x25, 0x6f, 0x8e, 0x69, 0x8d, 0x13, 0x11, 0x8e,
+        0x2c, 0x11, 0x16, 0x02, 0xa2, 0x14, 0x11, 0x6f, 0x26, 0xde, 0x11, 0x2c, 0x11, 0x6f, 0xdc, 0x11,
+        0x2c, 0x11, 0x6f, 0xdc, 0x09, 0x2c, 0x09, 0x6f, 0xdc, 0x2a
+    ];
     need(method.il.length === expected.length, "unsupported loader instruction count");
-    for (i = 0; i < expected.length; i++) need(method.il[i].op === expected[i], "unsupported loader instruction sequence");
-    need(DotNet.typeRefIs(method.il[4].value, "System", "Byte") &&
-        DotNet.memberIs(method.il[0x39].value, "System.IO.Compression", "DeflateStream", ".ctor") &&
-        DotNet.memberIs(method.il[0x57].value, "System.Reflection", "MethodBase", "Invoke"),
-        "loader compression/reflection calls do not match");
-    var address = DotNet.read(method.code + 1, 8), length = DotNet.integer(method, method.il[3]);
-    var magic = DotNet.read(image.opt, 2), imageBase = DotNet.read(image.opt + (magic === 0x10b ? 0x1c : 0x18), magic === 0x10b ? 4 : 8);
-    need(address >= imageBase && address - imageBase <= 0xffffffff && length > 0 && length <= maximum,
-        "payload address/length exceeds bounds");
-    var offset = DotNet.rva(address - imageBase, length), data = Binary.slice(offset, length);
+    for (i = 0; i < expected.length; i++)
+        need(method.il[i].op === expected[i], "unsupported loader instruction sequence");
+    need(
+        DotNet.typeRefIs(method.il[4].value, "System", "Byte") &&
+            DotNet.memberIs(method.il[0x39].value, "System.IO.Compression", "DeflateStream", ".ctor") &&
+            DotNet.memberIs(method.il[0x57].value, "System.Reflection", "MethodBase", "Invoke"),
+        "loader compression/reflection calls do not match"
+    );
+    var address = DotNet.read(method.code + 1, 8),
+        length = DotNet.integer(method, method.il[3]);
+    var magic = DotNet.read(image.opt, 2),
+        imageBase = DotNet.read(image.opt + (magic === 0x10b ? 0x1c : 0x18), magic === 0x10b ? 4 : 8);
+    need(
+        address >= imageBase && address - imageBase <= 0xffffffff && length > 0 && length <= maximum,
+        "payload address/length exceeds bounds"
+    );
+    var offset = DotNet.rva(address - imageBase, length),
+        data = Binary.slice(offset, length);
     need(data != null, "cannot allocate encrypted payload");
-    for (i = 0; i < length; i++) need(data.write(i, data.read(i, 1) ^ key[i % key.length], 1), "cannot decrypt payload");
+    for (i = 0; i < length; i++)
+        need(data.write(i, data.read(i, 1) ^ key[i % key.length], 1), "cannot decrypt payload");
     var recovered = data.decompressDeflate(maximum);
     need(recovered != null && recovered.isPE(), "invalid or oversized deflated managed PE");
     var identity = recovered.assemblyInfo();
     need(identity != null && identity.name.length > 0, "recovered payload is not a managed assembly");
     need(recovered.save(outfile), "cannot save recovered PE");
-    DEBUGGER.log("wrote " + outfile + ": original Origami payload recovered; external DLLs are not embedded by this producer");
+    DEBUGGER.log(
+        "wrote " +
+            outfile +
+            ": original Origami payload recovered; external DLLs are not embedded by this producer"
+    );
 }

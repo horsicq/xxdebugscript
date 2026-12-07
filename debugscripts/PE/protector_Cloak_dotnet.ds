@@ -1,58 +1,178 @@
 // Author: hors <horsicq@gmail.com>
 /* Static inverse of a bounded Cloak profile. No CLR or input code execution.
  * Native DotNet supplies metadata, CIL and heap primitives. */
-var rows=[], methods=[], output=null;
-// Script metadata identifies this workflow to the host.
+var rows = [],
+    methods = [],
+    output = null;
 function getScriptInfo() {
     return { name: "Cloak .NET deobfuscator", version: "1.0.0" };
 }
 function getDescription() {
-    return "Restores integer constants from the tested Cloak Int Encryption source revisions (6a847254, d8cdb2a9 and 48d9b44c) by reversing pure lookup/XOR decoders; helpers and names are retained.";
+    return (
+        "Restores integer constants from the tested Cloak Int Encryption source revisions " +
+        "(6a847254, d8cdb2a9 and 48d9b44c) by reversing pure lookup/XOR decoders; helpers and " +
+        "names are retained."
+    );
 }
 function getDefaultOptions() {
     return 'OUTFILE="deobfuscated.dll";';
 }
-function need(ok, message) { if (!ok) throw "Cloak: " + message; }
+function need(ok, message) {
+    if (!ok) throw "Cloak: " + message;
+}
 function decoderProfile(m) {
-    need(!m.extra&&(m.flags&0x17)==0x11,"decoder must be a private static IL method");
-    var code=m.il,at=0,values={},count=0;
-    while(at+2<code.length){
-        need(at+8<code.length&&code[at].op==2&&code[at+2].op==0xfe01&&(code[at+3].op==0x2c||code[at+3].op==0x39)&&code[at+6].op==0x61&&code[at+7].op==0x2a&&code[at+8].op==0,"integer lookup decoder differs from profile");
-        var key=DotNet.integer(m,code[at+1]),left=DotNet.integer(m,code[at+4]),right=DotNet.integer(m,code[at+5]);
-        need(key!=null&&left!=null&&right!=null&&DotNet.branchTarget(m,code[at+3])==code[at+8].at,"invalid integer decoder branch/constants");
-        key=key>>>0;need(values[key]==null,"duplicate integer decoder key");values[key]=(left^right)>>>0;count++;at+=9;
+    need(!m.extra && (m.flags & 0x17) == 0x11, "decoder must be a private static IL method");
+    var code = m.il,
+        at = 0,
+        values = {},
+        count = 0;
+    while (at + 2 < code.length) {
+        need(
+            at + 8 < code.length &&
+                code[at].op == 2 &&
+                code[at + 2].op == 0xfe01 &&
+                (code[at + 3].op == 0x2c || code[at + 3].op == 0x39) &&
+                code[at + 6].op == 0x61 &&
+                code[at + 7].op == 0x2a &&
+                code[at + 8].op == 0,
+            "integer lookup decoder differs from profile"
+        );
+        var key = DotNet.integer(m, code[at + 1]),
+            left = DotNet.integer(m, code[at + 4]),
+            right = DotNet.integer(m, code[at + 5]);
+        need(
+            key != null &&
+                left != null &&
+                right != null &&
+                DotNet.branchTarget(m, code[at + 3]) == code[at + 8].at,
+            "invalid integer decoder branch/constants"
+        );
+        key = key >>> 0;
+        need(values[key] == null, "duplicate integer decoder key");
+        values[key] = (left ^ right) >>> 0;
+        count++;
+        at += 9;
     }
-    need(count>0&&count<=0x10000&&at+2==code.length&&code[at].op==0x16&&code[at+1].op==0x2a,"invalid integer decoder fallback");return {method:m,values:values,count:count};
+    need(
+        count > 0 &&
+            count <= 0x10000 &&
+            at + 2 == code.length &&
+            code[at].op == 0x16 &&
+            code[at + 1].op == 0x2a,
+        "invalid integer decoder fallback"
+    );
+    return { method: m, values: values, count: count };
 }
 function integerProfile() {
-    var decoders={},count=0,i=1,replacements=[];
-    while(i<=rows[6]){var m=methods[i],code=m.il;
-        if(DotNet.signature(m.sig,[0,1,8,8])&&code.length>=11&&code[0].op==2&&code[2].op==0xfe01&&(code[3].op==0x2c||code[3].op==0x39)){
-            decoders[0x06000000+i]=decoderProfile(m);count++;
-        }i++;
+    var decoders = {},
+        count = 0,
+        i = 1,
+        replacements = [];
+    while (i <= rows[6]) {
+        var m = methods[i],
+            code = m.il;
+        if (
+            DotNet.signature(m.sig, [0, 1, 8, 8]) &&
+            code.length >= 11 &&
+            code[0].op == 2 &&
+            code[2].op == 0xfe01 &&
+            (code[3].op == 0x2c || code[3].op == 0x39)
+        ) {
+            decoders[0x06000000 + i] = decoderProfile(m);
+            count++;
+        }
+        i++;
     }
-    need(count>0,"no supported Cloak integer decoder found");
-    i=1;while(i<=rows[6]){m=methods[i];var k=0;
-        while(k<m.il.length){var ins=m.il[k];
-            if((ins.op==0x27||ins.op==0x28||ins.op==0x6f||ins.op==0x73||ins.op==0xd0||ins.op==0xfe06||ins.op==0xfe07)&&Math.floor(ins.value/0x1000000)==6){var rid=ins.value%0x1000000;need(rid>0&&rid<=rows[6],"invalid method reference");}
-            if((ins.op==0x27||ins.op==0x28||ins.op==0x6f||ins.op==0x73||ins.op==0xd0||ins.op==0xfe06||ins.op==0xfe07)&&decoders[ins.value]!=null){
-                var decoder=decoders[ins.value];need(ins.op==0x28&&k>0&&m.owner==decoder.method.owner&&m.rid!=decoder.method.rid,"unsupported decoder reference");
-                var first=m.il[k-1],encoded=DotNet.integer(m,first);need(encoded!=null,"expected encoded integer before decoder call");
-                var value=decoder.values[encoded>>>0];need(value!=null,"unknown encoded integer key");var end=ins.at+ins.width;DotNet.safeSpan(m,first.at,end);need(end-first.at>=5,"integer replacement extent too short");
-                replacements.push({at:m.code+first.at,size:end-first.at,value:value});
-            }k++;
-        }i++;
+    need(count > 0, "no supported Cloak integer decoder found");
+    i = 1;
+    while (i <= rows[6]) {
+        m = methods[i];
+        var k = 0;
+        while (k < m.il.length) {
+            var ins = m.il[k];
+            if (
+                (ins.op == 0x27 ||
+                    ins.op == 0x28 ||
+                    ins.op == 0x6f ||
+                    ins.op == 0x73 ||
+                    ins.op == 0xd0 ||
+                    ins.op == 0xfe06 ||
+                    ins.op == 0xfe07) &&
+                Math.floor(ins.value / 0x1000000) == 6
+            ) {
+                var rid = ins.value % 0x1000000;
+                need(rid > 0 && rid <= rows[6], "invalid method reference");
+            }
+            if (
+                (ins.op == 0x27 ||
+                    ins.op == 0x28 ||
+                    ins.op == 0x6f ||
+                    ins.op == 0x73 ||
+                    ins.op == 0xd0 ||
+                    ins.op == 0xfe06 ||
+                    ins.op == 0xfe07) &&
+                decoders[ins.value] != null
+            ) {
+                var decoder = decoders[ins.value];
+                need(
+                    ins.op == 0x28 &&
+                        k > 0 &&
+                        m.owner == decoder.method.owner &&
+                        m.rid != decoder.method.rid,
+                    "unsupported decoder reference"
+                );
+                var first = m.il[k - 1],
+                    encoded = DotNet.integer(m, first);
+                need(encoded != null, "expected encoded integer before decoder call");
+                var value = decoder.values[encoded >>> 0];
+                need(value != null, "unknown encoded integer key");
+                var end = ins.at + ins.width;
+                DotNet.safeSpan(m, first.at, end);
+                need(end - first.at >= 5, "integer replacement extent too short");
+                replacements.push({ at: m.code + first.at, size: end - first.at, value: value });
+            }
+            k++;
+        }
+        i++;
     }
-    need(replacements.length>0,"no encoded integer calls found");return {decoders:count,replacements:replacements};
+    need(replacements.length > 0, "no encoded integer calls found");
+    return { decoders: count, replacements: replacements };
 }
-// Start the target-specific workflow.
 function init() {
-    var image=DotNet.open(true), i=0, m;
-    rows=image.rows;
-    methods=image.methods;
-    need(rows[0]==1&&rows[2]>0&&rows[6]>0,"missing managed code or encrypted fields");
-    var profile=integerProfile(),fixes=profile.replacements,outfile=DEBUGGER.getOption("OUTFILE");
-    need(typeof outfile=="string"&&outfile.length>0,"OUTFILE must be a nonempty string");output=Binary.copy();need(output!=null,"cannot allocate output");
-    i=0;while(i<fixes.length){var fix=fixes[i],j=5;need(output.write(fix.at,0x20,1)&&output.write(fix.at+1,fix.value,4),"cannot restore integer constant");while(j<fix.size){need(output.write(fix.at+j,0,1),"cannot clear integer call");j++;}i++;}
-    need(output.save(outfile),"cannot save output");DEBUGGER.log("wrote "+outfile+": restored "+fixes.length+" integer sites from "+profile.decoders+" decoders; unused helpers retained");
+    var image = DotNet.open(true),
+        i = 0,
+        m;
+    rows = image.rows;
+    methods = image.methods;
+    need(rows[0] == 1 && rows[2] > 0 && rows[6] > 0, "missing managed code or encrypted fields");
+    var profile = integerProfile(),
+        fixes = profile.replacements,
+        outfile = DEBUGGER.getOption("OUTFILE");
+    need(typeof outfile == "string" && outfile.length > 0, "OUTFILE must be a nonempty string");
+    output = Binary.copy();
+    need(output != null, "cannot allocate output");
+    i = 0;
+    while (i < fixes.length) {
+        var fix = fixes[i],
+            j = 5;
+        need(
+            output.write(fix.at, 0x20, 1) && output.write(fix.at + 1, fix.value, 4),
+            "cannot restore integer constant"
+        );
+        while (j < fix.size) {
+            need(output.write(fix.at + j, 0, 1), "cannot clear integer call");
+            j++;
+        }
+        i++;
+    }
+    need(output.save(outfile), "cannot save output");
+    DEBUGGER.log(
+        "wrote " +
+            outfile +
+            ": restored " +
+            fixes.length +
+            " integer sites from " +
+            profile.decoders +
+            " decoders; unused helpers retained"
+    );
 }

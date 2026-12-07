@@ -1,13 +1,16 @@
 // Author: hors <horsicq@gmail.com>
 /* Static inverse of TotalTechGeek DotNetCompressor's tested resource wrappers.
  * No CLR, reflection loader or input code is executed. */
-// Script metadata identifies this workflow to the host.
 function getScriptInfo() {
     return { name: "DotNetCompressor unpacker", version: "1.0.0" };
 }
 
 function getDescription() {
-    return "Extracts managed payloads from tested TotalTechGeek DotNetCompressor GZip, LZip, LZMA-Alone and nested wrappers. Already merged dependencies remain merged; the recovered entry point retains its original return value.";
+    return (
+        "Extracts managed payloads from tested TotalTechGeek DotNetCompressor GZip, LZip, " +
+        "LZMA-Alone and nested wrappers. Already merged dependencies remain merged; the " +
+        "recovered entry point retains its original return value."
+    );
 }
 
 function getDefaultOptions() {
@@ -19,9 +22,14 @@ function need(ok, message) {
 }
 
 function checkLoader() {
-    var image = DotNet.open(false), owner = 0, main = null;
+    var image = DotNet.open(false),
+        owner = 0,
+        main = null;
     for (var i = 1; i < image.types.length; i++) {
-        if (DotNet.stringIs(image.types[i].ns, "CompressedApp") && DotNet.stringIs(image.types[i].name, "Program")) {
+        if (
+            DotNet.stringIs(image.types[i].ns, "CompressedApp") &&
+            DotNet.stringIs(image.types[i].name, "Program")
+        ) {
             need(owner == 0, "ambiguous loader type");
             owner = i;
         }
@@ -29,27 +37,45 @@ function checkLoader() {
     need(owner != 0, "no supported CompressedApp.Program loader");
     for (i = 1; i < image.methods.length; i++) {
         var method = image.methods[i];
-        if (method.owner == owner && (method.flags & 0x10) && method.length &&
-            DotNet.stringIs(method.name, "Main") && DotNet.signature(method.sig, [0, 1, 1, 0x1d, 0x0e])) {
+        if (
+            method.owner == owner &&
+            method.flags & 0x10 &&
+            method.length &&
+            DotNet.stringIs(method.name, "Main") &&
+            DotNet.signature(method.sig, [0, 1, 1, 0x1d, 0x0e])
+        ) {
             need(main == null, "ambiguous Main");
             main = method;
         }
     }
-    need(main != null && main.il.length >= 6 && main.il[0].op == 0x72 &&
-        DotNet.userStringIs(main.il[0].value, "resource") && main.il[5].op == 0x72 &&
-        DotNet.userStringIs(main.il[5].value, "app"), "loader does not select the producer resource keys");
-    need(DotNet.read(image.cli + 0x14, 4) == 0x06000000 + main.rid, "entry point does not select loader Main");
+    need(
+        main != null &&
+            main.il.length >= 6 &&
+            main.il[0].op == 0x72 &&
+            DotNet.userStringIs(main.il[0].value, "resource") &&
+            main.il[5].op == 0x72 &&
+            DotNet.userStringIs(main.il[5].value, "app"),
+        "loader does not select the producer resource keys"
+    );
+    need(
+        DotNet.read(image.cli + 0x14, 4) == 0x06000000 + main.rid,
+        "entry point does not select loader Main"
+    );
 }
 
 function compressedApp(buffer, required) {
-    var resources = buffer.resources(), container = null;
+    var resources = buffer.resources(),
+        container = null;
     if (!buffer.isNetTypePresent("CompressedApp", "Program")) {
         need(!required, "payload does not contain the producer loader type");
         return null;
     }
     for (var i = 0; i < resources.length; i++) {
         if (resources[i].name == "resource.resources") {
-            need(container == null && resources[i].implementation == 0, "ambiguous or external resource container");
+            need(
+                container == null && resources[i].implementation == 0,
+                "ambiguous or external resource container"
+            );
             container = buffer.slice(resources[i].offset, resources[i].size);
         }
     }
@@ -57,10 +83,14 @@ function compressedApp(buffer, required) {
         need(!required, "missing resource.resources");
         return null;
     }
-    var entries = container.resourceEntries(), app = null;
+    var entries = container.resourceEntries(),
+        app = null;
     for (i = 0; i < entries.length; i++) {
         if (entries[i].name == "app") {
-            need(app == null && entries[i].type == 0x20, "ambiguous or non-byte-array application resource");
+            need(
+                app == null && entries[i].type == 0x20,
+                "ambiguous or non-byte-array application resource"
+            );
             app = container.slice(entries[i].offset, entries[i].size);
         }
     }
@@ -78,18 +108,26 @@ function decompress(payload, maximum) {
     return output;
 }
 
-// Start the target-specific workflow.
 function init() {
     var outfile = DEBUGGER.getOption("OUTFILE");
     var maximum = DEBUGGER.getOption("MAX_OUTPUT");
     var layers = DEBUGGER.getOption("MAX_LAYERS");
     need(typeof outfile == "string" && outfile.length > 0, "OUTFILE must be a nonempty string");
-    need(typeof maximum == "number" && maximum >= 0x100 && maximum <= 0x10000000 &&
-        Math.floor(maximum) == maximum, "MAX_OUTPUT must be an integer in 0x100..0x10000000");
-    need(typeof layers == "number" && layers >= 1 && layers <= 0x10 && Math.floor(layers) == layers,
-        "MAX_LAYERS must be an integer in 1..0x10");
+    need(
+        typeof maximum == "number" &&
+            maximum >= 0x100 &&
+            maximum <= 0x10000000 &&
+            Math.floor(maximum) == maximum,
+        "MAX_OUTPUT must be an integer in 0x100..0x10000000"
+    );
+    need(
+        typeof layers == "number" && layers >= 1 && layers <= 0x10 && Math.floor(layers) == layers,
+        "MAX_LAYERS must be an integer in 1..0x10"
+    );
     checkLoader();
-    var payload = compressedApp(Binary.copy(), true), output = null, count = 0;
+    var payload = compressedApp(Binary.copy(), true),
+        output = null,
+        count = 0;
     while (payload != null) {
         need(count < layers, "nested loader exceeds MAX_LAYERS");
         output = decompress(payload, maximum);
@@ -97,5 +135,7 @@ function init() {
         payload = compressedApp(output, false);
     }
     need(output != null && output.save(outfile), "cannot save unpacked executable");
-    DEBUGGER.log("wrote " + outfile + ": removed " + count + " compressed resource layers; payload bytes preserved");
+    DEBUGGER.log(
+        "wrote " + outfile + ": removed " + count + " compressed resource layers; payload bytes preserved"
+    );
 }

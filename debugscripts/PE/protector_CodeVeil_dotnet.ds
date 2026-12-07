@@ -2,155 +2,288 @@
 /* Static inverse of the verified CodeVeil 1.2 CV10 native wrapper.
  * Reverses its native method/header and resource transformations. The protected
  * entry, GetCORVersion, native JIT hooks and external CLR are not executed. */
-// Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "CodeVeil .NET static restorer", version:  "1.0.0" };
+    return { name: "CodeVeil .NET static restorer", version: "1.0.0" };
 }
 function getDescription() {
-    return "Restores the tested CodeVeil 1.2 CV10 hidden CLI header, tiny/fat CIL headers, per-RVA rolling-XOR method bodies, legacy EH sizes and XOR resources; rebuilds an ordinary CLR import/bootstrap with a HIGHLOW relocation. Preserves names, plaintext metadata heaps and unused native protector bytes.";
+    return (
+        "Restores the tested CodeVeil 1.2 CV10 hidden CLI header, tiny/fat CIL headers, " +
+        "per-RVA rolling-XOR method bodies, legacy EH sizes and XOR resources; rebuilds an " +
+        "ordinary CLR import/bootstrap with a HIGHLOW relocation. Preserves names, plaintext " +
+        "metadata heaps and unused native protector bytes."
+    );
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe"; MAX_IMAGE=0x10000000; MAX_METHOD=0x1000000;';
 }
-function need(ok, message) { if (!ok) throw "CodeVeil: " + message; }
-function put(bytes, at, value, width) { need(bytes.write(at, value, width), "output write failed"); }
+function need(ok, message) {
+    if (!ok) throw "CodeVeil: " + message;
+}
+function put(bytes, at, value, width) {
+    need(bytes.write(at, value, width), "output write failed");
+}
 function ascii(bytes, at, value) {
     for (var i = 0; i < value.length; i++) put(bytes, at + i, value.charCodeAt(i), 1);
     put(bytes, at + value.length, 0, 1);
 }
 function span(bytes, at, count) {
-    need(at >= 0 && count >= 0 && at <= bytes.size() && count <= bytes.size() - at, "file extent exceeds input");
+    need(
+        at >= 0 && count >= 0 && at <= bytes.size() && count <= bytes.size() - at,
+        "file extent exceeds input"
+    );
 }
-function rol(value, count) { count &= 0x1f; return count ? ((value << count) | (value >>> (0x20 - count))) >>> 0 : value >>> 0; }
-function signed32(value) { return value >= 0x80000000 ? value - 0x100000000 : value; }
+function rol(value, count) {
+    count &= 0x1f;
+    return count ? ((value << count) | (value >>> (0x20 - count))) >>> 0 : value >>> 0;
+}
+function signed32(value) {
+    return value >= 0x80000000 ? value - 0x100000000 : value;
+}
 function managedBootstrap(output, image, maximum) {
     need(image.rows[28] == 0, "native P/Invoke methods are unsupported in the CodeVeil profile");
-    var pe = output.read(0x3c, 4), opt = pe + 24, dirs = opt + 96;
-    var n = output.read(pe + 6, 2), table = opt + output.read(pe + 20, 2);
-    var fileAlign = image.fileAlign, sectionAlign = image.sectionAlign, end = 0, rawEnd = 0;
+    var pe = output.read(0x3c, 4),
+        opt = pe + 24,
+        dirs = opt + 96;
+    var n = output.read(pe + 6, 2),
+        table = opt + output.read(pe + 20, 2);
+    var fileAlign = image.fileAlign,
+        sectionAlign = image.sectionAlign,
+        end = 0,
+        rawEnd = 0;
     need(n > 0 && n <= 0x60, "invalid native section count");
     for (var i = 0; i < n; i++) {
-        var at = table + i * 40, size = output.read(at + 8, 4), rva = output.read(at + 12, 4);
-        var rawSize = output.read(at + 16, 4), rawStart = output.read(at + 20, 4);
+        var at = table + i * 40,
+            size = output.read(at + 8, 4),
+            rva = output.read(at + 12, 4);
+        var rawSize = output.read(at + 16, 4),
+            rawStart = output.read(at + 20, 4);
         span(output, rawStart, rawSize);
         var mapped = size > rawSize ? size : rawSize;
         need(rva <= maximum && mapped <= maximum - rva, "section image exceeds bound");
         if (rva + mapped > end) end = rva + mapped;
         if (rawStart + rawSize > rawEnd) rawEnd = rawStart + rawSize;
     }
-    var last = table + (n - 1) * 40, lastVa = output.read(last + 12, 4), lastRaw = output.read(last + 20, 4);
-    var oldRawSize = output.read(last + 16, 4), virtualSize = output.read(last + 8, 4);
-    need(rawEnd == output.size() && lastRaw + oldRawSize == rawEnd &&
-        lastVa + (virtualSize > oldRawSize ? virtualSize : oldRawSize) == end, "unsupported overlay or final section layout");
+    var last = table + (n - 1) * 40,
+        lastVa = output.read(last + 12, 4),
+        lastRaw = output.read(last + 20, 4);
+    var oldRawSize = output.read(last + 16, 4),
+        virtualSize = output.read(last + 8, 4);
+    need(
+        rawEnd == output.size() &&
+            lastRaw + oldRawSize == rawEnd &&
+            lastVa + (virtualSize > oldRawSize ? virtualSize : oldRawSize) == end,
+        "unsupported overlay or final section layout"
+    );
     var offset = DotNet.align(virtualSize > oldRawSize ? virtualSize : oldRawSize, 0x10);
-    var newRawSize = DotNet.align(offset + 0x100, fileAlign), va = lastVa + offset, raw = lastRaw + offset;
+    var newRawSize = DotNet.align(offset + 0x100, fileAlign),
+        va = lastVa + offset,
+        raw = lastRaw + offset;
     var amount = newRawSize - oldRawSize;
-    need(va <= maximum - 0x100 && lastRaw <= maximum - newRawSize && output.resize(lastRaw + newRawSize),
-        "CLR bootstrap exceeds MAX_IMAGE");
-    var base = output.read(opt + 28, 4); need(base <= 0xffffffff - va - 0x68, "CLR bootstrap VA overflows");
-    put(output, last + 8, offset + 0x100, 4); put(output, last + 16, newRawSize, 4);
+    need(
+        va <= maximum - 0x100 && lastRaw <= maximum - newRawSize && output.resize(lastRaw + newRawSize),
+        "CLR bootstrap exceeds MAX_IMAGE"
+    );
+    var base = output.read(opt + 28, 4);
+    need(base <= 0xffffffff - va - 0x68, "CLR bootstrap VA overflows");
+    put(output, last + 8, offset + 0x100, 4);
+    put(output, last + 16, newRawSize, 4);
     put(output, last + 36, ((output.read(last + 36, 4) | 0x20000020) & 0xfdffffff) >>> 0, 4);
-    put(output, raw, 0x25ff, 2); put(output, raw + 2, base + va + 0x68, 4);
-    put(output, raw + 0x20, va + 0x60, 4); put(output, raw + 0x2c, va + 0x90, 4); put(output, raw + 0x30, va + 0x68, 4);
-    put(output, raw + 0x60, va + 0x80, 4); put(output, raw + 0x68, va + 0x80, 4);
-    ascii(output, raw + 0x82, "_CorExeMain"); ascii(output, raw + 0x90, "mscoree.dll");
-    put(output, raw + 0xb0, va - va % 0x1000, 4); put(output, raw + 0xb4, 0x0c, 4);
-    put(output, raw + 0xb8, 0x3000 + (va + 2) % 0x1000, 2);
+    put(output, raw, 0x25ff, 2);
+    put(output, raw + 2, base + va + 0x68, 4);
+    put(output, raw + 0x20, va + 0x60, 4);
+    put(output, raw + 0x2c, va + 0x90, 4);
+    put(output, raw + 0x30, va + 0x68, 4);
+    put(output, raw + 0x60, va + 0x80, 4);
+    put(output, raw + 0x68, va + 0x80, 4);
+    ascii(output, raw + 0x82, "_CorExeMain");
+    ascii(output, raw + 0x90, "mscoree.dll");
+    put(output, raw + 0xb0, va - (va % 0x1000), 4);
+    put(output, raw + 0xb4, 0x0c, 4);
+    put(output, raw + 0xb8, 0x3000 + ((va + 2) % 0x1000), 2);
     put(output, pe + 22, output.read(pe + 22, 2) & 0xdffe, 2);
     put(output, opt + 4, output.read(opt + 4, 4) + amount, 4);
     put(output, opt + 8, output.read(opt + 8, 4) + amount, 4);
-    put(output, opt + 16, va, 4); put(output, opt + 56, DotNet.align(va + 0x100, sectionAlign), 4); put(output, opt + 64, 0, 4);
+    put(output, opt + 16, va, 4);
+    put(output, opt + 56, DotNet.align(va + 0x100, sectionAlign), 4);
+    put(output, opt + 64, 0, 4);
     var clear = [0, 3, 4, 6, 7, 8, 9, 10, 11, 13, 15];
     for (i = 0; i < clear.length; i++) put(output, dirs + clear[i] * 8, 0, 8);
-    put(output, dirs + 8, va + 0x20, 4); put(output, dirs + 12, 0x28, 4);
-    put(output, dirs + 5 * 8, va + 0xb0, 4); put(output, dirs + 5 * 8 + 4, 0x0c, 4);
-    put(output, dirs + 12 * 8, va + 0x68, 4); put(output, dirs + 12 * 8 + 4, 8, 4);
+    put(output, dirs + 8, va + 0x20, 4);
+    put(output, dirs + 12, 0x28, 4);
+    put(output, dirs + 5 * 8, va + 0xb0, 4);
+    put(output, dirs + 5 * 8 + 4, 0x0c, 4);
+    put(output, dirs + 12 * 8, va + 0x68, 4);
+    put(output, dirs + 12 * 8 + 4, 8, 4);
     put(output, image.cli + 16, output.read(image.cli + 16, 4) | 1, 4);
 }
 function canonicalExceptions(image, output, recovered, maximum) {
     var sections = 0;
     for (var i = 1; i <= image.rows[6]; i++) {
-        var m = image.methods[i]; if (!m.rva || !m.extra) continue;
-        var at = DotNet.rva(m.rva, 12), header = output.read(at, 2) >>> 12;
-        var extraRva = DotNet.align(m.rva + header * 4 + m.length, 4), extra = DotNet.rva(extraRva, 4);
-        need(DotNet.read(extra, 1) == 1 && DotNet.read(extra + 2, 2) == 0,
-            "only the verified single small EH-section profile is supported");
+        var m = image.methods[i];
+        if (!m.rva || !m.extra) continue;
+        var at = DotNet.rva(m.rva, 12),
+            header = output.read(at, 2) >>> 12;
+        var extraRva = DotNet.align(m.rva + header * 4 + m.length, 4),
+            extra = DotNet.rva(extraRva, 4);
+        need(
+            DotNet.read(extra, 1) == 1 && DotNet.read(extra + 2, 2) == 0,
+            "only the verified single small EH-section profile is supported"
+        );
         var bytes = DotNet.read(extra + 1, 1);
         need(bytes > 0 && bytes % 12 == 0 && bytes <= 0xf0, "invalid legacy exception-section size");
-        var total = bytes + 4; DotNet.rva(extraRva, total);
+        var total = bytes + 4;
+        DotNet.rva(extraRva, total);
         need(extraRva - m.rva <= maximum - total, "exception section exceeds MAX_METHOD");
-        var boundaries = {}; boundaries[m.length] = true;
+        var boundaries = {};
+        boundaries[m.length] = true;
         for (var j = 0; j < m.il.length; j++) boundaries[m.il[j].at] = true;
         for (j = 0; j < bytes / 12; j++) {
-            var clause = extra + 4 + j * 12, flags = DotNet.read(clause, 2);
-            var start = DotNet.read(clause + 2, 2), length = DotNet.read(clause + 4, 1);
-            var handler = DotNet.read(clause + 5, 2), handlerLength = DotNet.read(clause + 7, 1);
+            var clause = extra + 4 + j * 12,
+                flags = DotNet.read(clause, 2);
+            var start = DotNet.read(clause + 2, 2),
+                length = DotNet.read(clause + 4, 1);
+            var handler = DotNet.read(clause + 5, 2),
+                handlerLength = DotNet.read(clause + 7, 1);
             var token = DotNet.read(clause + 8, 4);
-            need((flags == 0 || flags == 1 || flags == 2 || flags == 4) && length > 0 && handlerLength > 0 &&
-                start < m.length && length <= m.length - start && handler < m.length && handlerLength <= m.length - handler &&
-                boundaries[start] && boundaries[start + length] && boundaries[handler] && boundaries[handler + handlerLength],
-                "invalid exception clause bounds or instruction boundaries");
+            need(
+                (flags == 0 || flags == 1 || flags == 2 || flags == 4) &&
+                    length > 0 &&
+                    handlerLength > 0 &&
+                    start < m.length &&
+                    length <= m.length - start &&
+                    handler < m.length &&
+                    handlerLength <= m.length - handler &&
+                    boundaries[start] &&
+                    boundaries[start + length] &&
+                    boundaries[handler] &&
+                    boundaries[handler + handlerLength],
+                "invalid exception clause bounds or instruction boundaries"
+            );
             if (flags == 1) need(token < handler && boundaries[token], "invalid exception filter offset");
             if (flags == 0) {
-                var table = Math.floor(token / 0x1000000), rid = token % 0x1000000;
-                need((table == 1 || table == 2 || table == 27) && rid > 0 && rid <= image.rows[table], "invalid exception class token");
+                var table = Math.floor(token / 0x1000000),
+                    rid = token % 0x1000000;
+                need(
+                    (table == 1 || table == 2 || table == 27) && rid > 0 && rid <= image.rows[table],
+                    "invalid exception class token"
+                );
             }
         }
         put(output, extra + 1, total, 1);
-        for (j = 0; j < recovered.length; j++) if (recovered[j].rva == m.rva) recovered[j].size = extraRva + total - m.rva;
+        for (j = 0; j < recovered.length; j++)
+            if (recovered[j].rva == m.rva) recovered[j].size = extraRva + total - m.rva;
         sections++;
     }
     return sections;
 }
-// Start the target-specific workflow.
 function init() {
-    var maximum = DEBUGGER.getOption("MAX_IMAGE"), methodLimit = DEBUGGER.getOption("MAX_METHOD"), outfile = DEBUGGER.getOption("OUTFILE");
-    need(typeof maximum == "number" && maximum == Math.floor(maximum) && maximum >= 0x1000 && maximum <= 0x10000000 &&
-        typeof methodLimit == "number" && methodLimit == Math.floor(methodLimit) && methodLimit > 0 && methodLimit <= maximum,
-        "invalid output bounds");
-    need(typeof outfile == "string" && outfile.length > 0 && Binary.size() <= maximum, "invalid output name or oversized input");
-    var output = Binary.copy(); need(output != null, "cannot copy input");
+    var maximum = DEBUGGER.getOption("MAX_IMAGE"),
+        methodLimit = DEBUGGER.getOption("MAX_METHOD"),
+        outfile = DEBUGGER.getOption("OUTFILE");
+    need(
+        typeof maximum == "number" &&
+            maximum == Math.floor(maximum) &&
+            maximum >= 0x1000 &&
+            maximum <= 0x10000000 &&
+            typeof methodLimit == "number" &&
+            methodLimit == Math.floor(methodLimit) &&
+            methodLimit > 0 &&
+            methodLimit <= maximum,
+        "invalid output bounds"
+    );
+    need(
+        typeof outfile == "string" && outfile.length > 0 && Binary.size() <= maximum,
+        "invalid output name or oversized input"
+    );
+    var output = Binary.copy();
+    need(output != null, "cannot copy input");
     need(output.size() >= 0x100 && output.read(0, 2) == 0x5a4d, "expected a PE image");
-    var pe = output.read(0x3c, 4); span(output, pe, 0xf8);
-    need(output.read(pe, 4) == 0x4550 && output.read(pe + 4, 2) == 0x14c && output.read(pe + 20, 2) >= 0xe0 &&
-        output.read(pe + 24, 2) == 0x10b, "only PE32 i386 CodeVeil images are supported");
-    var opt = pe + 24, dirs = opt + 96, table = opt + output.read(pe + 20, 2);
-    need(output.read(opt + 92, 4) == 0x10 && output.read(dirs + 14 * 8, 4) == 0 && output.read(dirs + 14 * 8 + 4, 4) == 0,
-        "expected the hidden CLI profile");
+    var pe = output.read(0x3c, 4);
+    span(output, pe, 0xf8);
+    need(
+        output.read(pe, 4) == 0x4550 &&
+            output.read(pe + 4, 2) == 0x14c &&
+            output.read(pe + 20, 2) >= 0xe0 &&
+            output.read(pe + 24, 2) == 0x10b,
+        "only PE32 i386 CodeVeil images are supported"
+    );
+    var opt = pe + 24,
+        dirs = opt + 96,
+        table = opt + output.read(pe + 20, 2);
+    need(
+        output.read(opt + 92, 4) == 0x10 &&
+            output.read(dirs + 14 * 8, 4) == 0 &&
+            output.read(dirs + 14 * 8 + 4, 4) == 0,
+        "expected the hidden CLI profile"
+    );
     span(output, table, 40);
-    var firstRva = output.read(table + 12, 4), firstRaw = output.read(table + 20, 4), cli = firstRaw + 8;
+    var firstRva = output.read(table + 12, 4),
+        firstRaw = output.read(table + 20, 4),
+        cli = firstRaw + 8;
     span(output, cli, 0x48);
-    need(output.read(cli, 4) == 0x48 && output.read(cli + 4, 4) == 0x50002 && output.read(cli + 16, 4) == 2,
-        "verified CLR2 header profile missing");
-    for (var i = 32; i < 0x48; i += 4) need(output.read(cli + i, 4) == 0, "unsupported native CLI directory");
-    put(output, dirs + 14 * 8, firstRva + 8, 4); put(output, dirs + 14 * 8 + 4, 0x48, 4);
-    var image = DotNet.openBufferMetadata(output), entry = DotNet.read(opt + 16, 4), entryAt = DotNet.rva(entry, 5);
+    need(
+        output.read(cli, 4) == 0x48 &&
+            output.read(cli + 4, 4) == 0x50002 &&
+            output.read(cli + 16, 4) == 2,
+        "verified CLR2 header profile missing"
+    );
+    for (var i = 32; i < 0x48; i += 4)
+        need(output.read(cli + i, 4) == 0, "unsupported native CLI directory");
+    put(output, dirs + 14 * 8, firstRva + 8, 4);
+    put(output, dirs + 14 * 8 + 4, 0x48, 4);
+    var image = DotNet.openBufferMetadata(output),
+        entry = DotNet.read(opt + 16, 4),
+        entryAt = DotNet.rva(entry, 5);
     need(DotNet.read(entryAt, 1) == 0xe9, "native entry jump profile missing");
     var nativeRva = entry + 5 + signed32(DotNet.read(entryAt + 1, 4));
     need(nativeRva > 0 && nativeRva <= 0xffffffff, "native entry jump overflows");
-    var nativeAt = DotNet.rva(nativeRva, 0x40), marker = [0x43,0x56,0x31,0x30,0x2d];
+    var nativeAt = DotNet.rva(nativeRva, 0x40),
+        marker = [0x43, 0x56, 0x31, 0x30, 0x2d];
     need(DotNet.read(nativeAt, 1) == 0xe9, "CV10 native bootstrap jump missing");
-    for (i = 0; i < marker.length; i++) need(DotNet.read(nativeAt + 0x18 + i, 1) == marker[i], "CodeVeil CV10 marker missing");
-    need(image.rows[0] == 1 && image.rows[32] == 1 && image.rows[28] == 0 && image.rows[6] > 0 && image.rows[6] <= 0x10000,
-        "unsupported managed metadata profile");
-    need(!(DotNet.read(DotNet.row(32, 1) + 0x0c, 4) & 1) && DotNet.read(dirs + 0x20, 4) == 0 && DotNet.read(dirs + 0x24, 4) == 0,
-        "signed, delay-signed or certificate-bearing input is unsupported");
-    var restored = 0, seen = {}, recovered = [];
+    for (i = 0; i < marker.length; i++)
+        need(DotNet.read(nativeAt + 0x18 + i, 1) == marker[i], "CodeVeil CV10 marker missing");
+    need(
+        image.rows[0] == 1 &&
+            image.rows[32] == 1 &&
+            image.rows[28] == 0 &&
+            image.rows[6] > 0 &&
+            image.rows[6] <= 0x10000,
+        "unsupported managed metadata profile"
+    );
+    need(
+        !(DotNet.read(DotNet.row(32, 1) + 0x0c, 4) & 1) &&
+            DotNet.read(dirs + 0x20, 4) == 0 &&
+            DotNet.read(dirs + 0x24, 4) == 0,
+        "signed, delay-signed or certificate-bearing input is unsupported"
+    );
+    var restored = 0,
+        seen = {},
+        recovered = [];
     for (i = 1; i <= image.rows[6]; i++) {
         var m = image.methods[i];
         if (!m.rva) continue;
-        need(!(m.impl & 7) && !(m.flags & 0x2000) && !seen[m.rva], "native or shared method bodies are unsupported");
-        var at = DotNet.rva(m.rva, 1), first = DotNet.read(at, 1), header = 1, size = 0;
+        need(
+            !(m.impl & 7) && !(m.flags & 0x2000) && !seen[m.rva],
+            "native or shared method bodies are unsupported"
+        );
+        var at = DotNet.rva(m.rva, 1),
+            first = DotNet.read(at, 1),
+            header = 1,
+            size = 0;
         seen[m.rva] = true;
         if (first & 1) {
-            first = ((first ^ 0xaa) & 0xfc) | 2; put(output, at, first, 1); size = first >>> 2;
+            first = ((first ^ 0xaa) & 0xfc) | 2;
+            put(output, at, first, 1);
+            size = first >>> 2;
         } else {
             DotNet.rva(m.rva, 12);
             put(output, at, ((first ^ 0xff) & 0xfc) | 3, 1);
             var second = DotNet.read(at + 1, 1) ^ 0x3f;
             need((second & 0x0f) == 0, "invalid protected fat-header flags");
-            header = second >>> 2; need(header >= 12 && header <= 60, "invalid protected fat-header size");
-            DotNet.rva(m.rva, header); put(output, at + 1, second, 1);
+            header = second >>> 2;
+            need(header >= 12 && header <= 60, "invalid protected fat-header size");
+            DotNet.rva(m.rva, header);
+            put(output, at + 1, second, 1);
             var byteKey = 0x95;
             for (var j = 2; j < header; j++) {
                 put(output, at + j, DotNet.read(at + j, 1) ^ byteKey, 1);
@@ -158,7 +291,10 @@ function init() {
             }
             size = output.read(at + 4, 4);
         }
-        need(size > 0 && size <= methodLimit && header <= methodLimit - size, "protected method exceeds MAX_METHOD");
+        need(
+            size > 0 && size <= methodLimit && header <= methodLimit - size,
+            "protected method exceeds MAX_METHOD"
+        );
         DotNet.rva(m.rva, header + size);
         var key = (m.rva ^ 0xaaaaaaaa) >>> 0;
         key = (rol(key, key & 0xff) ^ 0x95da95da) >>> 0;
@@ -168,26 +304,54 @@ function init() {
             put(output, at + header + j, encrypted ^ (key & 0xff), 1);
             key = (rol((key ^ encrypted) >>> 0, encrypted & 0x1f) | 9) >>> 0;
         }
-        recovered.push({ rva: m.rva, size: header + size }); restored++;
+        recovered.push({ rva: m.rva, size: header + size });
+        restored++;
     }
     need(restored > 0, "no method bodies recovered");
-    var resourcesRva = DotNet.read(image.cli + 24, 4), resourcesSize = DotNet.read(image.cli + 28, 4);
-    need(resourcesRva > 0 && resourcesSize > 0 && resourcesSize <= maximum, "protected resources missing");
+    var resourcesRva = DotNet.read(image.cli + 24, 4),
+        resourcesSize = DotNet.read(image.cli + 28, 4);
+    need(
+        resourcesRva > 0 && resourcesSize > 0 && resourcesSize <= maximum,
+        "protected resources missing"
+    );
     var resourcesAt = DotNet.rva(resourcesRva, resourcesSize);
-    for (i = 0; i < resourcesSize; i++) put(output, resourcesAt + i, DotNet.read(resourcesAt + i, 1) ^ 0xff, 1);
+    for (i = 0; i < resourcesSize; i++)
+        put(output, resourcesAt + i, DotNet.read(resourcesAt + i, 1) ^ 0xff, 1);
     image = DotNet.openBuffer(output);
     var exceptionSections = canonicalExceptions(image, output, recovered, methodLimit);
-    for (i = 0; i < recovered.length; i++) for (j = 0; j < recovered.length; j++) {
-        if (i != j) need(recovered[i].rva + recovered[i].size <= recovered[j].rva ||
-            recovered[i].rva >= recovered[j].rva + recovered[j].size, "recovered method bodies overlap");
-    }
+    for (i = 0; i < recovered.length; i++)
+        for (j = 0; j < recovered.length; j++) {
+            if (i != j)
+                need(
+                    recovered[i].rva + recovered[i].size <= recovered[j].rva ||
+                        recovered[i].rva >= recovered[j].rva + recovered[j].size,
+                    "recovered method bodies overlap"
+                );
+        }
     var resources = output.resources();
-    need(resources.length == image.rows[40] && resources.length > 0, "restored resource extents failed validation");
-    for (i = 0; i < resources.length; i++) need(resources[i].implementation == 0 && resources[i].size > 0, "unsupported linked or empty resource");
+    need(
+        resources.length == image.rows[40] && resources.length > 0,
+        "restored resource extents failed validation"
+    );
+    for (i = 0; i < resources.length; i++)
+        need(
+            resources[i].implementation == 0 && resources[i].size > 0,
+            "unsupported linked or empty resource"
+        );
     managedBootstrap(output, image, maximum);
     image = DotNet.openBuffer(output);
     var identity = output.assemblyInfo();
-    need(identity != null && (identity.flags & 1), "restored assembly is not IL-only");
+    need(identity != null && identity.flags & 1, "restored assembly is not IL-only");
     need(output.save(outfile), "cannot save restored executable");
-    DEBUGGER.log("wrote " + outfile + "; restored methods=" + restored + "; resource bytes decrypted=" + resourcesSize + "; canonical exception sections=" + exceptionSections + "; CLR bootstrap and relocation rebuilt");
+    DEBUGGER.log(
+        "wrote " +
+            outfile +
+            "; restored methods=" +
+            restored +
+            "; resource bytes decrypted=" +
+            resourcesSize +
+            "; canonical exception sections=" +
+            exceptionSections +
+            "; CLR bootstrap and relocation rebuilt"
+    );
 }

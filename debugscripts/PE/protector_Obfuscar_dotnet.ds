@@ -2,101 +2,330 @@
 /* Static inverse of the bounded Obfuscar UTF-8/XOR string-hiding profile.
  * No CLR, native target or decryption method is executed. Identifier renaming
  * is not reversed. Unreferenced helper methods and their data are retained. */
-var rows=[], methods=[], fields=[], memberRefs=[], output=null;
+var rows = [],
+    methods = [],
+    fields = [],
+    memberRefs = [],
+    output = null;
 function getScriptInfo() {
     return { name: "Obfuscar .NET string deobfuscator", version: "1.1.0" };
 }
 function getDescription() {
-    return "Statically restores the validated Obfuscar UTF-8/XOR string-hiding profile from historical 2.x and 3.0 prerelease producers as ldstr instructions in unsigned IL-only PE assemblies; preserves identifiers and unused helpers.";
+    return (
+        "Statically restores the validated Obfuscar UTF-8/XOR string-hiding profile from " +
+        "historical 2.x and 3.0 prerelease producers as ldstr instructions in unsigned IL-only " +
+        "PE assemblies; preserves identifiers and unused helpers."
+    );
 }
 function getDefaultOptions() {
     return 'OUTFILE="deobfuscated.dll";';
 }
-function need(ok, message) { if (!ok) throw "Obfuscar: " + message; }
+function need(ok, message) {
+    if (!ok) throw "Obfuscar: " + message;
+}
 function runtimeMembers(utf8Token, getToken, initToken) {
-    var b=DotNet.blob(memberRefs[utf8Token%0x1000000].sig);
-    need(b.size>=4 && DotNet.read(b.at,1)==0 && DotNet.read(b.at+1,1)==0 && DotNet.read(b.at+2,1)==0x12,"wrong UTF8 accessor signature");
-    var t=DotNet.compressed(b.at+3,b.at+b.size);
-    need(t.size+3==b.size && DotNet.codedTypeRefIs(t.value,"System.Text","Encoding"),"wrong UTF8 accessor type");
-    need(DotNet.signature(memberRefs[getToken%0x1000000].sig,[0x20,3,0x0e,0x1d,5,8,8]),"wrong GetString overload");
-    b=DotNet.blob(memberRefs[initToken%0x1000000].sig);
-    need(b.size>=6 && DotNet.read(b.at,1)==0 && DotNet.read(b.at+1,1)==2 && DotNet.read(b.at+2,1)==1 && DotNet.read(b.at+3,1)==0x12,"wrong InitializeArray signature");
-    t=DotNet.compressed(b.at+4,b.at+b.size); var next=b.at+4+t.size;
-    need(DotNet.codedTypeRefIs(t.value,"System","Array") && next<b.at+b.size,"wrong InitializeArray arguments");
+    var b = DotNet.blob(memberRefs[utf8Token % 0x1000000].sig);
+    need(
+        b.size >= 4 &&
+            DotNet.read(b.at, 1) == 0 &&
+            DotNet.read(b.at + 1, 1) == 0 &&
+            DotNet.read(b.at + 2, 1) == 0x12,
+        "wrong UTF8 accessor signature"
+    );
+    var t = DotNet.compressed(b.at + 3, b.at + b.size);
+    need(
+        t.size + 3 == b.size && DotNet.codedTypeRefIs(t.value, "System.Text", "Encoding"),
+        "wrong UTF8 accessor type"
+    );
+    need(
+        DotNet.signature(memberRefs[getToken % 0x1000000].sig, [0x20, 3, 0x0e, 0x1d, 5, 8, 8]),
+        "wrong GetString overload"
+    );
+    b = DotNet.blob(memberRefs[initToken % 0x1000000].sig);
+    need(
+        b.size >= 6 &&
+            DotNet.read(b.at, 1) == 0 &&
+            DotNet.read(b.at + 1, 1) == 2 &&
+            DotNet.read(b.at + 2, 1) == 1 &&
+            DotNet.read(b.at + 3, 1) == 0x12,
+        "wrong InitializeArray signature"
+    );
+    t = DotNet.compressed(b.at + 4, b.at + b.size);
+    var next = b.at + 4 + t.size;
+    need(
+        DotNet.codedTypeRefIs(t.value, "System", "Array") && next < b.at + b.size,
+        "wrong InitializeArray arguments"
+    );
     // Historical framework releases imported the handle argument as native int.
     // Accept that exact legacy signature as well as the current value type.
-    if(DotNet.read(next,1)==0x18) { need(next+1==b.at+b.size,"wrong legacy InitializeArray argument"); return; }
-    need(DotNet.read(next,1)==0x11,"wrong InitializeArray handle type");
-    t=DotNet.compressed(next+1,b.at+b.size);
-    need(next+1+t.size==b.at+b.size && DotNet.codedTypeRefIs(t.value,"System","RuntimeFieldHandle"),"wrong RuntimeFieldHandle argument");
+    if (DotNet.read(next, 1) == 0x18) {
+        need(next + 1 == b.at + b.size, "wrong legacy InitializeArray argument");
+        return;
+    }
+    need(DotNet.read(next, 1) == 0x11, "wrong InitializeArray handle type");
+    t = DotNet.compressed(next + 1, b.at + b.size);
+    need(
+        next + 1 + t.size == b.at + b.size &&
+            DotNet.codedTypeRefIs(t.value, "System", "RuntimeFieldHandle"),
+        "wrong RuntimeFieldHandle argument"
+    );
 }
 function hiddenProfile() {
-    var worker=null, i=1;
-    var workerShape=[0x28,-1,-1,-1,-1,0x7e,-1,-1,-1,-1,3,4,0x6f,-1,-1,-1,-1,0x0a,0x7e,-1,-1,-1,-1,2,6,0xa2,6,0x2a];
-    while(i<=rows[6]) { var m=methods[i]; if(DotNet.signature(m.sig,[0,3,0x0e,8,8,8]) && (m.flags&0x10) && DotNet.match(m,workerShape)) { need(worker==null,"multiple string-helper groups are unsupported"); worker=m; } i++; }
-    need(worker!=null && !worker.extra,"supported string decoder not found");
-    need(DotNet.memberIs(DotNet.codeRead(worker,1,4),"System.Text","Encoding","get_UTF8") && DotNet.memberIs(DotNet.codeRead(worker,13,4),"System.Text","Encoding","GetString"),"decoder calls do not match UTF-8 profile");
-    var dataToken=DotNet.codeRead(worker,6,4), cacheToken=DotNet.codeRead(worker,19,4), dataRid=DotNet.fieldToken(dataToken), cacheRid=DotNet.fieldToken(cacheToken);
-    need(fields[dataRid].owner==worker.owner && fields[cacheRid].owner==worker.owner && (fields[dataRid].flags&0x10) && (fields[cacheRid].flags&0x10) && DotNet.signature(fields[dataRid].sig,[6,0x1d,5]) && DotNet.signature(fields[cacheRid].sig,[6,0x1d,0x0e]),"invalid decoder fields");
-    var ctor=null, getters=[], getterCount=0; i=1;
-    while(i<=rows[6]) {
-        m=methods[i];
-        if(m.owner==worker.owner && m!=worker) {
-            if(DotNet.stringIs(m.name,".cctor")) { need(ctor==null,"duplicate decoder initializer"); ctor=m; }
-            else {
-                var getterShape=[0x7e,-1,-1,-1,-1,0x20,-1,-1,-1,-1,0x9a,0x25,0x2d,0x15,0x26,0x20,-1,-1,-1,-1,0x20,-1,-1,-1,-1,0x20,-1,-1,-1,-1,0x28,-1,-1,-1,-1,0x2a];
-                need((m.flags&0x10) && !m.extra && DotNet.signature(m.sig,[0,0,0x0e]) && DotNet.match(m,getterShape),"unexpected method in string-helper type");
-                need(DotNet.codeRead(m,1,4)==cacheToken && DotNet.codeRead(m,31,4)==0x6000000+worker.rid,"getter references unexpected helper");
-                var index=DotNet.codeRead(m,6,4); need(index==DotNet.codeRead(m,16,4) && index<0x10000 && getters[index]==null,"invalid getter cache index");
-                getters[index]={method:m,start:DotNet.codeRead(m,21,4),length:DotNet.codeRead(m,26,4)}; getterCount++;
+    var worker = null,
+        i = 1;
+    var workerShape = [
+        0x28, -1, -1, -1, -1, 0x7e, -1, -1, -1, -1, 3, 4, 0x6f, -1, -1, -1, -1, 0x0a, 0x7e, -1, -1, -1,
+        -1, 2, 6, 0xa2, 6, 0x2a
+    ];
+    while (i <= rows[6]) {
+        var m = methods[i];
+        if (
+            DotNet.signature(m.sig, [0, 3, 0x0e, 8, 8, 8]) &&
+            m.flags & 0x10 &&
+            DotNet.match(m, workerShape)
+        ) {
+            need(worker == null, "multiple string-helper groups are unsupported");
+            worker = m;
+        }
+        i++;
+    }
+    need(worker != null && !worker.extra, "supported string decoder not found");
+    need(
+        DotNet.memberIs(DotNet.codeRead(worker, 1, 4), "System.Text", "Encoding", "get_UTF8") &&
+            DotNet.memberIs(DotNet.codeRead(worker, 13, 4), "System.Text", "Encoding", "GetString"),
+        "decoder calls do not match UTF-8 profile"
+    );
+    var dataToken = DotNet.codeRead(worker, 6, 4),
+        cacheToken = DotNet.codeRead(worker, 19, 4),
+        dataRid = DotNet.fieldToken(dataToken),
+        cacheRid = DotNet.fieldToken(cacheToken);
+    need(
+        fields[dataRid].owner == worker.owner &&
+            fields[cacheRid].owner == worker.owner &&
+            fields[dataRid].flags & 0x10 &&
+            fields[cacheRid].flags & 0x10 &&
+            DotNet.signature(fields[dataRid].sig, [6, 0x1d, 5]) &&
+            DotNet.signature(fields[cacheRid].sig, [6, 0x1d, 0x0e]),
+        "invalid decoder fields"
+    );
+    var ctor = null,
+        getters = [],
+        getterCount = 0;
+    i = 1;
+    while (i <= rows[6]) {
+        m = methods[i];
+        if (m.owner == worker.owner && m != worker) {
+            if (DotNet.stringIs(m.name, ".cctor")) {
+                need(ctor == null, "duplicate decoder initializer");
+                ctor = m;
+            } else {
+                var getterShape = [
+                    0x7e, -1, -1, -1, -1, 0x20, -1, -1, -1, -1, 0x9a, 0x25, 0x2d, 0x15, 0x26, 0x20, -1,
+                    -1, -1, -1, 0x20, -1, -1, -1, -1, 0x20, -1, -1, -1, -1, 0x28, -1, -1, -1, -1, 0x2a
+                ];
+                need(
+                    m.flags & 0x10 &&
+                        !m.extra &&
+                        DotNet.signature(m.sig, [0, 0, 0x0e]) &&
+                        DotNet.match(m, getterShape),
+                    "unexpected method in string-helper type"
+                );
+                need(
+                    DotNet.codeRead(m, 1, 4) == cacheToken &&
+                        DotNet.codeRead(m, 31, 4) == 0x6000000 + worker.rid,
+                    "getter references unexpected helper"
+                );
+                var index = DotNet.codeRead(m, 6, 4);
+                need(
+                    index == DotNet.codeRead(m, 16, 4) && index < 0x10000 && getters[index] == null,
+                    "invalid getter cache index"
+                );
+                getters[index] = {
+                    method: m,
+                    start: DotNet.codeRead(m, 21, 4),
+                    length: DotNet.codeRead(m, 26, 4)
+                };
+                getterCount++;
             }
         }
         i++;
     }
-    need(ctor!=null && !ctor.extra && DotNet.signature(ctor.sig,[0,0,1]) && (ctor.flags&0x10),"decoder initializer missing");
-    var ctorShape=[0x20,-1,-1,-1,-1,0x8d,-1,-1,-1,-1,0x80,-1,-1,-1,-1,0x20,-1,-1,-1,-1,0x8d,-1,-1,-1,-1,0x25,0xd0,-1,-1,-1,-1,0x28,-1,-1,-1,-1,0x80,-1,-1,-1,-1,0x16,0x0a,0x2b,0x1b,0x7e,-1,-1,-1,-1,6,0x7e,-1,-1,-1,-1,6,0x91,6,0x61,0x20,0xaa,0,0,0,0x61,0xd2,0x9c,6,0x17,0x58,0x0a,6,0x7e,-1,-1,-1,-1,0x8e,0x69,0xfe,4,0x3a,0xd6,0xff,0xff,0xff,0x2a];
-    need(DotNet.match(ctor,ctorShape),"initializer is not the supported XOR loop");
-    need(DotNet.codeRead(ctor,1,4)==getterCount && getterCount>0,"getter count differs from initializer");
-    need(DotNet.typeRefIs(DotNet.codeRead(ctor,6,4),"System","String") && DotNet.typeRefIs(DotNet.codeRead(ctor,21,4),"System","Byte"),"wrong initializer array types");
-    need(DotNet.memberIs(DotNet.codeRead(ctor,32,4),"System.Runtime.CompilerServices","RuntimeHelpers","InitializeArray"),"unexpected data initializer");
-    runtimeMembers(DotNet.codeRead(worker,1,4),DotNet.codeRead(worker,13,4),DotNet.codeRead(ctor,32,4));
-    need(DotNet.codeRead(ctor,11,4)==cacheToken && DotNet.codeRead(ctor,37,4)==dataToken && DotNet.codeRead(ctor,46,4)==dataToken && DotNet.codeRead(ctor,52,4)==dataToken && DotNet.codeRead(ctor,74,4)==dataToken,"initializer fields differ from decoder");
-    var constantRid=DotNet.fieldToken(DotNet.codeRead(ctor,27,4)), length=DotNet.codeRead(ctor,16,4);
-    need(length<=0x1000000 && fields[constantRid].owner==worker.owner && (fields[constantRid].flags&0x100) && (fields[constantRid].flags&0x10),"invalid encrypted field");
-    var constantBlob=DotNet.blob(fields[constantRid].sig); need(constantBlob.size>=3 && DotNet.read(constantBlob.at,1)==6 && DotNet.read(constantBlob.at+1,1)==0x11,"encrypted field must be a value type");
-    var ct=DotNet.compressed(constantBlob.at+2,constantBlob.at+constantBlob.size); need(ct.size+2==constantBlob.size && (ct.value&3)==0,"encrypted field type is unsupported");
-    var layoutType=Math.floor(ct.value/4), fieldRva=0, layoutSize=-1; i=1;
-    while(i<=rows[29]) { var at=DotNet.row(29,i); if(DotNet.read(at+4,DotNet.idx(4))==constantRid) { need(!fieldRva,"duplicate FieldRVA"); fieldRva=DotNet.read(at,4); } i++; }
-    i=1; while(i<=rows[15]) { at=DotNet.row(15,i); if(DotNet.read(at+6,DotNet.idx(2))==layoutType) { need(layoutSize<0 && DotNet.read(at,2)==1,"ambiguous encrypted-data layout"); layoutSize=DotNet.read(at+2,4); } i++; }
-    need(fieldRva && layoutSize==length,"encrypted data length differs from ClassLayout");
-    var encrypted=DotNet.rva(fieldRva,length), bytes=[], cursor=0; i=0;
-    while(i<length) { bytes.push(DotNet.read(encrypted+i,1) ^ (i&0xff) ^ 0xaa); i++; }
-    i=0; while(i<getterCount) { need(getters[i]!=null && getters[i].start==cursor && getters[i].length<=length-cursor,"invalid or overlapping string extent"); cursor+=getters[i].length; i++; }
-    need(cursor==length,"string getters do not cover encrypted data");
-    return {worker:worker,ctor:ctor,getters:getters,count:getterCount,bytes:bytes};
+    need(
+        ctor != null && !ctor.extra && DotNet.signature(ctor.sig, [0, 0, 1]) && ctor.flags & 0x10,
+        "decoder initializer missing"
+    );
+    var ctorShape = [
+        0x20, -1, -1, -1, -1, 0x8d, -1, -1, -1, -1, 0x80, -1, -1, -1, -1, 0x20, -1, -1, -1, -1, 0x8d, -1,
+        -1, -1, -1, 0x25, 0xd0, -1, -1, -1, -1, 0x28, -1, -1, -1, -1, 0x80, -1, -1, -1, -1, 0x16, 0x0a,
+        0x2b, 0x1b, 0x7e, -1, -1, -1, -1, 6, 0x7e, -1, -1, -1, -1, 6, 0x91, 6, 0x61, 0x20, 0xaa, 0, 0, 0,
+        0x61, 0xd2, 0x9c, 6, 0x17, 0x58, 0x0a, 6, 0x7e, -1, -1, -1, -1, 0x8e, 0x69, 0xfe, 4, 0x3a, 0xd6,
+        0xff, 0xff, 0xff, 0x2a
+    ];
+    need(DotNet.match(ctor, ctorShape), "initializer is not the supported XOR loop");
+    need(
+        DotNet.codeRead(ctor, 1, 4) == getterCount && getterCount > 0,
+        "getter count differs from initializer"
+    );
+    need(
+        DotNet.typeRefIs(DotNet.codeRead(ctor, 6, 4), "System", "String") &&
+            DotNet.typeRefIs(DotNet.codeRead(ctor, 21, 4), "System", "Byte"),
+        "wrong initializer array types"
+    );
+    need(
+        DotNet.memberIs(
+            DotNet.codeRead(ctor, 32, 4),
+            "System.Runtime.CompilerServices",
+            "RuntimeHelpers",
+            "InitializeArray"
+        ),
+        "unexpected data initializer"
+    );
+    runtimeMembers(
+        DotNet.codeRead(worker, 1, 4),
+        DotNet.codeRead(worker, 13, 4),
+        DotNet.codeRead(ctor, 32, 4)
+    );
+    need(
+        DotNet.codeRead(ctor, 11, 4) == cacheToken &&
+            DotNet.codeRead(ctor, 37, 4) == dataToken &&
+            DotNet.codeRead(ctor, 46, 4) == dataToken &&
+            DotNet.codeRead(ctor, 52, 4) == dataToken &&
+            DotNet.codeRead(ctor, 74, 4) == dataToken,
+        "initializer fields differ from decoder"
+    );
+    var constantRid = DotNet.fieldToken(DotNet.codeRead(ctor, 27, 4)),
+        length = DotNet.codeRead(ctor, 16, 4);
+    need(
+        length <= 0x1000000 &&
+            fields[constantRid].owner == worker.owner &&
+            fields[constantRid].flags & 0x100 &&
+            fields[constantRid].flags & 0x10,
+        "invalid encrypted field"
+    );
+    var constantBlob = DotNet.blob(fields[constantRid].sig);
+    need(
+        constantBlob.size >= 3 &&
+            DotNet.read(constantBlob.at, 1) == 6 &&
+            DotNet.read(constantBlob.at + 1, 1) == 0x11,
+        "encrypted field must be a value type"
+    );
+    var ct = DotNet.compressed(constantBlob.at + 2, constantBlob.at + constantBlob.size);
+    need(ct.size + 2 == constantBlob.size && (ct.value & 3) == 0, "encrypted field type is unsupported");
+    var layoutType = Math.floor(ct.value / 4),
+        fieldRva = 0,
+        layoutSize = -1;
+    i = 1;
+    while (i <= rows[29]) {
+        var at = DotNet.row(29, i);
+        if (DotNet.read(at + 4, DotNet.idx(4)) == constantRid) {
+            need(!fieldRva, "duplicate FieldRVA");
+            fieldRva = DotNet.read(at, 4);
+        }
+        i++;
+    }
+    i = 1;
+    while (i <= rows[15]) {
+        at = DotNet.row(15, i);
+        if (DotNet.read(at + 6, DotNet.idx(2)) == layoutType) {
+            need(layoutSize < 0 && DotNet.read(at, 2) == 1, "ambiguous encrypted-data layout");
+            layoutSize = DotNet.read(at + 2, 4);
+        }
+        i++;
+    }
+    need(fieldRva && layoutSize == length, "encrypted data length differs from ClassLayout");
+    var encrypted = DotNet.rva(fieldRva, length),
+        bytes = [],
+        cursor = 0;
+    i = 0;
+    while (i < length) {
+        bytes.push(DotNet.read(encrypted + i, 1) ^ (i & 0xff) ^ 0xaa);
+        i++;
+    }
+    i = 0;
+    while (i < getterCount) {
+        need(
+            getters[i] != null && getters[i].start == cursor && getters[i].length <= length - cursor,
+            "invalid or overlapping string extent"
+        );
+        cursor += getters[i].length;
+        i++;
+    }
+    need(cursor == length, "string getters do not cover encrypted data");
+    return { worker: worker, ctor: ctor, getters: getters, count: getterCount, bytes: bytes };
 }
-// Start the target-specific workflow.
 function init() {
-    var image=DotNet.open(true,true), i=0, m;
-    rows=image.rows;
-    methods=image.methods;
-    fields=image.fields;
-    memberRefs=image.memberRefs;
-    need(rows[0]==1&&rows[2]>0&&rows[6]>0&&rows[29]>0,"missing managed code or encrypted fields");
-    var profile=hiddenProfile(), pool=DotNet.userStringPool(), replacements=[], tokens=[], k=0;
-    i=0; while(i<profile.count) { var getter=profile.getters[i]; tokens[getter.method.rid]=DotNet.appendString(pool,DotNet.utf16(profile.bytes,getter.start,getter.length)); i++; }
-    i=1; while(i<=rows[6]) {
-        m=methods[i]; k=0;
-        while(k<m.il.length) { var ins=m.il[k], target=ins.value%0x1000000;
-            if((ins.op==0x27||ins.op==0x28||ins.op==0x6f||ins.op==0x73||ins.op==0xd0||ins.op==0xfe06||ins.op==0xfe07)&&Math.floor(ins.value/0x1000000)==6&&tokens[target]!=null) { need(ins.op==0x28&&ins.width==5,"getter address/reference is unsupported"); replacements.push({at:m.code+ins.at,token:tokens[target]}); }
+    var image = DotNet.open(true, true),
+        i = 0,
+        m;
+    rows = image.rows;
+    methods = image.methods;
+    fields = image.fields;
+    memberRefs = image.memberRefs;
+    need(
+        rows[0] == 1 && rows[2] > 0 && rows[6] > 0 && rows[29] > 0,
+        "missing managed code or encrypted fields"
+    );
+    var profile = hiddenProfile(),
+        pool = DotNet.userStringPool(),
+        replacements = [],
+        tokens = [],
+        k = 0;
+    i = 0;
+    while (i < profile.count) {
+        var getter = profile.getters[i];
+        tokens[getter.method.rid] = DotNet.appendString(
+            pool,
+            DotNet.utf16(profile.bytes, getter.start, getter.length)
+        );
+        i++;
+    }
+    i = 1;
+    while (i <= rows[6]) {
+        m = methods[i];
+        k = 0;
+        while (k < m.il.length) {
+            var ins = m.il[k],
+                target = ins.value % 0x1000000;
+            if (
+                (ins.op == 0x27 ||
+                    ins.op == 0x28 ||
+                    ins.op == 0x6f ||
+                    ins.op == 0x73 ||
+                    ins.op == 0xd0 ||
+                    ins.op == 0xfe06 ||
+                    ins.op == 0xfe07) &&
+                Math.floor(ins.value / 0x1000000) == 6 &&
+                tokens[target] != null
+            ) {
+                need(ins.op == 0x28 && ins.width == 5, "getter address/reference is unsupported");
+                replacements.push({ at: m.code + ins.at, token: tokens[target] });
+            }
             k++;
         }
         i++;
     }
-    need(replacements.length>0,"no protected string calls found");
-    var outfile=DEBUGGER.getOption("OUTFILE"); need(typeof outfile=="string"&&outfile.length>0,"OUTFILE must be a nonempty string");
-    output=DotNet.rebuildUserStrings(pool); need(output!=null,"cannot rebuild user-string metadata");
-    i=0; while(i<replacements.length) { need(output.write(replacements[i].at,0x72,1)&&output.write(replacements[i].at+1,replacements[i].token,4),"cannot restore ldstr"); i++; }
-    need(output.save(outfile),"cannot save deobfuscated assembly");
-    DEBUGGER.log("wrote "+outfile+": restored "+profile.count+" strings at "+replacements.length+" call sites; unused helpers retained");
+    need(replacements.length > 0, "no protected string calls found");
+    var outfile = DEBUGGER.getOption("OUTFILE");
+    need(typeof outfile == "string" && outfile.length > 0, "OUTFILE must be a nonempty string");
+    output = DotNet.rebuildUserStrings(pool);
+    need(output != null, "cannot rebuild user-string metadata");
+    i = 0;
+    while (i < replacements.length) {
+        need(
+            output.write(replacements[i].at, 0x72, 1) &&
+                output.write(replacements[i].at + 1, replacements[i].token, 4),
+            "cannot restore ldstr"
+        );
+        i++;
+    }
+    need(output.save(outfile), "cannot save deobfuscated assembly");
+    DEBUGGER.log(
+        "wrote " +
+            outfile +
+            ": restored " +
+            profile.count +
+            " strings at " +
+            replacements.length +
+            " call sites; unused helpers retained"
+    );
 }

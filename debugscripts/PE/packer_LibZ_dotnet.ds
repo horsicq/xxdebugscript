@@ -1,12 +1,15 @@
 // Author: hors <horsicq@gmail.com>
 /* Direct asmz injection profile. Container libz:// resources are rejected. */
-// Script metadata identifies this workflow to the host.
 function getScriptInfo() {
     return { name: "LibZ .NET dependency unpacker", version: "1.0.0" };
 }
 
 function getDescription() {
-    return "Restores tested LibZ 1.2 direct-injected Deflate/stored managed dependencies and disables its module-initializer registration; retains unused helpers and embedded resources.";
+    return (
+        "Restores tested LibZ 1.2 direct-injected Deflate/stored managed dependencies and " +
+        "disables its module-initializer registration; retains unused helpers and embedded " +
+        "resources."
+    );
 }
 
 function getDefaultOptions() {
@@ -28,8 +31,13 @@ function lower(text) {
 
 function safeName(text) {
     need(typeof text == "string" && text.length > 0 && text.length <= 0x100, "invalid output name");
-    need(text != "." && text != ".." && text.charAt(text.length - 1) != "." &&
-        text.charAt(text.length - 1) != " ", "unsafe output name");
+    need(
+        text != "." &&
+            text != ".." &&
+            text.charAt(text.length - 1) != "." &&
+            text.charAt(text.length - 1) != " ",
+        "unsafe output name"
+    );
     for (var i = 0; i < text.length; i++) {
         var ch = text.charCodeAt(i);
         need(ch >= 0x20 && ch != 0x7f && '<>:"/\\|?*'.indexOf(text.charAt(i)) < 0, "unsafe output name");
@@ -39,24 +47,34 @@ function safeName(text) {
 
 function append(files, name, bytes) {
     var normalized = lower(name);
-    for (var i = 0; i < files.length; i++) need(lower(files[i].name) != normalized, "duplicate output name");
+    for (var i = 0; i < files.length; i++)
+        need(lower(files[i].name) != normalized, "duplicate output name");
     files.push({ name: name, bytes: bytes });
 }
 
 function registration(image) {
-    var initializer = 0, asmz = 0, resolver = 0, cctor = null;
-    var pattern = [0x7f, -1, -1, -1, 0x04, 0x17, 0x16, 0x28, -1, -1, -1, 0x0a,
-        0x2c, 0x01, 0x2a, 0x28, -1, -1, -1, 0x06, 0x28, -1, -1, -1, 0x06,
-        0x28, -1, -1, -1, 0x06, 0x2a];
+    var initializer = 0,
+        asmz = 0,
+        resolver = 0,
+        cctor = null;
+    var pattern = [
+        0x7f, -1, -1, -1, 0x04, 0x17, 0x16, 0x28, -1, -1, -1, 0x0a, 0x2c, 0x01, 0x2a, 0x28, -1, -1, -1,
+        0x06, 0x28, -1, -1, -1, 0x06, 0x28, -1, -1, -1, 0x06, 0x2a
+    ];
     need(image.rows[6] <= 0x10000, "too many methods");
     for (var i = 1; i <= image.rows[6]; i++) {
-        var method = image.methods[i], type = image.types[method.owner];
-        if (method.owner == 1 && DotNet.stringIs(method.name, ".cctor") &&
-            DotNet.signature(method.sig, [0, 0, 1])) {
+        var method = image.methods[i],
+            type = image.types[method.owner];
+        if (
+            method.owner == 1 &&
+            DotNet.stringIs(method.name, ".cctor") &&
+            DotNet.signature(method.sig, [0, 0, 1])
+        ) {
             need(cctor == null, "duplicate module initializer");
             cctor = method;
         }
-        if (!DotNet.stringIs(type.ns, "LibZ.Injected") || !DotNet.signature(method.sig, [0, 0, 1])) continue;
+        if (!DotNet.stringIs(type.ns, "LibZ.Injected") || !DotNet.signature(method.sig, [0, 0, 1]))
+            continue;
         if (DotNet.stringIs(type.name, "AsmZResolver") && DotNet.stringIs(method.name, "Initialize")) {
             need(!resolver, "duplicate resolver");
             resolver = i;
@@ -66,15 +84,20 @@ function registration(image) {
             need(!initializer, "duplicate initializer");
             initializer = i;
         }
-        if (DotNet.stringIs(method.name, "InitializeAsmZ") &&
-            DotNet.match(method, [0x28, -1, -1, -1, 0x06, 0x2a])) {
+        if (
+            DotNet.stringIs(method.name, "InitializeAsmZ") &&
+            DotNet.match(method, [0x28, -1, -1, -1, 0x06, 0x2a])
+        ) {
             need(!asmz, "duplicate AsmZ initializer");
             asmz = i;
         }
     }
     need(initializer && asmz && resolver && cctor != null, "unsupported LibZ loader");
-    need(DotNet.codeRead(image.methods[initializer], 0x10, 4) == 0x06000000 + asmz &&
-        DotNet.codeRead(image.methods[asmz], 1, 4) == 0x06000000 + resolver, "unlinked LibZ resolver");
+    need(
+        DotNet.codeRead(image.methods[initializer], 0x10, 4) == 0x06000000 + asmz &&
+            DotNet.codeRead(image.methods[asmz], 1, 4) == 0x06000000 + resolver,
+        "unlinked LibZ resolver"
+    );
     var site = null;
     for (var j = 0; j < cctor.il.length; j++) {
         var instruction = cctor.il[j];
@@ -88,24 +111,42 @@ function registration(image) {
     return site;
 }
 
-// Start the target-specific workflow.
 function init() {
-    var directory = DEBUGGER.getOption("OUTDIR"), mainName = DEBUGGER.getOption("OUTFILE");
+    var directory = DEBUGGER.getOption("OUTDIR"),
+        mainName = DEBUGGER.getOption("OUTFILE");
     var maximum = DEBUGGER.getOption("MAX_OUTPUT");
     need(typeof directory == "string" && directory.length > 0, "OUTDIR must be a nonempty string");
     safeName(mainName);
-    need(typeof maximum == "number" && maximum > 0 && maximum <= 0x10000000 &&
-        maximum == Math.floor(maximum), "invalid MAX_OUTPUT");
-    var image = DotNet.open(true), site = registration(image), resources = DotNet.resources();
-    var files = [], total = Binary.size();
+    need(
+        typeof maximum == "number" &&
+            maximum > 0 &&
+            maximum <= 0x10000000 &&
+            maximum == Math.floor(maximum),
+        "invalid MAX_OUTPUT"
+    );
+    var image = DotNet.open(true),
+        site = registration(image),
+        resources = DotNet.resources();
+    var files = [],
+        total = Binary.size();
     need(total <= maximum, "main image exceeds MAX_OUTPUT");
     for (var i = 0; i < resources.length; i++) {
-        var resource = resources[i], name = resource.name;
-        need(name.substr(0, 7) != "libz://", "LibZ containers are unsupported; use a direct-injection profile");
+        var resource = resources[i],
+            name = resource.name;
+        need(
+            name.substr(0, 7) != "libz://",
+            "LibZ containers are unsupported; use a direct-injection profile"
+        );
         if (name.substr(0, 7) != "asmz://") continue;
-        need(resource.implementation == 0 && name.length >= 0x29 && name.charAt(0x27) == "/", "invalid asmz resource name");
-        for (var j = 7; j < 0x27; j++) need("0123456789abcdefABCDEF".indexOf(name.charAt(j)) >= 0, "invalid asmz identity");
-        var at = 0x28, size = 0, digits = 0;
+        need(
+            resource.implementation == 0 && name.length >= 0x29 && name.charAt(0x27) == "/",
+            "invalid asmz resource name"
+        );
+        for (var j = 7; j < 0x27; j++)
+            need("0123456789abcdefABCDEF".indexOf(name.charAt(j)) >= 0, "invalid asmz identity");
+        var at = 0x28,
+            size = 0,
+            digits = 0;
         while (at < name.length && name.charAt(at) != "/") {
             var digit = name.charCodeAt(at++) - 0x30;
             need(digit >= 0 && digit <= 9 && digits++ < 9, "invalid asmz size");
@@ -128,8 +169,16 @@ function init() {
     need(files.length > 0, "no managed asmz dependencies");
     var main = Binary.copy();
     need(main != null, "cannot copy main image");
-    for (i = 0; i < site.size; i++) need(main.write(site.at + i, 0, 1), "cannot disable resolver initialization");
+    for (i = 0; i < site.size; i++)
+        need(main.write(site.at + i, 0, 1), "cannot disable resolver initialization");
     append(files, mainName, main);
-    for (i = 0; i < files.length; i++) need(files[i].bytes.saveTo(directory, files[i].name), "cannot save " + files[i].name);
-    DEBUGGER.log("wrote " + files.length + " files to " + directory + "; automatic LibZ resolver disabled; unused helpers/resources retained");
+    for (i = 0; i < files.length; i++)
+        need(files[i].bytes.saveTo(directory, files[i].name), "cannot save " + files[i].name);
+    DEBUGGER.log(
+        "wrote " +
+            files.length +
+            " files to " +
+            directory +
+            "; automatic LibZ resolver disabled; unused helpers/resources retained"
+    );
 }

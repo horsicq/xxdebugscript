@@ -1,17 +1,24 @@
 // Author: hors <horsicq@gmail.com>
 /* Readability normalization for the tested Skater Light 2.6 rename-only file.
  * New names are generated identifiers, never claimed to be original names. */
-// Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "Skater Light .NET private-name normalizer", version:  "1.0.0" };
+    return { name: "Skater Light .NET private-name normalizer", version: "1.0.0" };
 }
 function getDescription() {
-    return "Normalizes verified Skater Light private nonvirtual five-byte method names and their shared private static readonly field-name strings. Generates N plus the canonical FieldDef RID in hex, preserving tokens, CIL and resources. Rejects other metadata aliases, stored name lookups and reflection profiles. Other renamed fields remain unchanged; generated names are not recovered originals.";
+    return (
+        "Normalizes verified Skater Light private nonvirtual five-byte method names and their " +
+        "shared private static readonly field-name strings. Generates N plus the canonical " +
+        "FieldDef RID in hex, preserving tokens, CIL and resources. Rejects other metadata " +
+        "aliases, stored name lookups and reflection profiles. Other renamed fields remain " +
+        "unchanged; generated names are not recovered originals."
+    );
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe"; RENAME_PRIVATE_MEMBERS=true; MAX_IMAGE=0x10000000;';
 }
-function need(ok, message) { if (!ok) throw "Skater: " + message; }
+function need(ok, message) {
+    if (!ok) throw "Skater: " + message;
+}
 function asciiName(image, index) {
     var result = "";
     need(index > 0 && index < image.strHeap.size, "invalid method name index");
@@ -26,14 +33,16 @@ function asciiName(image, index) {
 }
 function generated(rid) {
     need(rid > 0 && rid <= 0xffff, "field RID exceeds generated-name width");
-    var digits = "0123456789ABCDEF", text = "N";
+    var digits = "0123456789ABCDEF",
+        text = "N";
     for (var i = 12; i >= 0; i -= 4) text += digits.charAt((rid >>> i) & 0x0f);
     return text;
 }
 function patterns(text) {
     var variants = [""];
     for (var i = 0; i < text.length; i++) {
-        var next = [], ch = text.charCodeAt(i);
+        var next = [],
+            ch = text.charCodeAt(i);
         for (var j = 0; j < variants.length; j++) {
             next.push(variants[j] + text.charAt(i));
             if (ch >= 0x41 && ch <= 0x5a) next.push(variants[j] + String.fromCharCode(ch + 0x20));
@@ -42,105 +51,244 @@ function patterns(text) {
     }
     var result = [];
     for (i = 0; i < variants.length; i++) {
-        var bytes = [], wide = [];
-        for (j = 0; j < variants[i].length; j++) { ch = variants[i].charCodeAt(j); bytes.push(ch); wide.push(ch); wide.push(0); }
-        result.push(bytes); result.push(wide);
+        var bytes = [],
+            wide = [];
+        for (j = 0; j < variants[i].length; j++) {
+            ch = variants[i].charCodeAt(j);
+            bytes.push(ch);
+            wide.push(ch);
+            wide.push(0);
+        }
+        result.push(bytes);
+        result.push(wide);
     }
     return result;
 }
 function rejectStoredName(output, image, resources, name) {
-    var regions = [], variants = patterns(name);
+    var regions = [],
+        variants = patterns(name);
     if (image.usHeap != null) regions.push({ offset: image.usHeap.at, size: image.usHeap.size });
     regions.push({ offset: image.blobHeap.at, size: image.blobHeap.size });
     for (var i = 0; i < resources.length; i++) {
         need(resources[i].implementation == 0, "linked resources are unsupported");
         regions.push({ offset: resources[i].offset, size: resources[i].size });
     }
-    for (i = 0; i < regions.length; i++) for (var j = 0; j < variants.length; j++) {
-        var region = regions[i];
-        need(output.findBytes(region.offset, region.size, variants[j]) < 0,
-            "a renamed member name is stored in a user string, blob or resource");
-    }
+    for (i = 0; i < regions.length; i++)
+        for (var j = 0; j < variants.length; j++) {
+            var region = regions[i];
+            need(
+                output.findBytes(region.offset, region.size, variants[j]) < 0,
+                "a renamed member name is stored in a user string, blob or resource"
+            );
+        }
 }
-// Start the target-specific workflow.
 function init() {
-    var maximum = DEBUGGER.getOption("MAX_IMAGE"), outfile = DEBUGGER.getOption("OUTFILE");
-    need(typeof maximum == "number" && maximum == Math.floor(maximum) && maximum > 0 && maximum <= 0x10000000 && Binary.size() <= maximum,
-        "invalid MAX_IMAGE or oversized input");
+    var maximum = DEBUGGER.getOption("MAX_IMAGE"),
+        outfile = DEBUGGER.getOption("OUTFILE");
+    need(
+        typeof maximum == "number" &&
+            maximum == Math.floor(maximum) &&
+            maximum > 0 &&
+            maximum <= 0x10000000 &&
+            Binary.size() <= maximum,
+        "invalid MAX_IMAGE or oversized input"
+    );
     need(typeof outfile == "string" && outfile.length > 0, "OUTFILE must be a nonempty string");
-    need(DEBUGGER.getOption("RENAME_PRIVATE_MEMBERS") === true, "no normalization transformation is enabled");
-    var image = DotNet.open(false), marker = 0, dirs = image.opt + (DotNet.read(image.opt, 2) == 0x20b ? 0x70 : 0x60);
-    need((DotNet.read(image.cli + 16, 4) & 9) == 1 && DotNet.read(image.cli + 32, 4) == 0 && DotNet.read(image.cli + 36, 4) == 0 &&
-        image.rows[32] == 1 && !(DotNet.read(DotNet.row(32, 1) + 12, 4) & 1) &&
-        DotNet.read(dirs + 0x20, 4) == 0 && DotNet.read(dirs + 0x24, 4) == 0, "unsigned IL-only input without PE certificates is required");
+    need(
+        DEBUGGER.getOption("RENAME_PRIVATE_MEMBERS") === true,
+        "no normalization transformation is enabled"
+    );
+    var image = DotNet.open(false),
+        marker = 0,
+        dirs = image.opt + (DotNet.read(image.opt, 2) == 0x20b ? 0x70 : 0x60);
+    need(
+        (DotNet.read(image.cli + 16, 4) & 9) == 1 &&
+            DotNet.read(image.cli + 32, 4) == 0 &&
+            DotNet.read(image.cli + 36, 4) == 0 &&
+            image.rows[32] == 1 &&
+            !(DotNet.read(DotNet.row(32, 1) + 12, 4) & 1) &&
+            DotNet.read(dirs + 0x20, 4) == 0 &&
+            DotNet.read(dirs + 0x24, 4) == 0,
+        "unsigned IL-only input without PE certificates is required"
+    );
     for (var i = 1; i <= image.rows[2]; i++) {
         var type = image.types[i];
-        if (DotNet.stringIs(type.ns, "RustemSoft.Skater") && DotNet.stringIs(type.name, "Skater_NET_Obfuscator")) {
-            need(!marker, "ambiguous Skater marker type"); marker = i;
+        if (
+            DotNet.stringIs(type.ns, "RustemSoft.Skater") &&
+            DotNet.stringIs(type.name, "Skater_NET_Obfuscator")
+        ) {
+            need(!marker, "ambiguous Skater marker type");
+            marker = i;
         }
     }
     need(marker, "Skater Light marker type missing");
-    var banned = ["GetMethod", "GetMethods", "GetMember", "GetMembers", "InvokeMember", "GetRuntimeMethod", "GetRuntimeMethods",
-        "GetCurrentMethod", "CreateDelegate", "CallByName", "LateCall", "LateGet", "LateSet", "get_DeclaredMethods",
-        "GetField", "GetFields", "GetProperty", "GetProperties", "GetEvent", "GetEvents", "GetRuntimeField", "GetRuntimeFields",
-        "GetRuntimeProperty", "GetRuntimeProperties", "GetRuntimeEvent", "GetRuntimeEvents", "get_DeclaredFields", "get_DeclaredMembers"];
-    for (i = 1; i <= image.rows[10]; i++) for (var j = 0; j < banned.length; j++)
-        need(!DotNet.stringIs(image.memberRefs[i].name, banned[j]), "name-based reflection or late binding is unsupported");
+    var banned = [
+        "GetMethod",
+        "GetMethods",
+        "GetMember",
+        "GetMembers",
+        "InvokeMember",
+        "GetRuntimeMethod",
+        "GetRuntimeMethods",
+        "GetCurrentMethod",
+        "CreateDelegate",
+        "CallByName",
+        "LateCall",
+        "LateGet",
+        "LateSet",
+        "get_DeclaredMethods",
+        "GetField",
+        "GetFields",
+        "GetProperty",
+        "GetProperties",
+        "GetEvent",
+        "GetEvents",
+        "GetRuntimeField",
+        "GetRuntimeFields",
+        "GetRuntimeProperty",
+        "GetRuntimeProperties",
+        "GetRuntimeEvent",
+        "GetRuntimeEvents",
+        "get_DeclaredFields",
+        "get_DeclaredMembers"
+    ];
+    for (i = 1; i <= image.rows[10]; i++)
+        for (var j = 0; j < banned.length; j++)
+            need(
+                !DotNet.stringIs(image.memberRefs[i].name, banned[j]),
+                "name-based reflection or late binding is unsupported"
+            );
     var plans = [];
     for (i = 1; i <= image.rows[6]; i++) {
-        var m = image.methods[i], first = DotNet.read(image.strHeap.at + m.name, 1);
+        var m = image.methods[i],
+            first = DotNet.read(image.strHeap.at + m.name, 1);
         if (first < 0x30 || first > 0x39) continue;
         var name = asciiName(image, m.name);
-        need(name.length == 5 && m.rva && m.flags == 1 && m.impl == 0,
-            "only the verified private nonvirtual renamed methods are supported");
+        need(
+            name.length == 5 && m.rva && m.flags == 1 && m.impl == 0,
+            "only the verified private nonvirtual renamed methods are supported"
+        );
         var profile = name == "1AAA0" ? 1 : name == "2AAAA" ? 2 : 0;
-        need(profile && DotNet.stringIs(image.types[m.owner].ns, "EmbeddedImageVB") &&
-            DotNet.stringIs(image.types[m.owner].name, "frmMain") &&
-            DotNet.signature(m.sig, profile == 1 ? [0x20, 2, 1, 0x1c, 0x12, 0x80, 0xb9] : [0x20, 0, 1]),
-            "renamed method does not match the verified source owner/name/signature profile");
+        need(
+            profile &&
+                DotNet.stringIs(image.types[m.owner].ns, "EmbeddedImageVB") &&
+                DotNet.stringIs(image.types[m.owner].name, "frmMain") &&
+                DotNet.signature(
+                    m.sig,
+                    profile == 1 ? [0x20, 2, 1, 0x1c, 0x12, 0x80, 0xb9] : [0x20, 0, 1]
+                ),
+            "renamed method does not match the verified source owner/name/signature profile"
+        );
         for (j = 1; j < name.length; j++) {
-            var ch = name.charCodeAt(j); need((ch >= 0x30 && ch <= 0x39) || (ch >= 0x41 && ch <= 0x5a), "unexpected renamed identifier alphabet");
+            var ch = name.charCodeAt(j);
+            need(
+                (ch >= 0x30 && ch <= 0x39) || (ch >= 0x41 && ch <= 0x5a),
+                "unexpected renamed identifier alphabet"
+            );
         }
-        var references = DotNet.stringReferences(m.name, name.length), field = 0, method = 0;
+        var references = DotNet.stringReferences(m.name, name.length),
+            field = 0,
+            method = 0;
         need(references.length == 2, "renamed string is not the verified field/method pair");
         for (j = 0; j < references.length; j++) {
             var reference = references[j];
-            need(reference.column == "Name" && reference.index == m.name && reference.offset == image.strHeap.at + m.name,
-                "renamed string has a prefix/suffix alias or another metadata column user");
+            need(
+                reference.column == "Name" &&
+                    reference.index == m.name &&
+                    reference.offset == image.strHeap.at + m.name,
+                "renamed string has a prefix/suffix alias or another metadata column user"
+            );
             if (reference.table == 6) {
-                need(!method && reference.rid == m.rid, "renamed string has another method user"); method = reference.rid;
+                need(!method && reference.rid == m.rid, "renamed string has another method user");
+                method = reference.rid;
             } else {
-                need(reference.table == 4 && !field, "renamed string has another metadata user"); field = reference.rid;
+                need(reference.table == 4 && !field, "renamed string has another metadata user");
+                field = reference.rid;
                 var f = image.fields[field];
-                need(f.flags == 0x31 && f.owner != m.owner &&
-                    DotNet.stringIs(image.types[f.owner].ns, "EmbeddedImageVB.My") && DotNet.stringIs(image.types[f.owner].name, "MyProject") &&
-                    DotNet.signature(f.sig, profile == 1 ? [6, 0x15, 0x12, 0x20, 1, 0x12, 0x0c] : [6, 0x15, 0x12, 0x20, 1, 0x12, 8]),
-                    "shared field does not match the verified private static readonly owner/signature profile");
+                need(
+                    f.flags == 0x31 &&
+                        f.owner != m.owner &&
+                        DotNet.stringIs(image.types[f.owner].ns, "EmbeddedImageVB.My") &&
+                        DotNet.stringIs(image.types[f.owner].name, "MyProject") &&
+                        DotNet.signature(
+                            f.sig,
+                            profile == 1
+                                ? [6, 0x15, 0x12, 0x20, 1, 0x12, 0x0c]
+                                : [6, 0x15, 0x12, 0x20, 1, 0x12, 8]
+                        ),
+                    "shared field does not match the verified private static readonly owner/signature profile"
+                );
             }
         }
         need(field && method, "renamed string is not the verified field/method pair");
         var replacement = generated(field);
         var replacementBytes = [];
         for (j = 0; j < replacement.length; j++) replacementBytes.push(replacement.charCodeAt(j));
-        need(Binary.findBytes(image.strHeap.at, image.strHeap.size, replacementBytes) < 0,
-            "generated member name already occurs in the string heap");
-        for (j = 1; j <= image.rows[6]; j++) need(!DotNet.stringIs(image.methods[j].name, replacement), "generated method name collides with an existing method");
-        for (j = 1; j <= image.rows[4]; j++) need(!DotNet.stringIs(image.fields[j].name, replacement), "generated method name collides with a field");
-        for (j = 1; j <= image.rows[2]; j++) need(!DotNet.stringIs(image.types[j].name, replacement), "generated method name collides with a type");
-        for (j = 1; j <= image.rows[10]; j++) need(!DotNet.stringIs(image.memberRefs[j].name, name), "renamed method has a name-bound MemberRef");
+        need(
+            Binary.findBytes(image.strHeap.at, image.strHeap.size, replacementBytes) < 0,
+            "generated member name already occurs in the string heap"
+        );
+        for (j = 1; j <= image.rows[6]; j++)
+            need(
+                !DotNet.stringIs(image.methods[j].name, replacement),
+                "generated method name collides with an existing method"
+            );
+        for (j = 1; j <= image.rows[4]; j++)
+            need(
+                !DotNet.stringIs(image.fields[j].name, replacement),
+                "generated method name collides with a field"
+            );
+        for (j = 1; j <= image.rows[2]; j++)
+            need(
+                !DotNet.stringIs(image.types[j].name, replacement),
+                "generated method name collides with a type"
+            );
+        for (j = 1; j <= image.rows[10]; j++)
+            need(
+                !DotNet.stringIs(image.memberRefs[j].name, name),
+                "renamed method has a name-bound MemberRef"
+            );
         plans.push({ rid: m.rid, field: field, index: m.name, original: name, generated: replacement });
     }
-    need(plans.length == 2 && plans[0].original != plans[1].original, "both verified renamed method/field pairs are required");
-    var resources = DotNet.resources(), output = Binary.copy(); need(output != null, "cannot copy input");
+    need(
+        plans.length == 2 && plans[0].original != plans[1].original,
+        "both verified renamed method/field pairs are required"
+    );
+    var resources = DotNet.resources(),
+        output = Binary.copy();
+    need(output != null, "cannot copy input");
     for (i = 0; i < plans.length; i++) rejectStoredName(output, image, resources, plans[i].original);
-    for (i = 0; i < plans.length; i++) for (j = 0; j < 5; j++)
-        need(output.write(image.strHeap.at + plans[i].index + j, plans[i].generated.charCodeAt(j), 1), "identifier write failed");
+    for (i = 0; i < plans.length; i++)
+        for (j = 0; j < 5; j++)
+            need(
+                output.write(image.strHeap.at + plans[i].index + j, plans[i].generated.charCodeAt(j), 1),
+                "identifier write failed"
+            );
     need(output.write(image.opt + 64, 0, 4), "checksum normalization failed");
     var finalImage = DotNet.openBuffer(output);
-    for (i = 0; i < plans.length; i++) need(DotNet.stringIs(finalImage.methods[plans[i].rid].name, plans[i].generated) &&
-        DotNet.stringIs(finalImage.fields[plans[i].field].name, plans[i].generated), "generated member names failed validation");
+    for (i = 0; i < plans.length; i++)
+        need(
+            DotNet.stringIs(finalImage.methods[plans[i].rid].name, plans[i].generated) &&
+                DotNet.stringIs(finalImage.fields[plans[i].field].name, plans[i].generated),
+            "generated member names failed validation"
+        );
     need(output.save(outfile), "cannot save normalized assembly");
-    DEBUGGER.log("wrote " + outfile + "; normalized private method/field pairs=" + plans.length + "; generated names are not original names");
-    for (i = 0; i < plans.length; i++) DEBUGGER.log("MethodDef " + hex(0x06000000 + plans[i].rid) + ", FieldDef " + hex(0x04000000 + plans[i].field) +
-        ": " + plans[i].original + " -> " + plans[i].generated);
+    DEBUGGER.log(
+        "wrote " +
+            outfile +
+            "; normalized private method/field pairs=" +
+            plans.length +
+            "; generated names are not original names"
+    );
+    for (i = 0; i < plans.length; i++)
+        DEBUGGER.log(
+            "MethodDef " +
+                hex(0x06000000 + plans[i].rid) +
+                ", FieldDef " +
+                hex(0x04000000 + plans[i].field) +
+                ": " +
+                plans[i].original +
+                " -> " +
+                plans[i].generated
+        );
 }

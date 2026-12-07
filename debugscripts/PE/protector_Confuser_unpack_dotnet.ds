@@ -2,12 +2,15 @@
 /* Static inverse of the tested classic Confuser 1.9 compressor. The stored
  * key/IV envelope and original MethodDef RID are read from the loader; no
  * reflection, CLR or native target execution is needed for extraction. */
-// Script metadata identifies this workflow to the host.
 function getScriptInfo() {
     return { name: "Confuser .NET compressor unpacker", version: "1.0.0" };
 }
 function getDescription() {
-    return "Statically reverses the supported classic Confuser AES-CBC/LZMA compressor, restores embedded assemblies and promotes its main netmodule to an executable with its original entry point.";
+    return (
+        "Statically reverses the supported classic Confuser AES-CBC/LZMA compressor, restores " +
+        "embedded assemblies and promotes its main netmodule to an executable with its " +
+        "original entry point."
+    );
 }
 function getDefaultOptions() {
     return 'OUTDIR="unpacked"; OUTFILE="unpacked.exe"; MAX_OUTPUT=0x10000000;';
@@ -16,8 +19,14 @@ function need(ok, message) {
     if (!ok) throw "Confuser unpacker: " + message;
 }
 function filename(value) {
-    return typeof value === "string" && value.length > 0 && value.length < 0x100 &&
-        /^[A-Za-z0-9_.-]+$/.test(value) && value !== "." && value !== "..";
+    return (
+        typeof value === "string" &&
+        value.length > 0 &&
+        value.length < 0x100 &&
+        /^[A-Za-z0-9_.-]+$/.test(value) &&
+        value !== "." &&
+        value !== ".."
+    );
 }
 function multiplyMod(a, b, modulus) {
     var result = 0;
@@ -46,109 +55,269 @@ function normalizedOpcode(op) {
 }
 function checkOpcodes(method, expected) {
     need(method.il.length === expected.length, "unsupported loader helper size");
-    for (var i = 0; i < expected.length; i++) need(normalizedOpcode(method.il[i].op) === normalizedOpcode(expected[i]), "unsupported loader helper instructions");
+    for (var i = 0; i < expected.length; i++)
+        need(
+            normalizedOpcode(method.il[i].op) === normalizedOpcode(expected[i]),
+            "unsupported loader helper instructions"
+        );
 }
 function decrypt(buffer, key0, maximum) {
-    need(buffer != null && buffer.size() >= 0x30 && buffer.size() <= maximum, "encrypted resource exceeds bound");
-    var ciphertext = buffer.read(0, 4), at = ciphertext + 4;
-    need(ciphertext > 0 && ciphertext % 0x10 === 0 && at <= buffer.size() - 4, "invalid AES ciphertext length");
-    var ivSize = buffer.read(at, 4); at += 4;
+    need(
+        buffer != null && buffer.size() >= 0x30 && buffer.size() <= maximum,
+        "encrypted resource exceeds bound"
+    );
+    var ciphertext = buffer.read(0, 4),
+        at = ciphertext + 4;
+    need(
+        ciphertext > 0 && ciphertext % 0x10 === 0 && at <= buffer.size() - 4,
+        "invalid AES ciphertext length"
+    );
+    var ivSize = buffer.read(at, 4);
+    at += 4;
     need(ivSize === 0x10 && at <= buffer.size() - ivSize - 4, "invalid AES IV length");
-    var iv = [], key = [], i;
+    var iv = [],
+        key = [],
+        i;
     for (i = 0; i < ivSize; i++) iv.push(buffer.read(at + i, 1));
     at += ivSize;
-    var keySize = buffer.read(at, 4); at += 4;
-    need((keySize === 0x10 || keySize === 0x18 || keySize === 0x20) && at + keySize === buffer.size(), "invalid AES key envelope");
+    var keySize = buffer.read(at, 4);
+    at += 4;
+    need(
+        (keySize === 0x10 || keySize === 0x18 || keySize === 0x20) && at + keySize === buffer.size(),
+        "invalid AES key envelope"
+    );
     for (i = 0; i < keySize; i++) key.push(buffer.read(at + i, 1) ^ ((key0 >>> ((i % 4) * 8)) & 0xff));
     var compressed = buffer.slice(4, ciphertext).decryptAesCbc(key, iv);
-    need(compressed != null && compressed.size() >= 0x16 && compressed.read(0, 4) > 0 &&
-        compressed.read(0, 4) <= maximum && compressed.read(9, 8) === compressed.read(0, 4), "invalid AES/LZMA payload envelope");
+    need(
+        compressed != null &&
+            compressed.size() >= 0x16 &&
+            compressed.read(0, 4) > 0 &&
+            compressed.read(0, 4) <= maximum &&
+            compressed.read(9, 8) === compressed.read(0, 4),
+        "invalid AES/LZMA payload envelope"
+    );
     var recovered = compressed.slice(4, compressed.size() - 4).decompressLzma(maximum);
-    need(recovered != null && recovered.size() >= 0x100 && recovered.read(0, 2) === 0x5a4d,
-        "invalid or oversized LZMA PE payload");
+    need(
+        recovered != null && recovered.size() >= 0x100 && recovered.read(0, 2) === 0x5a4d,
+        "invalid or oversized LZMA PE payload"
+    );
     return recovered;
 }
 
-var CLASSIC_DECRYPT = [0x2, 0x73, 0x73, 0x13, 0x11, 0x11, 0x6f, 0x6f, 0x13, 0x11, 0x11, 0x6f, 0x6f, 0x13, 0x11, 0x11, 0x6f, 0x6f, 0x13, 0xde, 0x11, 0x2c, 0x11, 0x6f, 0xdc, 0x20, 0x13, 0x16, 0x13, 0x2b, 0x11, 0x11, 0x8f, 0x25, 0x47, 0x11, 0x20, 0x5f, 0x16, 0x63, 0xd2, 0x61, 0xd2, 0x52, 0x11, 0x11, 0x17, 0x58, 0x8f, 0x25, 0x47, 0x11, 0x20, 0x5f, 0x1e, 0x63, 0xd2, 0x61, 0xd2, 0x52, 0x11, 0x11, 0x18, 0x58, 0x8f, 0x25, 0x47, 0x11, 0x20, 0x5f, 0x1f, 0x63, 0xd2, 0x61, 0xd2, 0x52, 0x11, 0x11, 0x19, 0x58, 0x8f, 0x25, 0x47, 0x11, 0x6a, 0x20, 0x6e, 0x5f, 0x1f, 0x63, 0xd2, 0x61, 0xd2, 0x52, 0x11, 0x1a, 0x58, 0x13, 0x11, 0x11, 0x8e, 0x69, 0x32, 0x73, 0x13, 0x11, 0x73, 0x11, 0x11, 0x11, 0x6f, 0x16, 0x73, 0x13, 0x1a, 0x8d, 0xc, 0x11, 0x8, 0x16, 0x1a, 0x6f, 0x26, 0x8, 0x16, 0x28, 0xb, 0x73, 0x13, 0x1b, 0x8d, 0x13, 0x11, 0x11, 0x16, 0x1b, 0x6f, 0x26, 0x11, 0x11, 0x6f, 0x16, 0x6a, 0x13, 0x16, 0x13, 0x2b, 0x11, 0x6f, 0x13, 0x11, 0x16, 0x2f, 0x72, 0x73, 0x7a, 0x11, 0x11, 0xd2, 0x6a, 0x1e, 0x11, 0x5a, 0x1f, 0x5f, 0x62, 0x60, 0x13, 0x11, 0x17, 0x58, 0x13, 0x11, 0x1e, 0x32, 0x11, 0xd4, 0x8d, 0xa, 0x7, 0x1f, 0x59, 0x6e, 0x13, 0x11, 0x11, 0x6, 0x17, 0x73, 0x11, 0x11, 0x6f, 0x6, 0xd, 0xde, 0x11, 0x2c, 0x11, 0x6f, 0xdc, 0x9, 0x2a];
+var CLASSIC_DECRYPT = [
+    0x2, 0x73, 0x73, 0x13, 0x11, 0x11, 0x6f, 0x6f, 0x13, 0x11, 0x11, 0x6f, 0x6f, 0x13, 0x11, 0x11, 0x6f,
+    0x6f, 0x13, 0xde, 0x11, 0x2c, 0x11, 0x6f, 0xdc, 0x20, 0x13, 0x16, 0x13, 0x2b, 0x11, 0x11, 0x8f, 0x25,
+    0x47, 0x11, 0x20, 0x5f, 0x16, 0x63, 0xd2, 0x61, 0xd2, 0x52, 0x11, 0x11, 0x17, 0x58, 0x8f, 0x25, 0x47,
+    0x11, 0x20, 0x5f, 0x1e, 0x63, 0xd2, 0x61, 0xd2, 0x52, 0x11, 0x11, 0x18, 0x58, 0x8f, 0x25, 0x47, 0x11,
+    0x20, 0x5f, 0x1f, 0x63, 0xd2, 0x61, 0xd2, 0x52, 0x11, 0x11, 0x19, 0x58, 0x8f, 0x25, 0x47, 0x11, 0x6a,
+    0x20, 0x6e, 0x5f, 0x1f, 0x63, 0xd2, 0x61, 0xd2, 0x52, 0x11, 0x1a, 0x58, 0x13, 0x11, 0x11, 0x8e, 0x69,
+    0x32, 0x73, 0x13, 0x11, 0x73, 0x11, 0x11, 0x11, 0x6f, 0x16, 0x73, 0x13, 0x1a, 0x8d, 0xc, 0x11, 0x8,
+    0x16, 0x1a, 0x6f, 0x26, 0x8, 0x16, 0x28, 0xb, 0x73, 0x13, 0x1b, 0x8d, 0x13, 0x11, 0x11, 0x16, 0x1b,
+    0x6f, 0x26, 0x11, 0x11, 0x6f, 0x16, 0x6a, 0x13, 0x16, 0x13, 0x2b, 0x11, 0x6f, 0x13, 0x11, 0x16, 0x2f,
+    0x72, 0x73, 0x7a, 0x11, 0x11, 0xd2, 0x6a, 0x1e, 0x11, 0x5a, 0x1f, 0x5f, 0x62, 0x60, 0x13, 0x11, 0x17,
+    0x58, 0x13, 0x11, 0x1e, 0x32, 0x11, 0xd4, 0x8d, 0xa, 0x7, 0x1f, 0x59, 0x6e, 0x13, 0x11, 0x11, 0x6,
+    0x17, 0x73, 0x11, 0x11, 0x6f, 0x6, 0xd, 0xde, 0x11, 0x2c, 0x11, 0x6f, 0xdc, 0x9, 0x2a
+];
 
-var CLASSIC_MAIN = [0x28, 0xc, 0x8, 0x7e, 0x6f, 0x13, 0x11, 0x73, 0x13, 0x11, 0x11, 0x6f, 0x69, 0x6f, 0xb, 0xde, 0x11, 0x2c, 0x11, 0x6f, 0xdc, 0x7, 0x28, 0xb, 0x8, 0x72, 0x7, 0x6f, 0x80, 0x7, 0x8e, 0x69, 0x8d, 0xd, 0x9, 0x16, 0x7, 0x16, 0x7, 0x8e, 0x69, 0x28, 0x28, 0x7e, 0x2d, 0x14, 0xfe06, 0x73, 0x80, 0x7e, 0x6f, 0x7e, 0x20, 0x7e, 0x1f, 0x6a, 0x21, 0x28, 0x69, 0x60, 0x6f, 0xa, 0x6, 0x6f, 0x8e, 0x69, 0x17, 0x33, 0x6, 0x14, 0x17, 0x8d, 0x25, 0x16, 0x2, 0xa2, 0x6f, 0x13, 0x2b, 0x6, 0x14, 0x14, 0x6f, 0x13, 0x11, 0x75, 0x2c, 0x11, 0xa5, 0x2a, 0x16, 0x2a];
+var CLASSIC_MAIN = [
+    0x28, 0xc, 0x8, 0x7e, 0x6f, 0x13, 0x11, 0x73, 0x13, 0x11, 0x11, 0x6f, 0x69, 0x6f, 0xb, 0xde, 0x11,
+    0x2c, 0x11, 0x6f, 0xdc, 0x7, 0x28, 0xb, 0x8, 0x72, 0x7, 0x6f, 0x80, 0x7, 0x8e, 0x69, 0x8d, 0xd, 0x9,
+    0x16, 0x7, 0x16, 0x7, 0x8e, 0x69, 0x28, 0x28, 0x7e, 0x2d, 0x14, 0xfe06, 0x73, 0x80, 0x7e, 0x6f, 0x7e,
+    0x20, 0x7e, 0x1f, 0x6a, 0x21, 0x28, 0x69, 0x60, 0x6f, 0xa, 0x6, 0x6f, 0x8e, 0x69, 0x17, 0x33, 0x6,
+    0x14, 0x17, 0x8d, 0x25, 0x16, 0x2, 0xa2, 0x6f, 0x13, 0x2b, 0x6, 0x14, 0x14, 0x6f, 0x13, 0x11, 0x75,
+    0x2c, 0x11, 0xa5, 0x2a, 0x16, 0x2a
+];
 
-var CLASSIC_POWER = [0x17, 0x6a, 0xa, 0x2b, 0x3, 0x17, 0x6a, 0x5f, 0x16, 0x6a, 0x2e, 0x6, 0x2, 0x5a, 0x4, 0x5e, 0xa, 0x3, 0x17, 0x64, 0xfe0b, 0x2, 0x2, 0x5a, 0x4, 0x5e, 0xfe0b, 0x3, 0x16, 0x6a, 0x35, 0x6, 0x2a];
+var CLASSIC_POWER = [
+    0x17, 0x6a, 0xa, 0x2b, 0x3, 0x17, 0x6a, 0x5f, 0x16, 0x6a, 0x2e, 0x6, 0x2, 0x5a, 0x4, 0x5e, 0xa, 0x3,
+    0x17, 0x64, 0xfe0b, 0x2, 0x2, 0x5a, 0x4, 0x5e, 0xfe0b, 0x3, 0x16, 0x6a, 0x35, 0x6, 0x2a
+];
 
-var CLASSIC_DECRYPT_CONSTANTS = [[0x1b, 0x0], [0x24, 0xff], [0x26, 0x0], [0x2e, 0x1], [0x34, 0xff00], [0x36, 0x8], [0x3e, 0x2], [0x44, 0xff0000], [0x46, 0x10], [0x4e, 0x3], [0x55, 0xff000000], [0x58, 0x18], [0x5f, 0x4], [0x6f, 0x0], [0x72, 0x4], [0x77, 0x0], [0x78, 0x4], [0x7c, 0x0], [0x81, 0x5], [0x86, 0x0], [0x87, 0x5], [0x8d, 0x0], [0x90, 0x0], [0x97, 0x0], [0xa0, 0x8], [0xa3, 0x3f], [0xa9, 0x1], [0xad, 0x8], [0xb4, 0xd], [0xbb, 0x1]];
-var CLASSIC_MAIN_CONSTANTS = [[0x23, 0x0], [0x25, 0x0], [0x34, 0x6000000], [0x36, 0x47], [0x42, 0x1], [0x46, 0x1], [0x49, 0x0], [0x5a, 0x0]];
-var CLASSIC_POWER_CONSTANTS = [[0x0, 0x1], [0x5, 0x1], [0x8, 0x0], [0x12, 0x1], [0x1c, 0x0]];
+var CLASSIC_DECRYPT_CONSTANTS = [
+    [0x1b, 0x0], [0x24, 0xff], [0x26, 0x0], [0x2e, 0x1], [0x34, 0xff00], [0x36, 0x8], [0x3e, 0x2],
+    [0x44, 0xff0000], [0x46, 0x10], [0x4e, 0x3], [0x55, 0xff000000], [0x58, 0x18], [0x5f, 0x4],
+    [0x6f, 0x0], [0x72, 0x4], [0x77, 0x0], [0x78, 0x4], [0x7c, 0x0], [0x81, 0x5], [0x86, 0x0],
+    [0x87, 0x5], [0x8d, 0x0], [0x90, 0x0], [0x97, 0x0], [0xa0, 0x8], [0xa3, 0x3f], [0xa9, 0x1],
+    [0xad, 0x8], [0xb4, 0xd], [0xbb, 0x1]
+];
+var CLASSIC_MAIN_CONSTANTS = [
+    [0x23, 0x0],
+    [0x25, 0x0],
+    [0x34, 0x6000000],
+    [0x36, 0x47],
+    [0x42, 0x1],
+    [0x46, 0x1],
+    [0x49, 0x0],
+    [0x5a, 0x0]
+];
+var CLASSIC_POWER_CONSTANTS = [
+    [0x0, 0x1],
+    [0x5, 0x1],
+    [0x8, 0x0],
+    [0x12, 0x1],
+    [0x1c, 0x0]
+];
 function checkConstants(method, expected) {
-    for (var i = 0; i < expected.length; i++) need((DotNet.integer(method, method.il[expected[i][0]]) >>> 0) === expected[i][1], "unsupported loader algorithm constant");
+    for (var i = 0; i < expected.length; i++)
+        need(
+            DotNet.integer(method, method.il[expected[i][0]]) >>> 0 === expected[i][1],
+            "unsupported loader algorithm constant"
+        );
 }
 
-// Start the target-specific workflow.
 function init() {
-    var directory = DEBUGGER.getOption("OUTDIR"), outfile = DEBUGGER.getOption("OUTFILE"), maximum = DEBUGGER.getOption("MAX_OUTPUT");
-    need(typeof directory === "string" && directory.length > 0 && filename(outfile), "OUTDIR and relative OUTFILE must be valid strings");
-    need(typeof maximum === "number" && maximum >= 0x100 && maximum <= 0x10000000 && Math.floor(maximum) === maximum,
-        "MAX_OUTPUT must be an integer from 0x100 through 0x10000000");
-    var image = DotNet.open(false), entry = DotNet.read(image.cli + 0x14, 4), i;
-    need(Math.floor(entry / 0x1000000) === 6 && entry % 0x1000000 > 0, "managed compressor entry is absent");
-    var main = image.methods[entry % 0x1000000], decryptMethod = null, power = null, initializer = null;
-    need(main != null && DotNet.stringIs(main.name, "Main") && DotNet.signature(main.sig, [0, 1, 8, 0x1d, 0x0e]), "unsupported entry point signature");
+    var directory = DEBUGGER.getOption("OUTDIR"),
+        outfile = DEBUGGER.getOption("OUTFILE"),
+        maximum = DEBUGGER.getOption("MAX_OUTPUT");
+    need(
+        typeof directory === "string" && directory.length > 0 && filename(outfile),
+        "OUTDIR and relative OUTFILE must be valid strings"
+    );
+    need(
+        typeof maximum === "number" &&
+            maximum >= 0x100 &&
+            maximum <= 0x10000000 &&
+            Math.floor(maximum) === maximum,
+        "MAX_OUTPUT must be an integer from 0x100 through 0x10000000"
+    );
+    var image = DotNet.open(false),
+        entry = DotNet.read(image.cli + 0x14, 4),
+        i;
+    need(
+        Math.floor(entry / 0x1000000) === 6 && entry % 0x1000000 > 0,
+        "managed compressor entry is absent"
+    );
+    var main = image.methods[entry % 0x1000000],
+        decryptMethod = null,
+        power = null,
+        initializer = null;
+    need(
+        main != null &&
+            DotNet.stringIs(main.name, "Main") &&
+            DotNet.signature(main.sig, [0, 1, 8, 0x1d, 0x0e]),
+        "unsupported entry point signature"
+    );
     checkOpcodes(main, CLASSIC_MAIN);
     for (i = 1; i <= image.rows[6]; i++) {
         var method = image.methods[i];
         if (method.owner !== main.owner) continue;
-        if (DotNet.stringIs(method.name, "Decrypt")) { need(decryptMethod == null, "ambiguous decrypt helper"); decryptMethod = method; }
-        if (DotNet.stringIs(method.name, "modPow")) { need(power == null, "ambiguous entry RID helper"); power = method; }
-        if (DotNet.stringIs(method.name, ".cctor")) { need(initializer == null, "ambiguous compressor initializer"); initializer = method; }
+        if (DotNet.stringIs(method.name, "Decrypt")) {
+            need(decryptMethod == null, "ambiguous decrypt helper");
+            decryptMethod = method;
+        }
+        if (DotNet.stringIs(method.name, "modPow")) {
+            need(power == null, "ambiguous entry RID helper");
+            power = method;
+        }
+        if (DotNet.stringIs(method.name, ".cctor")) {
+            need(initializer == null, "ambiguous compressor initializer");
+            initializer = method;
+        }
     }
-    need(decryptMethod != null && power != null && initializer != null &&
-        DotNet.signature(decryptMethod.sig, [0, 1, 0x1d, 5, 0x1d, 5]) &&
-        DotNet.signature(power.sig, [0, 3, 0x0b, 0x0b, 0x0b, 0x0b]), "unsupported loader helpers");
-    checkOpcodes(decryptMethod, CLASSIC_DECRYPT); checkOpcodes(power, CLASSIC_POWER);
+    need(
+        decryptMethod != null &&
+            power != null &&
+            initializer != null &&
+            DotNet.signature(decryptMethod.sig, [0, 1, 0x1d, 5, 0x1d, 5]) &&
+            DotNet.signature(power.sig, [0, 3, 0x0b, 0x0b, 0x0b, 0x0b]),
+        "unsupported loader helpers"
+    );
+    checkOpcodes(decryptMethod, CLASSIC_DECRYPT);
+    checkOpcodes(power, CLASSIC_POWER);
     checkConstants(decryptMethod, CLASSIC_DECRYPT_CONSTANTS);
     checkConstants(main, CLASSIC_MAIN_CONSTANTS);
     checkConstants(power, CLASSIC_POWER_CONSTANTS);
-    need(initializer.il.length === 5 && initializer.il[0].op === 0x72 && initializer.il[1].op === 0x80 &&
-        initializer.il[2].op === 0x21 && initializer.il[3].op === 0x80 && initializer.il[4].op === 0x2a &&
-        initializer.il[1].value === main.il[3].value && initializer.il[3].value === main.il[0x35].value,
-        "unsupported compressor initializer coordinates");
-    need(main.il[0x16].value === 0x6000000 + decryptMethod.rid && main.il[0x39].value === 0x6000000 + power.rid &&
-        DotNet.memberIs(main.il[0x1b].value, "System.Reflection", "Assembly", "LoadModule") &&
-        DotNet.memberIs(main.il[0x3c].value, "System.Reflection", "Module", "ResolveMethod") &&
-        DotNet.memberIs(decryptMethod.il[0x67].value, "System.Security.Cryptography", "RijndaelManaged", ".ctor") &&
-        DotNet.memberIs(decryptMethod.il[0x6e].value, "System.Security.Cryptography", "SymmetricAlgorithm", "CreateDecryptor"),
-        "unsupported crypto/module-loader calls");
+    need(
+        initializer.il.length === 5 &&
+            initializer.il[0].op === 0x72 &&
+            initializer.il[1].op === 0x80 &&
+            initializer.il[2].op === 0x21 &&
+            initializer.il[3].op === 0x80 &&
+            initializer.il[4].op === 0x2a &&
+            initializer.il[1].value === main.il[3].value &&
+            initializer.il[3].value === main.il[0x35].value,
+        "unsupported compressor initializer coordinates"
+    );
+    need(
+        main.il[0x16].value === 0x6000000 + decryptMethod.rid &&
+            main.il[0x39].value === 0x6000000 + power.rid &&
+            DotNet.memberIs(main.il[0x1b].value, "System.Reflection", "Assembly", "LoadModule") &&
+            DotNet.memberIs(main.il[0x3c].value, "System.Reflection", "Module", "ResolveMethod") &&
+            DotNet.memberIs(
+                decryptMethod.il[0x67].value,
+                "System.Security.Cryptography",
+                "RijndaelManaged",
+                ".ctor"
+            ) &&
+            DotNet.memberIs(
+                decryptMethod.il[0x6e].value,
+                "System.Security.Cryptography",
+                "SymmetricAlgorithm",
+                "CreateDecryptor"
+            ),
+        "unsupported crypto/module-loader calls"
+    );
     var key0 = DotNet.integer(decryptMethod, decryptMethod.il[0x19]);
-    need(key0 >= 0 && key0 <= 0xff && DotNet.integer(main, main.il[0x36]) === 0x47 &&
-        (DotNet.integer(main, main.il[0x34]) >>> 0) === 0x6000000, "unsupported compressor constants");
-    var rid = DotNet.read(initializer.code + initializer.il[2].at + 1, 8), modulus = DotNet.read(main.code + main.il[0x38].at + 1, 8);
+    need(
+        key0 >= 0 &&
+            key0 <= 0xff &&
+            DotNet.integer(main, main.il[0x36]) === 0x47 &&
+            DotNet.integer(main, main.il[0x34]) >>> 0 === 0x6000000,
+        "unsupported compressor constants"
+    );
+    var rid = DotNet.read(initializer.code + initializer.il[2].at + 1, 8),
+        modulus = DotNet.read(main.code + main.il[0x38].at + 1, 8);
     need(modulus > 1 && modulus <= 0xffffffff && rid < modulus, "RSA entry RID exceeds supported bounds");
     var originalEntry = 0x6000000 + powerMod(rid, 0x47, modulus);
-    var resources = DotNet.resources(), selected = null;
+    var resources = DotNet.resources(),
+        selected = null;
     need(resources.length > 0 && resources.length <= 0x100, "unsupported resource count");
     for (i = 0; i < resources.length; i++) {
         var resource = resources[i];
-        if (resource.implementation === 0 && DotNet.userStringIs(initializer.il[0].value, resource.name)) {
-            need(selected == null, "ambiguous main compressed resource"); selected = resource;
+        if (
+            resource.implementation === 0 &&
+            DotNet.userStringIs(initializer.il[0].value, resource.name)
+        ) {
+            need(selected == null, "ambiguous main compressed resource");
+            selected = resource;
         }
     }
     need(selected != null, "main compressed resource is absent");
-    var donor = Binary.copy(), recovered = decrypt(Binary.slice(selected.offset, selected.size), key0, maximum);
+    var donor = Binary.copy(),
+        recovered = decrypt(Binary.slice(selected.offset, selected.size), key0, maximum);
     recovered = recovered.toAssembly(donor, originalEntry);
     need(recovered != null, "cannot restore assembly identity and entry point");
     var identity = recovered.assemblyInfo();
     need(identity != null && identity.name.length > 0, "recovered main lacks assembly identity");
-    var outputs = [{ name: outfile, data: recovered }], names = {}, total = recovered.size();
+    var outputs = [{ name: outfile, data: recovered }],
+        names = {},
+        total = recovered.size();
     names[outfile.toLowerCase()] = true;
     for (i = 0; i < resources.length; i++) {
         resource = resources[i];
         if (resource.implementation !== 0 || resource.rid === selected.rid) continue;
-        var dependency = decrypt(Binary.slice(resource.offset, resource.size), key0, maximum), info = dependency.assemblyInfo();
+        var dependency = decrypt(Binary.slice(resource.offset, resource.size), key0, maximum),
+            info = dependency.assemblyInfo();
         need(info != null && filename(info.name), "unsafe or missing dependency name");
         var name = info.name + ".dll";
-        need(!names[name.toLowerCase()], "duplicate output filename"); names[name.toLowerCase()] = true;
-        total += dependency.size(); need(total <= maximum, "combined output exceeds MAX_OUTPUT");
+        need(!names[name.toLowerCase()], "duplicate output filename");
+        names[name.toLowerCase()] = true;
+        total += dependency.size();
+        need(total <= maximum, "combined output exceeds MAX_OUTPUT");
         outputs.push({ name: name, data: dependency });
     }
-    for (i = 0; i < outputs.length; i++) need(outputs[i].data.saveTo(directory, outputs[i].name), "cannot save recovered file " + outputs[i].name);
-    DEBUGGER.log("wrote " + directory + "/" + outfile + ": promoted classic netmodule and recovered " + (outputs.length - 1) + " embedded dependencies");
+    for (i = 0; i < outputs.length; i++)
+        need(
+            outputs[i].data.saveTo(directory, outputs[i].name),
+            "cannot save recovered file " + outputs[i].name
+        );
+    DEBUGGER.log(
+        "wrote " +
+            directory +
+            "/" +
+            outfile +
+            ": promoted classic netmodule and recovered " +
+            (outputs.length - 1) +
+            " embedded dependencies"
+    );
 }

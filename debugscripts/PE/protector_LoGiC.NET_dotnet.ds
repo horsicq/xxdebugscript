@@ -2,120 +2,382 @@
 /* Static inverse of the bounded LoGiC.NET base64 / junk-filter / additive UTF-16 profiles.
  * No CLR, native target or decryption method is executed. Identifier renaming
  * is not reversed. Unreferenced helper methods and their data are retained. */
-var rows=[], methods=[], memberRefs=[], usHeap=null, output=null;
-// Script metadata identifies this workflow to the host.
+var rows = [],
+    methods = [],
+    memberRefs = [],
+    usHeap = null,
+    output = null;
 function getScriptInfo() {
     return { name: "LoGiC.NET string deobfuscator", version: "1.1.0" };
 }
 function getDescription() {
-    return "Restores tested LoGiC.NET 1.0-1.5 UTF8/UTF32 base64, junk-filtered base64 and additive UTF16 strings; original names and unused helpers are retained.";
+    return (
+        "Restores tested LoGiC.NET 1.0-1.5 UTF8/UTF32 base64, junk-filtered base64 and " +
+        "additive UTF16 strings; original names and unused helpers are retained."
+    );
 }
 function getDefaultOptions() {
     return 'OUTFILE="deobfuscated.exe";';
 }
-function need(ok, message) { if (!ok) throw "LoGiC.NET: " + message; }
+function need(ok, message) {
+    if (!ok) throw "LoGiC.NET: " + message;
+}
 
-function unitText(units) {var text="",i=0;while(i<units.length){text+=String.fromCharCode(units[i]);i++;}return text;}
-function memberSig(token,ns,owner,name,sig) {
-    return DotNet.memberIs(token,ns,owner,name)&&DotNet.signature(memberRefs[token%0x1000000].sig,sig);
-}
-function encodingGetter(token,name) {
-    if(!DotNet.memberIs(token,"System.Text","Encoding",name))return false;
-    var b=DotNet.blob(memberRefs[token%0x1000000].sig);
-    if(b.size!=4||DotNet.read(b.at,1)!=0||DotNet.read(b.at+1,1)!=0||DotNet.read(b.at+2,1)!=0x12)return false;
-    return DotNet.codedTypeRefIs(DotNet.read(b.at+3,1),"System.Text","Encoding");
-}
-function base64Units(units,encoding,junk) {
-    var alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",text="",i=0;
-    while(i<units.length){var ch=String.fromCharCode(units[i++]);if(junk.indexOf(ch)<0)text+=ch;}
-    need(text.length%4==0,"noncanonical base64 length");var bytes=[];i=0;
-    while(i<text.length){
-        var a=alphabet.indexOf(text.charAt(i)),b=alphabet.indexOf(text.charAt(i+1)),c=alphabet.indexOf(text.charAt(i+2)),d=alphabet.indexOf(text.charAt(i+3));
-        var padC=text.charAt(i+2)=="=",padD=text.charAt(i+3)=="=";
-        need(a>=0&&b>=0&&(c>=0||padC)&&(d>=0||padD)&&(!padC||padD)&&(!(padC||padD)||i+4==text.length),"invalid base64 alphabet/padding");
-        need((!padC||(b&15)==0)&&(!padD||padC||(c&3)==0),"noncanonical base64 padding bits");
-        bytes.push(a*4+Math.floor(b/16));if(!padC)bytes.push((b&15)*16+Math.floor(c/4));if(!padD)bytes.push((c&3)*64+d);i+=4;
+function unitText(units) {
+    var text = "",
+        i = 0;
+    while (i < units.length) {
+        text += String.fromCharCode(units[i]);
+        i++;
     }
-    if(encoding=="utf8")return DotNet.utf16(bytes,0,bytes.length);
-    need(bytes.length%4==0,"invalid UTF32 byte extent");var result=[];i=0;
-    while(i<bytes.length){var cp=bytes[i]+bytes[i+1]*0x100+bytes[i+2]*0x10000+bytes[i+3]*0x1000000;i+=4;
-        need(cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff),"invalid UTF32 scalar");
-        if(cp<0x10000)result.push(cp);else{cp-=0x10000;result.push(0xd800+Math.floor(cp/0x400));result.push(0xdc00+(cp&0x3ff));}}
+    return text;
+}
+function memberSig(token, ns, owner, name, sig) {
+    return (
+        DotNet.memberIs(token, ns, owner, name) &&
+        DotNet.signature(memberRefs[token % 0x1000000].sig, sig)
+    );
+}
+function encodingGetter(token, name) {
+    if (!DotNet.memberIs(token, "System.Text", "Encoding", name)) return false;
+    var b = DotNet.blob(memberRefs[token % 0x1000000].sig);
+    if (
+        b.size != 4 ||
+        DotNet.read(b.at, 1) != 0 ||
+        DotNet.read(b.at + 1, 1) != 0 ||
+        DotNet.read(b.at + 2, 1) != 0x12
+    )
+        return false;
+    return DotNet.codedTypeRefIs(DotNet.read(b.at + 3, 1), "System.Text", "Encoding");
+}
+function base64Units(units, encoding, junk) {
+    var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+        text = "",
+        i = 0;
+    while (i < units.length) {
+        var ch = String.fromCharCode(units[i++]);
+        if (junk.indexOf(ch) < 0) text += ch;
+    }
+    need(text.length % 4 == 0, "noncanonical base64 length");
+    var bytes = [];
+    i = 0;
+    while (i < text.length) {
+        var a = alphabet.indexOf(text.charAt(i)),
+            b = alphabet.indexOf(text.charAt(i + 1)),
+            c = alphabet.indexOf(text.charAt(i + 2)),
+            d = alphabet.indexOf(text.charAt(i + 3));
+        var padC = text.charAt(i + 2) == "=",
+            padD = text.charAt(i + 3) == "=";
+        need(
+            a >= 0 &&
+                b >= 0 &&
+                (c >= 0 || padC) &&
+                (d >= 0 || padD) &&
+                (!padC || padD) &&
+                (!(padC || padD) || i + 4 == text.length),
+            "invalid base64 alphabet/padding"
+        );
+        need(
+            (!padC || (b & 15) == 0) && (!padD || padC || (c & 3) == 0),
+            "noncanonical base64 padding bits"
+        );
+        bytes.push(a * 4 + Math.floor(b / 16));
+        if (!padC) bytes.push((b & 15) * 16 + Math.floor(c / 4));
+        if (!padD) bytes.push((c & 3) * 64 + d);
+        i += 4;
+    }
+    if (encoding == "utf8") return DotNet.utf16(bytes, 0, bytes.length);
+    need(bytes.length % 4 == 0, "invalid UTF32 byte extent");
+    var result = [];
+    i = 0;
+    while (i < bytes.length) {
+        var cp = bytes[i] + bytes[i + 1] * 0x100 + bytes[i + 2] * 0x10000 + bytes[i + 3] * 0x1000000;
+        i += 4;
+        need(cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff), "invalid UTF32 scalar");
+        if (cp < 0x10000) result.push(cp);
+        else {
+            cp -= 0x10000;
+            result.push(0xd800 + Math.floor(cp / 0x400));
+            result.push(0xdc00 + (cp & 0x3ff));
+        }
+    }
     return result;
 }
 
-// Start the target-specific workflow.
 function init() {
-    var image=DotNet.open(true,true), i=0, m;
-    rows=image.rows;
-    methods=image.methods;
-    memberRefs=image.memberRefs;
-    usHeap=image.usHeap;
-    need(rows[0]==1&&rows[2]>0&&rows[6]>0,"missing managed code");
-    need(usHeap!=null,"encrypted user-string heap missing");
+    var image = DotNet.open(true, true),
+        i = 0,
+        m;
+    rows = image.rows;
+    methods = image.methods;
+    memberRefs = image.memberRefs;
+    usHeap = image.usHeap;
+    need(rows[0] == 1 && rows[2] > 0 && rows[6] > 0, "missing managed code");
+    need(usHeap != null, "encrypted user-string heap missing");
 
-    var decoder=null,pool=DotNet.userStringPool(),replacements=[],k=0;
-    var originalAdditiveShape=[254,9,5,0,32,38,53,178,4,49,0,254,9,4,0,32,53,106,7,0,49,0,115,-1,-1,-1,-1,254,14,0,0,254,9,0,0,111,-1,-1,-1,-1,254,14,2,0,32,0,0,0,0,254,14,3,0,43,47,254,12,2,0,254,12,3,0,147,254,14,1,0,254,12,0,0,254,12,1,0,254,9,2,0,89,209,111,-1,-1,-1,-1,38,254,12,3,0,32,1,0,0,0,88,254,14,3,0,254,12,3,0,254,12,2,0,142,105,50,197,254,9,1,0,32,61,55,0,0,47,0,254,9,4,0,32,142,159,23,0,47,0,254,12,0,0,111,-1,-1,-1,-1,42];
-    var additive15Shape=[254,9,5,0,32,38,53,178,4,62,0,0,0,0,115,-1,-1,-1,-1,254,14,0,0,254,9,0,0,111,-1,-1,-1,-1,254,14,2,0,32,0,0,0,0,254,14,3,0,56,47,0,0,0,254,12,2,0,254,12,3,0,147,254,14,1,0,254,12,0,0,254,12,1,0,254,9,2,0,89,209,111,-1,-1,-1,-1,38,254,12,3,0,32,1,0,0,0,88,254,14,3,0,254,12,3,0,254,12,2,0,142,105,63,194,255,255,255,254,9,1,0,32,61,55,0,0,60,0,0,0,0,254,12,0,0,111,-1,-1,-1,-1,42];
-    var baseShape=[0,0x28,-1,-1,-1,-1,2,0x28,-1,-1,-1,-1,0x6f,-1,-1,-1,-1,0x2a];
-    var junkShape=[114,-1,-1,-1,-1,40,-1,-1,-1,-1,254,14,0,0,254,12,0,0,254,14,2,0,32,0,0,0,0,254,14,3,0,56,60,0,0,0,254,12,2,0,254,12,3,0,147,254,14,1,0,254,9,0,0,254,13,1,0,254,22,-1,-1,-1,-1,111,-1,-1,-1,-1,126,-1,-1,-1,-1,111,-1,-1,-1,-1,254,11,0,0,254,12,3,0,32,1,0,0,0,88,254,14,3,0,254,12,3,0,254,12,2,0,142,105,63,181,255,255,255,40,-1,-1,-1,-1,254,9,0,0,40,-1,-1,-1,-1,111,-1,-1,-1,-1,42],junkChars="*$,;:!ù^*&é\"'(-è_çà)";
-    i=1;while(i<=rows[6]){
-        var candidate=methods[i],mode="",encoding="",junk="",variant=0;
-        if(candidate.owner==1&&(candidate.flags&0x10)&&!candidate.extra){
-            if(DotNet.signature(candidate.sig,[0,6,0x0e,0x0e,8,8,8,8,8])){
-                if(DotNet.match(candidate,originalAdditiveShape)){mode="additive";variant=0;}
-                else if(DotNet.match(candidate,additive15Shape)){mode="additive";variant=1;}
-            }else if(DotNet.signature(candidate.sig,[0,1,0x0e,0x0e])){
-                if(DotNet.match(candidate,baseShape)){
-                    var getter=DotNet.codeRead(candidate,2,4);
-                    if(encodingGetter(getter,"get_UTF8"))encoding="utf8";else if(encodingGetter(getter,"get_UTF32"))encoding="utf32";
-                    if(encoding&&memberSig(DotNet.codeRead(candidate,8,4),"System","Convert","FromBase64String",[0,1,0x1d,5,0x0e])&&memberSig(DotNet.codeRead(candidate,13,4),"System.Text","Encoding","GetString",[0x20,1,0x0e,0x1d,5]))mode="base64";
-                }else if(DotNet.match(candidate,junkShape)){
-                    need(unitText(DotNet.userString(DotNet.codeRead(candidate,1,4)))==junkChars,"unexpected junk alphabet");
-                    need(memberSig(DotNet.codeRead(candidate,6,4),"System","String","ToCharArray",[0x20,0,0x1d,3])&&DotNet.typeRefIs(DotNet.codeRead(candidate,59,4),"System","Char"),"unexpected junk character members");
-                    need(memberSig(DotNet.codeRead(candidate,64,4),"System","Object","ToString",[0x20,0,0x0e])&&memberSig(DotNet.codeRead(candidate,69,4),"System","String","Empty",[6,0x0e])&&memberSig(DotNet.codeRead(candidate,74,4),"System","String","Replace",[0x20,2,0x0e,0x0e,0x0e]),"unexpected junk replacement members");
-                    need(encodingGetter(DotNet.codeRead(candidate,112,4),"get_UTF32")&&memberSig(DotNet.codeRead(candidate,121,4),"System","Convert","FromBase64String",[0,1,0x1d,5,0x0e])&&memberSig(DotNet.codeRead(candidate,126,4),"System.Text","Encoding","GetString",[0x20,1,0x0e,0x1d,5]),"unexpected junk encoding members");
-                    need(DotNet.localSignature(candidate,[7,4,0x1d,3,3,0x1d,3,8]),"unsupported junk decoder locals");
-                    mode="base64";encoding="utf32";junk=junkChars;
+    var decoder = null,
+        pool = DotNet.userStringPool(),
+        replacements = [],
+        k = 0;
+    var originalAdditiveShape = [
+        254, 9, 5, 0, 32, 38, 53, 178, 4, 49, 0, 254, 9, 4, 0, 32, 53, 106, 7, 0, 49, 0, 115, -1, -1, -1,
+        -1, 254, 14, 0, 0, 254, 9, 0, 0, 111, -1, -1, -1, -1, 254, 14, 2, 0, 32, 0, 0, 0, 0, 254, 14, 3,
+        0, 43, 47, 254, 12, 2, 0, 254, 12, 3, 0, 147, 254, 14, 1, 0, 254, 12, 0, 0, 254, 12, 1, 0, 254, 9,
+        2, 0, 89, 209, 111, -1, -1, -1, -1, 38, 254, 12, 3, 0, 32, 1, 0, 0, 0, 88, 254, 14, 3, 0, 254, 12,
+        3, 0, 254, 12, 2, 0, 142, 105, 50, 197, 254, 9, 1, 0, 32, 61, 55, 0, 0, 47, 0, 254, 9, 4, 0, 32,
+        142, 159, 23, 0, 47, 0, 254, 12, 0, 0, 111, -1, -1, -1, -1, 42
+    ];
+    var additive15Shape = [
+        254, 9, 5, 0, 32, 38, 53, 178, 4, 62, 0, 0, 0, 0, 115, -1, -1, -1, -1, 254, 14, 0, 0, 254, 9, 0,
+        0, 111, -1, -1, -1, -1, 254, 14, 2, 0, 32, 0, 0, 0, 0, 254, 14, 3, 0, 56, 47, 0, 0, 0, 254, 12, 2,
+        0, 254, 12, 3, 0, 147, 254, 14, 1, 0, 254, 12, 0, 0, 254, 12, 1, 0, 254, 9, 2, 0, 89, 209, 111,
+        -1, -1, -1, -1, 38, 254, 12, 3, 0, 32, 1, 0, 0, 0, 88, 254, 14, 3, 0, 254, 12, 3, 0, 254, 12, 2,
+        0, 142, 105, 63, 194, 255, 255, 255, 254, 9, 1, 0, 32, 61, 55, 0, 0, 60, 0, 0, 0, 0, 254, 12, 0,
+        0, 111, -1, -1, -1, -1, 42
+    ];
+    var baseShape = [0, 0x28, -1, -1, -1, -1, 2, 0x28, -1, -1, -1, -1, 0x6f, -1, -1, -1, -1, 0x2a];
+    var junkShape = [
+            114, -1, -1, -1, -1, 40, -1, -1, -1, -1, 254, 14, 0, 0, 254, 12, 0, 0, 254, 14, 2, 0, 32, 0,
+            0, 0, 0, 254, 14, 3, 0, 56, 60, 0, 0, 0, 254, 12, 2, 0, 254, 12, 3, 0, 147, 254, 14, 1, 0,
+            254, 9, 0, 0, 254, 13, 1, 0, 254, 22, -1, -1, -1, -1, 111, -1, -1, -1, -1, 126, -1, -1, -1,
+            -1, 111, -1, -1, -1, -1, 254, 11, 0, 0, 254, 12, 3, 0, 32, 1, 0, 0, 0, 88, 254, 14, 3, 0, 254,
+            12, 3, 0, 254, 12, 2, 0, 142, 105, 63, 181, 255, 255, 255, 40, -1, -1, -1, -1, 254, 9, 0, 0,
+            40, -1, -1, -1, -1, 111, -1, -1, -1, -1, 42
+        ],
+        junkChars = "*$,;:!ù^*&é\"'(-è_çà)";
+    i = 1;
+    while (i <= rows[6]) {
+        var candidate = methods[i],
+            mode = "",
+            encoding = "",
+            junk = "",
+            variant = 0;
+        if (candidate.owner == 1 && candidate.flags & 0x10 && !candidate.extra) {
+            if (DotNet.signature(candidate.sig, [0, 6, 0x0e, 0x0e, 8, 8, 8, 8, 8])) {
+                if (DotNet.match(candidate, originalAdditiveShape)) {
+                    mode = "additive";
+                    variant = 0;
+                } else if (DotNet.match(candidate, additive15Shape)) {
+                    mode = "additive";
+                    variant = 1;
+                }
+            } else if (DotNet.signature(candidate.sig, [0, 1, 0x0e, 0x0e])) {
+                if (DotNet.match(candidate, baseShape)) {
+                    var getter = DotNet.codeRead(candidate, 2, 4);
+                    if (encodingGetter(getter, "get_UTF8")) encoding = "utf8";
+                    else if (encodingGetter(getter, "get_UTF32")) encoding = "utf32";
+                    if (
+                        encoding &&
+                        memberSig(
+                            DotNet.codeRead(candidate, 8, 4),
+                            "System",
+                            "Convert",
+                            "FromBase64String",
+                            [0, 1, 0x1d, 5, 0x0e]
+                        ) &&
+                        memberSig(
+                            DotNet.codeRead(candidate, 13, 4),
+                            "System.Text",
+                            "Encoding",
+                            "GetString",
+                            [0x20, 1, 0x0e, 0x1d, 5]
+                        )
+                    )
+                        mode = "base64";
+                } else if (DotNet.match(candidate, junkShape)) {
+                    need(
+                        unitText(DotNet.userString(DotNet.codeRead(candidate, 1, 4))) == junkChars,
+                        "unexpected junk alphabet"
+                    );
+                    need(
+                        memberSig(
+                            DotNet.codeRead(candidate, 6, 4),
+                            "System",
+                            "String",
+                            "ToCharArray",
+                            [0x20, 0, 0x1d, 3]
+                        ) && DotNet.typeRefIs(DotNet.codeRead(candidate, 59, 4), "System", "Char"),
+                        "unexpected junk character members"
+                    );
+                    need(
+                        memberSig(
+                            DotNet.codeRead(candidate, 64, 4),
+                            "System",
+                            "Object",
+                            "ToString",
+                            [0x20, 0, 0x0e]
+                        ) &&
+                            memberSig(
+                                DotNet.codeRead(candidate, 69, 4),
+                                "System",
+                                "String",
+                                "Empty",
+                                [6, 0x0e]
+                            ) &&
+                            memberSig(
+                                DotNet.codeRead(candidate, 74, 4),
+                                "System",
+                                "String",
+                                "Replace",
+                                [0x20, 2, 0x0e, 0x0e, 0x0e]
+                            ),
+                        "unexpected junk replacement members"
+                    );
+                    need(
+                        encodingGetter(DotNet.codeRead(candidate, 112, 4), "get_UTF32") &&
+                            memberSig(
+                                DotNet.codeRead(candidate, 121, 4),
+                                "System",
+                                "Convert",
+                                "FromBase64String",
+                                [0, 1, 0x1d, 5, 0x0e]
+                            ) &&
+                            memberSig(
+                                DotNet.codeRead(candidate, 126, 4),
+                                "System.Text",
+                                "Encoding",
+                                "GetString",
+                                [0x20, 1, 0x0e, 0x1d, 5]
+                            ),
+                        "unexpected junk encoding members"
+                    );
+                    need(
+                        DotNet.localSignature(candidate, [7, 4, 0x1d, 3, 3, 0x1d, 3, 8]),
+                        "unsupported junk decoder locals"
+                    );
+                    mode = "base64";
+                    encoding = "utf32";
+                    junk = junkChars;
                 }
             }
-            if(mode=="additive"){
-                var ctorToken=DotNet.codeRead(candidate,variant?15:23,4),charsToken=DotNet.codeRead(candidate,variant?28:36,4),appendToken=DotNet.codeRead(candidate,variant?78:83,4),strToken=DotNet.codeRead(candidate,variant?131:141,4);
-                need(memberSig(ctorToken,"System.Text","StringBuilder",".ctor",[0x20,0,1])&&memberSig(charsToken,"System","String","ToCharArray",[0x20,0,0x1d,3])&&memberSig(strToken,"System","Object","ToString",[0x20,0,0x0e]),"unexpected additive decoder members");
-                need(DotNet.memberIs(appendToken,"System.Text","StringBuilder","Append"),"unexpected additive Append member");
-                var ar=memberRefs[appendToken%0x1000000],parent=ar.parent,encoded=Math.floor(parent/8)*4+1,expected=[0x20,1,0x12],locals=[7,4,0x12];
-                need(parent%8==1&&encoded<0x4000,"unsupported StringBuilder type encoding");
-                if(encoded<0x80){expected.push(encoded);locals.push(encoded);}else{expected.push(0x80+Math.floor(encoded/0x100));expected.push(encoded&0xff);locals.push(0x80+Math.floor(encoded/0x100));locals.push(encoded&0xff);}expected.push(3);locals.push(3);locals.push(0x1d);locals.push(3);locals.push(8);
-                need(DotNet.signature(ar.sig,expected)&&DotNet.localSignature(candidate,locals),"unsupported additive Append/locals signature");
-            }
-            if(mode){need(decoder==null,"multiple matching string decoders");decoder=candidate;decoder.mode=mode;decoder.encoding=encoding;decoder.junk=junk;}
-        }i++;
-    }
-    need(decoder!=null,"supported LoGiC.NET decoder not found");
-    i=1;while(i<=rows[6]){need(methods[i].owner!=decoder.owner||!DotNet.stringIs(methods[i].name,".cctor"),"decoder owner has a static initializer");i++;}
-    i=1;while(i<=rows[6]){
-        var method=methods[i];k=0;
-        while(k<method.il.length){
-            var ins=method.il[k],argCount=decoder.mode=="additive"?5:0;
-            if(ins.op==0x72&&k+argCount+1<method.il.length){
-                var j=1,valid=true;
-                while(j<=argCount){if(method.il[k+j].op!=0x20||method.il[k+j].width!=5)valid=false;j++;}
-                var call=method.il[k+argCount+1];
-                if(valid&&call.op==0x28&&call.value==0x6000000+decoder.rid){
-                    var first=ins.at,spanEnd=call.at+call.width;
-                    need(spanEnd-first==(argCount+2)*5,"noncontiguous encoded string span");DotNet.safeSpan(method,first,spanEnd);
-                    var units=DotNet.userString(ins.value),z=0;
-                    if(decoder.mode=="additive"){var key=method.il[k+2].value&0xffff;while(z<units.length){units[z]=(units[z]-key+0x10000)&0xffff;z++;}}
-                    else units=base64Units(units,decoder.encoding,decoder.junk);
-                    replacements.push({at:method.code+first,end:method.code+spanEnd,token:DotNet.appendString(pool,units)});k+=argCount+1;
+            if (mode == "additive") {
+                var ctorToken = DotNet.codeRead(candidate, variant ? 15 : 23, 4),
+                    charsToken = DotNet.codeRead(candidate, variant ? 28 : 36, 4),
+                    appendToken = DotNet.codeRead(candidate, variant ? 78 : 83, 4),
+                    strToken = DotNet.codeRead(candidate, variant ? 131 : 141, 4);
+                need(
+                    memberSig(ctorToken, "System.Text", "StringBuilder", ".ctor", [0x20, 0, 1]) &&
+                        memberSig(charsToken, "System", "String", "ToCharArray", [0x20, 0, 0x1d, 3]) &&
+                        memberSig(strToken, "System", "Object", "ToString", [0x20, 0, 0x0e]),
+                    "unexpected additive decoder members"
+                );
+                need(
+                    DotNet.memberIs(appendToken, "System.Text", "StringBuilder", "Append"),
+                    "unexpected additive Append member"
+                );
+                var ar = memberRefs[appendToken % 0x1000000],
+                    parent = ar.parent,
+                    encoded = Math.floor(parent / 8) * 4 + 1,
+                    expected = [0x20, 1, 0x12],
+                    locals = [7, 4, 0x12];
+                need(parent % 8 == 1 && encoded < 0x4000, "unsupported StringBuilder type encoding");
+                if (encoded < 0x80) {
+                    expected.push(encoded);
+                    locals.push(encoded);
+                } else {
+                    expected.push(0x80 + Math.floor(encoded / 0x100));
+                    expected.push(encoded & 0xff);
+                    locals.push(0x80 + Math.floor(encoded / 0x100));
+                    locals.push(encoded & 0xff);
                 }
-            }k++;
-        }i++;
+                expected.push(3);
+                locals.push(3);
+                locals.push(0x1d);
+                locals.push(3);
+                locals.push(8);
+                need(
+                    DotNet.signature(ar.sig, expected) && DotNet.localSignature(candidate, locals),
+                    "unsupported additive Append/locals signature"
+                );
+            }
+            if (mode) {
+                need(decoder == null, "multiple matching string decoders");
+                decoder = candidate;
+                decoder.mode = mode;
+                decoder.encoding = encoding;
+                decoder.junk = junk;
+            }
+        }
+        i++;
     }
-    need(replacements.length>0,"no protected string sites found");var profile={count:replacements.length};
-    var outfile=DEBUGGER.getOption("OUTFILE"); need(typeof outfile=="string"&&outfile.length>0,"OUTFILE must be a nonempty string");
-    output=DotNet.rebuildUserStrings(pool); need(output!=null,"cannot rebuild user-string metadata");
-    i=0; while(i<replacements.length) { need(output.write(replacements[i].at,0x72,1)&&output.write(replacements[i].at+1,replacements[i].token,4),"cannot restore ldstr"); var pad=replacements[i].at+5;while(pad<replacements[i].end){need(output.write(pad,0,1),"cannot clear decoder arguments");pad++;} i++; }
-    need(output.save(outfile),"cannot save deobfuscated assembly");
-    DEBUGGER.log("wrote "+outfile+": restored "+profile.count+" strings at "+replacements.length+" call sites; unused helpers retained");
+    need(decoder != null, "supported LoGiC.NET decoder not found");
+    i = 1;
+    while (i <= rows[6]) {
+        need(
+            methods[i].owner != decoder.owner || !DotNet.stringIs(methods[i].name, ".cctor"),
+            "decoder owner has a static initializer"
+        );
+        i++;
+    }
+    i = 1;
+    while (i <= rows[6]) {
+        var method = methods[i];
+        k = 0;
+        while (k < method.il.length) {
+            var ins = method.il[k],
+                argCount = decoder.mode == "additive" ? 5 : 0;
+            if (ins.op == 0x72 && k + argCount + 1 < method.il.length) {
+                var j = 1,
+                    valid = true;
+                while (j <= argCount) {
+                    if (method.il[k + j].op != 0x20 || method.il[k + j].width != 5) valid = false;
+                    j++;
+                }
+                var call = method.il[k + argCount + 1];
+                if (valid && call.op == 0x28 && call.value == 0x6000000 + decoder.rid) {
+                    var first = ins.at,
+                        spanEnd = call.at + call.width;
+                    need(spanEnd - first == (argCount + 2) * 5, "noncontiguous encoded string span");
+                    DotNet.safeSpan(method, first, spanEnd);
+                    var units = DotNet.userString(ins.value),
+                        z = 0;
+                    if (decoder.mode == "additive") {
+                        var key = method.il[k + 2].value & 0xffff;
+                        while (z < units.length) {
+                            units[z] = (units[z] - key + 0x10000) & 0xffff;
+                            z++;
+                        }
+                    } else units = base64Units(units, decoder.encoding, decoder.junk);
+                    replacements.push({
+                        at: method.code + first,
+                        end: method.code + spanEnd,
+                        token: DotNet.appendString(pool, units)
+                    });
+                    k += argCount + 1;
+                }
+            }
+            k++;
+        }
+        i++;
+    }
+    need(replacements.length > 0, "no protected string sites found");
+    var profile = { count: replacements.length };
+    var outfile = DEBUGGER.getOption("OUTFILE");
+    need(typeof outfile == "string" && outfile.length > 0, "OUTFILE must be a nonempty string");
+    output = DotNet.rebuildUserStrings(pool);
+    need(output != null, "cannot rebuild user-string metadata");
+    i = 0;
+    while (i < replacements.length) {
+        need(
+            output.write(replacements[i].at, 0x72, 1) &&
+                output.write(replacements[i].at + 1, replacements[i].token, 4),
+            "cannot restore ldstr"
+        );
+        var pad = replacements[i].at + 5;
+        while (pad < replacements[i].end) {
+            need(output.write(pad, 0, 1), "cannot clear decoder arguments");
+            pad++;
+        }
+        i++;
+    }
+    need(output.save(outfile), "cannot save deobfuscated assembly");
+    DEBUGGER.log(
+        "wrote " +
+            outfile +
+            ": restored " +
+            profile.count +
+            " strings at " +
+            replacements.length +
+            " call sites; unused helpers retained"
+    );
 }

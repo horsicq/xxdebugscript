@@ -2,67 +2,110 @@
 /* Static restoration for the verified MaxtoCode 3.20 method-map profile.
  * Native MRuntime DLLs and the protected program are not executed. */
 function getScriptInfo() {
-    return { name:  "MaxtoCode .NET static restorer", version:  "1.0.0" };
+    return { name: "MaxtoCode .NET static restorer", version: "1.0.0" };
 }
 function getDescription() {
-    return "Restores the tested MaxtoCode 3.20 three-fragment CIL bodies and XOR resources, validates the decoded methods and disconnects verified native-runtime initializer calls. Preserves names, metadata pointers and unused helper/runtime data; rejects other encryption profiles.";
+    return (
+        "Restores the tested MaxtoCode 3.20 three-fragment CIL bodies and XOR resources, " +
+        "validates the decoded methods and disconnects verified native-runtime initializer " +
+        "calls. Preserves names, metadata pointers and unused helper/runtime data; rejects " +
+        "other encryption profiles."
+    );
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe"; MAX_IMAGE=0x10000000; MAX_METHOD=0x1000000;';
 }
-function need(ok, message) { if (!ok) throw "MaxtoCode: " + message; }
-function put(output, at, value, width) { need(output.write(at, value, width), "output write failed"); }
-function u32(at) { return DotNet.read(at, 4); }
-function x32(at, key) { return (u32(at) ^ key) >>> 0; }
-function keyByte(index) { need(index >= 0 && index < 0x2000, "key index exceeds verified profile"); return DotNet.read(keyAt + index, 1); }
-function keyWord(index) { need(index >= 0 && index <= 0x1ffc, "key word exceeds verified profile"); return u32(keyAt + index); }
-function word(bytes, value) { for (var i = 0; i < 4; i++) bytes.push((value >>> (i * 8)) & 0xff); }
+function need(ok, message) {
+    if (!ok) throw "MaxtoCode: " + message;
+}
+function put(output, at, value, width) {
+    need(output.write(at, value, width), "output write failed");
+}
+function u32(at) {
+    return DotNet.read(at, 4);
+}
+function x32(at, key) {
+    return (u32(at) ^ key) >>> 0;
+}
+function keyByte(index) {
+    need(index >= 0 && index < 0x2000, "key index exceeds verified profile");
+    return DotNet.read(keyAt + index, 1);
+}
+function keyWord(index) {
+    need(index >= 0 && index <= 0x1ffc, "key word exceeds verified profile");
+    return u32(keyAt + index);
+}
+function word(bytes, value) {
+    for (var i = 0; i < 4; i++) bytes.push((value >>> (i * 8)) & 0xff);
+}
 var keyAt = 0;
 function decode(at, size, real, kind, maximum) {
-    need(real > 0 && real <= size && size <= maximum && at >= 0 && at <= Binary.size() - size,
-        "invalid encrypted fragment extent");
+    need(
+        real > 0 && real <= size && size <= maximum && at >= 0 && at <= Binary.size() - size,
+        "invalid encrypted fragment extent"
+    );
     need(kind >= 1 && kind <= 4, "unsupported fragment encryption type");
-    var bytes = [], i, a, b;
+    var bytes = [],
+        i,
+        a,
+        b;
     if (kind == 1) {
         for (i = 0; i < size; i++) bytes.push(DotNet.read(at + i, 1) ^ keyByte(i % 0x2000));
     } else if (kind == 2) {
-        var cursor = 0, key = 0;
+        var cursor = 0,
+            key = 0;
         while (cursor + 3 <= size) {
             a = DotNet.read(at + cursor, 1) ^ keyByte(key + 1);
             b = DotNet.read(at + cursor + 1, 1) ^ keyByte(key + 2);
             var c = DotNet.read(at + cursor + 2, 1) ^ keyByte(key + 3);
-            bytes.push((a & 0xf0) | (b >>> 4)); bytes.push(((b << 4) | (c & 0x0f)) & 0xff);
-            cursor += 3; key += 4; if (key >= 0x2000) key = 0;
+            bytes.push((a & 0xf0) | (b >>> 4));
+            bytes.push(((b << 4) | (c & 0x0f)) & 0xff);
+            cursor += 3;
+            key += 4;
+            if (key >= 0x2000) key = 0;
         }
         bytes.push(cursor < size ? DotNet.read(at + cursor, 1) ^ keyByte(key) : 0);
     } else {
         need(size % 8 == 0, "rotated fragment is not qword aligned");
         var shifts = kind == 3 ? [6] : [5, 11, 14, 21, 6, 20, 17, 29, 4, 10, 3, 2, 7, 1, 26, 18];
-        var key0 = keyWord(kind == 3 ? 0x10a : 0x15e), key1 = keyWord(kind == 3 ? 0x10e : 0x16a);
+        var key0 = keyWord(kind == 3 ? 0x10a : 0x15e),
+            key1 = keyWord(kind == 3 ? 0x10e : 0x16a);
         for (i = 0; i < size; i += 8) {
-            a = u32(at + i); b = u32(at + i + 4);
+            a = u32(at + i);
+            b = u32(at + i + 4);
             for (var j = 0; j < shifts.length; j++) {
-                var shift = shifts[j], next = ((a << shift) | (b >>> (32 - shift))) >>> 0;
-                b = ((b << shift) | (a >>> (32 - shift))) >>> 0; a = next;
+                var shift = shifts[j],
+                    next = ((a << shift) | (b >>> (32 - shift))) >>> 0;
+                b = ((b << shift) | (a >>> (32 - shift))) >>> 0;
+                a = next;
             }
-            word(bytes, (a ^ key0) >>> 0); word(bytes, (b ^ key1) >>> 0);
+            word(bytes, (a ^ key0) >>> 0);
+            word(bytes, (b ^ key1) >>> 0);
         }
     }
-    need(real <= bytes.length, "decrypted fragment is shorter than declared size"); bytes.length = real; return bytes;
+    need(real <= bytes.length, "decrypted fragment is shorter than declared size");
+    bytes.length = real;
+    return bytes;
 }
 function importMethod(image, moduleName, importName) {
-    var match = 0, forwardedWidth = DotNet.coded(1, [4, 6]);
+    var match = 0,
+        forwardedWidth = DotNet.coded(1, [4, 6]);
     for (var i = 1; i <= image.rows[28]; i++) {
-        var at = DotNet.row(28, i), scope = DotNet.read(at + 2 + forwardedWidth + image.stringWidth, DotNet.idx(26));
+        var at = DotNet.row(28, i),
+            scope = DotNet.read(at + 2 + forwardedWidth + image.stringWidth, DotNet.idx(26));
         need(scope > 0 && scope <= image.rows[26], "invalid native module reference");
         var moduleNameIndex = DotNet.read(DotNet.row(26, scope), image.stringWidth);
-        if (DotNet.stringIs(moduleNameIndex, moduleName) &&
-            DotNet.stringIs(DotNet.read(at + 2 + forwardedWidth, image.stringWidth), importName)) {
+        if (
+            DotNet.stringIs(moduleNameIndex, moduleName) &&
+            DotNet.stringIs(DotNet.read(at + 2 + forwardedWidth, image.stringWidth), importName)
+        ) {
             var member = DotNet.read(at + 2, forwardedWidth);
-            need((member & 1) && member > 1 && !match, "ambiguous runtime import"); match = Math.floor(member / 2);
+            need(member & 1 && member > 1 && !match, "ambiguous runtime import");
+            match = Math.floor(member / 2);
         }
     }
-    need(match > 0 && match <= image.rows[6], "required runtime import is missing"); return match;
+    need(match > 0 && match <= image.rows[6], "required runtime import is missing");
+    return match;
 }
 function disconnect(image, output) {
     var native32 = importMethod(image, "MRuntime3.dll", "MainDLL");
@@ -70,128 +113,280 @@ function disconnect(image, output) {
     var check32 = importMethod(image, "MRuntime3.dll", "CheckRuntime");
     var check64 = importMethod(image, "MRuntime364.dll", "CheckRuntime");
     var owner = image.methods[native32].owner;
-    need(image.methods[native64].owner == owner && image.methods[check32].owner == owner &&
-        image.methods[check64].owner == owner, "runtime import owners differ");
-    var helper = null, worker = null;
+    need(
+        image.methods[native64].owner == owner &&
+            image.methods[check32].owner == owner &&
+            image.methods[check64].owner == owner,
+        "runtime import owners differ"
+    );
+    var helper = null,
+        worker = null;
     for (var i = 1; i <= image.rows[6]; i++) {
         var m = image.methods[i];
-        if (m.owner == owner && m.rva && (m.flags & 0x10) && DotNet.signature(m.sig, [0, 0, 1]) &&
-            m.extra && DotNet.match(m, [0x7e,-1,-1,-1,-1,0x2d,0x0d,0x28,-1,-1,-1,-1,0xde,6,0x28,-1,-1,-1,-1,0xdc,0x2a])) {
-            need(helper == null, "ambiguous runtime initialization guard"); helper = m;
+        if (
+            m.owner == owner &&
+            m.rva &&
+            m.flags & 0x10 &&
+            DotNet.signature(m.sig, [0, 0, 1]) &&
+            m.extra &&
+            DotNet.match(
+                m,
+                [
+                    0x7e, -1, -1, -1, -1, 0x2d, 0x0d, 0x28, -1, -1, -1, -1, 0xde, 6, 0x28, -1, -1, -1, -1,
+                    0xdc, 0x2a
+                ]
+            )
+        ) {
+            need(helper == null, "ambiguous runtime initialization guard");
+            helper = m;
             worker = image.methods[DotNet.methodToken(DotNet.codeRead(m, 8, 4))];
         }
     }
-    need(helper != null && worker != null && worker.owner == owner && worker.rva &&
-        (worker.flags & 0x10) && DotNet.signature(worker.sig, [0, 0, 1]), "supported runtime initialization guard missing");
-    var imports = {}, required = [native32, native64, check32, check64];
+    need(
+        helper != null &&
+            worker != null &&
+            worker.owner == owner &&
+            worker.rva &&
+            worker.flags & 0x10 &&
+            DotNet.signature(worker.sig, [0, 0, 1]),
+        "supported runtime initialization guard missing"
+    );
+    var imports = {},
+        required = [native32, native64, check32, check64];
     for (i = 0; i < worker.il.length; i++) {
-        var ins = worker.il[i]; if (ins.op == 0x28 && Math.floor(ins.value / 0x1000000) == 6) imports[ins.value % 0x1000000] = true;
+        var ins = worker.il[i];
+        if (ins.op == 0x28 && Math.floor(ins.value / 0x1000000) == 6)
+            imports[ins.value % 0x1000000] = true;
     }
-    for (i = 0; i < required.length; i++) need(imports[required[i]], "runtime worker does not invoke the verified native imports");
+    for (i = 0; i < required.length; i++)
+        need(imports[required[i]], "runtime worker does not invoke the verified native imports");
     var sites = 0;
     for (i = 1; i <= image.rows[6]; i++) {
         m = image.methods[i];
         for (var j = 0; j < m.il.length; j++) {
             ins = m.il[j];
-            if (ins.value == 0x06000000 + helper.rid && (ins.op == 0x28 || ins.op == 0x6f || ins.op == 0xfe06 || ins.op == 0x27)) {
-                need(ins.op == 0x28 && ins.at == 0 && !m.extra && DotNet.stringIs(m.name, ".cctor") &&
-                    DotNet.signature(m.sig, [0, 0, 1]), "unsupported reference to the native initialization guard");
-                DotNet.safeSpan(m, 0, 5); for (var k = 0; k < 5; k++) put(output, m.code + k, 0, 1); sites++;
+            if (
+                ins.value == 0x06000000 + helper.rid &&
+                (ins.op == 0x28 || ins.op == 0x6f || ins.op == 0xfe06 || ins.op == 0x27)
+            ) {
+                need(
+                    ins.op == 0x28 &&
+                        ins.at == 0 &&
+                        !m.extra &&
+                        DotNet.stringIs(m.name, ".cctor") &&
+                        DotNet.signature(m.sig, [0, 0, 1]),
+                    "unsupported reference to the native initialization guard"
+                );
+                DotNet.safeSpan(m, 0, 5);
+                for (var k = 0; k < 5; k++) put(output, m.code + k, 0, 1);
+                sites++;
             }
         }
     }
-    need(sites > 0, "runtime guard has no initializer calls"); return sites;
+    need(sites > 0, "runtime guard has no initializer calls");
+    return sites;
 }
-// Start the target-specific workflow.
 function init() {
-    var maximum = DEBUGGER.getOption("MAX_IMAGE"), methodLimit = DEBUGGER.getOption("MAX_METHOD"), outfile = DEBUGGER.getOption("OUTFILE");
-    need(typeof maximum == "number" && maximum == Math.floor(maximum) && maximum >= 0x1000 && maximum <= 0x10000000 &&
-        typeof methodLimit == "number" && methodLimit == Math.floor(methodLimit) && methodLimit > 0 && methodLimit <= maximum,
-        "invalid output bounds");
-    need(typeof outfile == "string" && outfile.length > 0 && Binary.size() <= maximum, "invalid output name or oversized input");
-    var output = Binary.copy(); need(output != null, "cannot copy input");
+    var maximum = DEBUGGER.getOption("MAX_IMAGE"),
+        methodLimit = DEBUGGER.getOption("MAX_METHOD"),
+        outfile = DEBUGGER.getOption("OUTFILE");
+    need(
+        typeof maximum == "number" &&
+            maximum == Math.floor(maximum) &&
+            maximum >= 0x1000 &&
+            maximum <= 0x10000000 &&
+            typeof methodLimit == "number" &&
+            methodLimit == Math.floor(methodLimit) &&
+            methodLimit > 0 &&
+            methodLimit <= maximum,
+        "invalid output bounds"
+    );
+    need(
+        typeof outfile == "string" && outfile.length > 0 && Binary.size() <= maximum,
+        "invalid output name or oversized input"
+    );
+    var output = Binary.copy();
+    need(output != null, "cannot copy input");
     var image = DotNet.openBufferMetadata(output);
     var dirs = image.opt + (DotNet.read(image.opt, 2) == 0x20b ? 0x70 : 0x60);
-    need(!(DotNet.read(image.cli + 0x10, 4) & 8) && DotNet.read(image.cli + 0x20, 4) == 0 && DotNet.read(image.cli + 0x24, 4) == 0 &&
-        image.rows[32] == 1 && !(DotNet.read(DotNet.row(32, 1) + 0x0c, 4) & 1) &&
-        DotNet.read(dirs + 0x20, 4) == 0 && DotNet.read(dirs + 0x24, 4) == 0,
-        "signed, delay-signed or certificate-bearing input is unsupported");
-    need(image.rows[0] == 1 && image.rows[6] > 0 && image.rows[6] <= 0x10000 && image.rows[32] == 1,
-        "unsupported metadata profile");
-    need(Binary.size() >= 0x1000 && u32(0x900) == 0xa098b387 && u32(0x904) == 0x1e8ebca3,
-        "verified MaxtoCode 3.20 header missing");
+    need(
+        !(DotNet.read(image.cli + 0x10, 4) & 8) &&
+            DotNet.read(image.cli + 0x20, 4) == 0 &&
+            DotNet.read(image.cli + 0x24, 4) == 0 &&
+            image.rows[32] == 1 &&
+            !(DotNet.read(DotNet.row(32, 1) + 0x0c, 4) & 1) &&
+            DotNet.read(dirs + 0x20, 4) == 0 &&
+            DotNet.read(dirs + 0x24, 4) == 0,
+        "signed, delay-signed or certificate-bearing input is unsupported"
+    );
+    need(
+        image.rows[0] == 1 && image.rows[6] > 0 && image.rows[6] <= 0x10000 && image.rows[32] == 1,
+        "unsupported metadata profile"
+    );
+    need(
+        Binary.size() >= 0x1000 && u32(0x900) == 0xa098b387 && u32(0x904) == 0x1e8ebca3,
+        "verified MaxtoCode 3.20 header missing"
+    );
     /* This profile declares five zero padding bytes after its sole MVID.
      * Keep the GUID bytes and all stream offsets; canonicalize only Size. */
-    need(image.guidHeap != null && image.guidHeap.size == 0x15 && image.guidWidth == 2 && image.rows[0] == 1,
-        "unsupported GUID heap profile");
-    for (var table = 0x2d; table < image.rows.length; table++) need(!image.rows[table], "unsupported metadata table family");
+    need(
+        image.guidHeap != null &&
+            image.guidHeap.size == 0x15 &&
+            image.guidWidth == 2 &&
+            image.rows[0] == 1,
+        "unsupported GUID heap profile"
+    );
+    for (var table = 0x2d; table < image.rows.length; table++)
+        need(!image.rows[table], "unsupported metadata table family");
     var moduleGuid = DotNet.row(0, 1) + 2 + image.stringWidth;
-    need(DotNet.read(moduleGuid, 2) == 1 && DotNet.read(moduleGuid + 2, 2) == 0 && DotNet.read(moduleGuid + 4, 2) == 0,
-        "unsupported GUID references");
-    for (var tail = 0x10; tail < 0x15; tail++) need(DotNet.read(image.guidHeap.at + tail, 1) == 0, "nonzero GUID tail cannot be discarded");
+    need(
+        DotNet.read(moduleGuid, 2) == 1 &&
+            DotNet.read(moduleGuid + 2, 2) == 0 &&
+            DotNet.read(moduleGuid + 4, 2) == 0,
+        "unsupported GUID references"
+    );
+    for (var tail = 0x10; tail < 0x15; tail++)
+        need(DotNet.read(image.guidHeap.at + tail, 1) == 0, "nonzero GUID tail cannot be discarded");
     put(output, image.guidHeap.header + 4, 0x10, 4);
-    var keyRva = x32(0xffc, 0x07abf931); keyAt = DotNet.rva(keyRva, 0x2000);
-    need(!(keyWord(0x8c0) == 0x6aa13b13 && keyWord(0x8c4) == 0xd72b991f), "six-fragment profile is unsupported");
-    var mapRva = x32(0xff8, keyWord(0x5a)), dataRva = x32(0xff0, keyWord(0x46));
-    var map = DotNet.rva(mapRva, 8), count = (u32(map) ^ u32(map + 4)) >>> 0;
+    var keyRva = x32(0xffc, 0x07abf931);
+    keyAt = DotNet.rva(keyRva, 0x2000);
+    need(
+        !(keyWord(0x8c0) == 0x6aa13b13 && keyWord(0x8c4) == 0xd72b991f),
+        "six-fragment profile is unsupported"
+    );
+    var mapRva = x32(0xff8, keyWord(0x5a)),
+        dataRva = x32(0xff0, keyWord(0x46));
+    var map = DotNet.rva(mapRva, 8),
+        count = (u32(map) ^ u32(map + 4)) >>> 0;
     need(count > 0 && count <= image.rows[6], "invalid protected method count");
     DotNet.rva(mapRva, 8 + count * 0x45);
-    var bodies = {}, restored = 0;
+    var bodies = {},
+        restored = 0;
     for (var i = 0; i < count; i++) {
-        var at = map + 8 + i * 0x45, rva = x32(at, count), size = x32(at + 4, count);
-        need(rva > 0 && size > 0 && size <= methodLimit && !bodies[rva], "invalid or duplicate protected method");
-        var bodyAt = DotNet.rva(rva, size); need(DotNet.read(bodyAt, 2) == 0xfff3, "protected method sentinel missing");
-        var parts = [], exceptionAt = 0;
+        var at = map + 8 + i * 0x45,
+            rva = x32(at, count),
+            size = x32(at + 4, count);
+        need(
+            rva > 0 && size > 0 && size <= methodLimit && !bodies[rva],
+            "invalid or duplicate protected method"
+        );
+        var bodyAt = DotNet.rva(rva, size);
+        need(DotNet.read(bodyAt, 2) == 0xfff3, "protected method sentinel missing");
+        var parts = [],
+            exceptionAt = 0;
         for (var j = 0; j < 3; j++) {
-            var item = at + 0x0c + j * 0x13, kind = (DotNet.read(item + 1, 2) ^ count) & 0xffff;
-            var relative = x32(item + 3, count), encrypted = x32(item + 7, count), real = x32(item + 11, count);
+            var item = at + 0x0c + j * 0x13,
+                kind = (DotNet.read(item + 1, 2) ^ count) & 0xffff;
+            var relative = x32(item + 3, count),
+                encrypted = x32(item + 7, count),
+                real = x32(item + 11, count);
             if (j == 1) exceptionAt = x32(item + 15, count);
-            if (!real || (j == 1 && !exceptionAt)) { parts.push(null); continue; }
+            if (!real || (j == 1 && !exceptionAt)) {
+                parts.push(null);
+                continue;
+            }
             need(relative <= 0xffffffff - dataRva, "encrypted fragment RVA overflows");
             var source = DotNet.rva(dataRva + relative, encrypted);
             parts.push(decode(source, encrypted, real, kind, methodLimit));
         }
         need(parts[0] != null && parts[2] != null, "protected method header or code fragment missing");
-        var headerBytes = parts[0], codeEnd = 0;
+        var headerBytes = parts[0],
+            codeEnd = 0;
         if ((headerBytes[0] & 3) == 2) codeEnd = 1 + (headerBytes[0] >>> 2);
         else {
-            need(headerBytes.length >= 12 && (headerBytes[0] & 3) == 3, "invalid decrypted method header");
+            need(
+                headerBytes.length >= 12 && (headerBytes[0] & 3) == 3,
+                "invalid decrypted method header"
+            );
             var headerSize = ((headerBytes[0] | (headerBytes[1] << 8)) >>> 12) * 4;
-            var codeSize = (headerBytes[4] | (headerBytes[5] << 8) | (headerBytes[6] << 16) | (headerBytes[7] << 24)) >>> 0;
-            need(headerSize >= 12 && headerSize <= headerBytes.length && codeSize <= size - headerSize, "invalid decrypted CIL extent");
+            var codeSize =
+                (headerBytes[4] |
+                    (headerBytes[5] << 8) |
+                    (headerBytes[6] << 16) |
+                    (headerBytes[7] << 24)) >>>
+                0;
+            need(
+                headerSize >= 12 && headerSize <= headerBytes.length && codeSize <= size - headerSize,
+                "invalid decrypted CIL extent"
+            );
             codeEnd = headerSize + codeSize;
         }
-        need(codeEnd <= size && (!parts[1] || exceptionAt >= codeEnd), "exception or padding overlaps CIL");
-        var body = [], used = [], position = 0;
-        for (j = 0; j < size; j++) { body.push(0); used.push(false); }
+        need(
+            codeEnd <= size && (!parts[1] || exceptionAt >= codeEnd),
+            "exception or padding overlaps CIL"
+        );
+        var body = [],
+            used = [],
+            position = 0;
+        for (j = 0; j < size; j++) {
+            body.push(0);
+            used.push(false);
+        }
         var order = [0, 2, 1];
         for (var block = 0; block < order.length; block++) {
-            var index = order[block], bytes = parts[index]; if (bytes == null) continue;
+            var index = order[block],
+                bytes = parts[index];
+            if (bytes == null) continue;
             if (index == 1) position = exceptionAt;
-            need(position <= size && bytes.length <= size - position, "decrypted fragments exceed method extent");
-            for (j = 0; j < bytes.length; j++) { need(!used[position + j] || (index == 1 && position + j >= codeEnd), "decrypted fragments overlap CIL"); body[position + j] = bytes[j]; used[position + j] = true; }
+            need(
+                position <= size && bytes.length <= size - position,
+                "decrypted fragments exceed method extent"
+            );
+            for (j = 0; j < bytes.length; j++) {
+                need(
+                    !used[position + j] || (index == 1 && position + j >= codeEnd),
+                    "decrypted fragments overlap CIL"
+                );
+                body[position + j] = bytes[j];
+                used[position + j] = true;
+            }
             position += bytes.length;
         }
         for (j = 0; j < size; j++) put(output, bodyAt + j, body[j], 1);
-        bodies[rva] = size; restored++;
+        bodies[rva] = size;
+        restored++;
     }
-    var resourcesRva = x32(0xe10, keyWord(0xa0)), resourceSize = x32(0xe14, keyWord(0xaa));
-    need(x32(0xfe8, keyWord(0)) == 0 && resourcesRva == u32(image.cli + 24) && resourceSize == u32(image.cli + 28),
-        "unsupported resource encryption state or extent");
+    var resourcesRva = x32(0xe10, keyWord(0xa0)),
+        resourceSize = x32(0xe14, keyWord(0xaa));
+    need(
+        x32(0xfe8, keyWord(0)) == 0 &&
+            resourcesRva == u32(image.cli + 24) &&
+            resourceSize == u32(image.cli + 28),
+        "unsupported resource encryption state or extent"
+    );
     var resourceAt = DotNet.rva(resourcesRva, resourceSize);
-    for (i = 0; i < resourceSize; i++) put(output, resourceAt + i, DotNet.read(resourceAt + i, 1) ^ keyByte(i % 0x2000), 1);
-    need(x32(0xe00, keyWord(0x78)) == 0 && x32(0xe04, keyWord(0x82)) == 0,
-        "encrypted #US heap is unsupported in this verified profile");
+    for (i = 0; i < resourceSize; i++)
+        put(output, resourceAt + i, DotNet.read(resourceAt + i, 1) ^ keyByte(i % 0x2000), 1);
+    need(
+        x32(0xe00, keyWord(0x78)) == 0 && x32(0xe04, keyWord(0x82)) == 0,
+        "encrypted #US heap is unsupported in this verified profile"
+    );
     image = DotNet.openBuffer(output);
     var matched = 0;
     for (i = 1; i <= image.rows[6]; i++) {
         var m = image.methods[i];
-        if (bodies[m.rva]) { need(m.length > 0, "restored method has no CIL"); matched++; }
+        if (bodies[m.rva]) {
+            need(m.length > 0, "restored method has no CIL");
+            matched++;
+        }
     }
     need(matched == restored, "method map does not match metadata bodies");
-    var removed = disconnect(image, output), finalImage = DotNet.openBuffer(output), resources = output.resources();
-    need(resources.length == finalImage.rows[40] && resources.length > 0, "restored resources failed validation");
+    var removed = disconnect(image, output),
+        finalImage = DotNet.openBuffer(output),
+        resources = output.resources();
+    need(
+        resources.length == finalImage.rows[40] && resources.length > 0,
+        "restored resources failed validation"
+    );
     need(output.assemblyInfo() != null && output.save(outfile), "cannot save restored executable");
-    DEBUGGER.log("wrote " + outfile + "; restored methods=" + restored + "; native initializer calls removed=" + removed +
-        "; resource bytes decrypted=" + resourceSize);
+    DEBUGGER.log(
+        "wrote " +
+            outfile +
+            "; restored methods=" +
+            restored +
+            "; native initializer calls removed=" +
+            removed +
+            "; resource bytes decrypted=" +
+            resourceSize
+    );
 }

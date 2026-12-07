@@ -5,7 +5,11 @@ function getScriptInfo() {
 }
 
 function getDescription() {
-    return "Extracts bounded .NET PE/ELF apphost bundle manifests 1.0/2.0/6.0, including Deflate members; optionally converts self-contained runtime configuration for an installed shared runtime while preserving the original config.";
+    return (
+        "Extracts bounded .NET PE/ELF apphost bundle manifests 1.0/2.0/6.0, including Deflate " +
+        "members; optionally converts self-contained runtime configuration for an installed " +
+        "shared runtime while preserving the original config."
+    );
 }
 
 function getDefaultOptions() {
@@ -31,12 +35,22 @@ function safePath(text) {
     for (var i = 0; i <= text.length; i++) {
         if (i == text.length || text.charAt(i) == "/") {
             var part = text.substr(start, i - start);
-            need(part.length > 0 && part.length <= 0x100 && part != "." && part != ".." &&
-                part.charAt(part.length - 1) != "." && part.charAt(part.length - 1) != " ", "unsafe member path");
+            need(
+                part.length > 0 &&
+                    part.length <= 0x100 &&
+                    part != "." &&
+                    part != ".." &&
+                    part.charAt(part.length - 1) != "." &&
+                    part.charAt(part.length - 1) != " ",
+                "unsafe member path"
+            );
             start = i + 1;
         } else {
             var ch = text.charCodeAt(i);
-            need(ch >= 0x20 && ch != 0x7f && '<>:"\\|?*'.indexOf(text.charAt(i)) < 0, "unsafe member path");
+            need(
+                ch >= 0x20 && ch != 0x7f && '<>:"\\|?*'.indexOf(text.charAt(i)) < 0,
+                "unsafe member path"
+            );
         }
     }
     return text;
@@ -46,13 +60,20 @@ function uniquePath(files, name) {
     var normalized = lower(name);
     for (var i = 0; i < files.length; i++) {
         var previous = lower(files[i].name);
-        need(previous != normalized && previous.substr(0, normalized.length + 1) != normalized + "/" &&
-            normalized.substr(0, previous.length + 1) != previous + "/", "duplicate or conflicting member path");
+        need(
+            previous != normalized &&
+                previous.substr(0, normalized.length + 1) != normalized + "/" &&
+                normalized.substr(0, previous.length + 1) != previous + "/",
+            "duplicate or conflicting member path"
+        );
     }
 }
 
 function readString(cursor, end) {
-    var size = 0, scale = 1, count = 0, byte = 0;
+    var size = 0,
+        scale = 1,
+        count = 0,
+        byte = 0;
     do {
         need(cursor.at < end && count < 5, "invalid string length");
         byte = Binary.readU8(cursor.at++);
@@ -63,7 +84,8 @@ function readString(cursor, end) {
     need((count == 1 || byte != 0) && size <= 0x1000 && size <= end - cursor.at, "invalid string extent");
     var bytes = [];
     for (var i = 0; i < size; i++) bytes.push(Binary.readU8(cursor.at++));
-    var units = DotNet.utf16(bytes, 0, bytes.length), text = "";
+    var units = DotNet.utf16(bytes, 0, bytes.length),
+        text = "";
     for (i = 0; i < units.length; i++) text += String.fromCharCode(units[i]);
     return text;
 }
@@ -72,104 +94,195 @@ function configObject(bytes) {
     need(bytes.size() <= 0x100000, "runtime configuration is oversized");
     var raw = [];
     for (var i = 0; i < bytes.size(); i++) raw.push(bytes.read(i, 1));
-    var units = DotNet.utf16(raw, 0, raw.length), text = "";
+    var units = DotNet.utf16(raw, 0, raw.length),
+        text = "";
     for (i = 0; i < units.length; i++) text += String.fromCharCode(units[i]);
     return JSON.parse(text);
 }
 
 function runtimeConfig(bytes) {
-    var config = configObject(bytes), options = config.runtimeOptions;
+    var config = configObject(bytes),
+        options = config.runtimeOptions;
     need(options != null && typeof options == "object", "missing runtimeOptions");
     if (options.includedFrameworks == null) return null;
-    need(options.framework == null && options.frameworks == null && Array.isArray(options.includedFrameworks) &&
-        options.includedFrameworks.length > 0 && options.includedFrameworks.length <= 0x10, "unsupported self-contained runtime configuration");
+    need(
+        options.framework == null &&
+            options.frameworks == null &&
+            Array.isArray(options.includedFrameworks) &&
+            options.includedFrameworks.length > 0 &&
+            options.includedFrameworks.length <= 0x10,
+        "unsupported self-contained runtime configuration"
+    );
     for (var i = 0; i < options.includedFrameworks.length; i++) {
         var framework = options.includedFrameworks[i];
-        need(framework != null && typeof framework.name == "string" && framework.name.length > 0 &&
-            typeof framework.version == "string" && framework.version.length > 0, "invalid included framework");
+        need(
+            framework != null &&
+                typeof framework.name == "string" &&
+                framework.name.length > 0 &&
+                typeof framework.version == "string" &&
+                framework.version.length > 0,
+            "invalid included framework"
+        );
     }
     // Preserve every original byte except this canonical producer property key.
     // An escaped/ambiguous spelling is conservatively rejected.
-    var original = [0x22, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65, 0x64, 0x46,
-        0x72, 0x61, 0x6d, 0x65, 0x77, 0x6f, 0x72, 0x6b, 0x73, 0x22];
+    var original = [
+        0x22, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65, 0x64, 0x46, 0x72, 0x61, 0x6d, 0x65, 0x77, 0x6f,
+        0x72, 0x6b, 0x73, 0x22
+    ];
     var replacement = [0x22, 0x66, 0x72, 0x61, 0x6d, 0x65, 0x77, 0x6f, 0x72, 0x6b, 0x73, 0x22];
     var at = bytes.findBytes(0, bytes.size(), original);
-    need(at >= 0 && bytes.findBytes(at + original.length, bytes.size() - at - original.length, original) < 0,
-        "ambiguous runtime configuration property");
+    need(
+        at >= 0 &&
+            bytes.findBytes(at + original.length, bytes.size() - at - original.length, original) < 0,
+        "ambiguous runtime configuration property"
+    );
     var next = at + original.length;
-    while (next < bytes.size() && (bytes.read(next, 1) == 0x20 || bytes.read(next, 1) == 0x09 ||
-        bytes.read(next, 1) == 0x0a || bytes.read(next, 1) == 0x0d)) next++;
-    need(next < bytes.size() && bytes.read(next, 1) == 0x3a, "runtime configuration marker is not a property key");
+    while (
+        next < bytes.size() &&
+        (bytes.read(next, 1) == 0x20 ||
+            bytes.read(next, 1) == 0x09 ||
+            bytes.read(next, 1) == 0x0a ||
+            bytes.read(next, 1) == 0x0d)
+    )
+        next++;
+    need(
+        next < bytes.size() && bytes.read(next, 1) == 0x3a,
+        "runtime configuration marker is not a property key"
+    );
     var result = bytes.slice(0, bytes.size());
-    need(result != null && result.resize(bytes.size() - original.length + replacement.length), "cannot copy runtime configuration");
-    for (i = 0; i < replacement.length; i++) need(result.write(at + i, replacement[i], 1), "cannot write runtime configuration");
+    need(
+        result != null && result.resize(bytes.size() - original.length + replacement.length),
+        "cannot copy runtime configuration"
+    );
+    for (i = 0; i < replacement.length; i++)
+        need(result.write(at + i, replacement[i], 1), "cannot write runtime configuration");
     for (i = at + original.length; i < bytes.size(); i++) {
-        need(result.write(i - original.length + replacement.length, bytes.read(i, 1), 1), "cannot shift runtime configuration");
+        need(
+            result.write(i - original.length + replacement.length, bytes.read(i, 1), 1),
+            "cannot shift runtime configuration"
+        );
     }
-    var converted = configObject(result), convertedOptions = converted.runtimeOptions;
-    need(convertedOptions != null && typeof convertedOptions.includedFrameworks == "undefined" &&
-        Array.isArray(convertedOptions.frameworks) &&
-        JSON.stringify(convertedOptions.frameworks) == JSON.stringify(options.includedFrameworks),
-        "escaped or unrelated runtime configuration property");
+    var converted = configObject(result),
+        convertedOptions = converted.runtimeOptions;
+    need(
+        convertedOptions != null &&
+            typeof convertedOptions.includedFrameworks == "undefined" &&
+            Array.isArray(convertedOptions.frameworks) &&
+            JSON.stringify(convertedOptions.frameworks) == JSON.stringify(options.includedFrameworks),
+        "escaped or unrelated runtime configuration property"
+    );
     return result;
 }
 
-// Start the target-specific workflow.
 function init() {
-    var directory = DEBUGGER.getOption("OUTDIR"), maximum = DEBUGGER.getOption("MAX_OUTPUT");
-    var maxFiles = DEBUGGER.getOption("MAX_FILES"), frameworkDependent = DEBUGGER.getOption("FRAMEWORK_DEPENDENT");
+    var directory = DEBUGGER.getOption("OUTDIR"),
+        maximum = DEBUGGER.getOption("MAX_OUTPUT");
+    var maxFiles = DEBUGGER.getOption("MAX_FILES"),
+        frameworkDependent = DEBUGGER.getOption("FRAMEWORK_DEPENDENT");
     need(typeof directory == "string" && directory.length > 0, "OUTDIR must be a nonempty string");
-    need(typeof maximum == "number" && maximum > 0 && maximum <= 0x10000000 &&
-        maximum == Math.floor(maximum), "invalid MAX_OUTPUT");
-    need(typeof maxFiles == "number" && maxFiles > 0 && maxFiles <= 0x1000 &&
-        maxFiles == Math.floor(maxFiles), "invalid MAX_FILES");
+    need(
+        typeof maximum == "number" &&
+            maximum > 0 &&
+            maximum <= 0x10000000 &&
+            maximum == Math.floor(maximum),
+        "invalid MAX_OUTPUT"
+    );
+    need(
+        typeof maxFiles == "number" &&
+            maxFiles > 0 &&
+            maxFiles <= 0x1000 &&
+            maxFiles == Math.floor(maxFiles),
+        "invalid MAX_FILES"
+    );
     need(typeof frameworkDependent == "boolean", "FRAMEWORK_DEPENDENT must be a boolean");
     var size = Binary.size();
-    need(size >= 0x40 && size <= 0x10000000 && (Binary.isPE() || DotNet.read(0, 4) == 0x464c457f), "expected PE or ELF apphost");
-    var signature = [0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38, 0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
-        0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18, 0xee, 0x3b, 0x2d, 0xce, 0x24, 0xb3, 0x6a, 0xae];
+    need(
+        size >= 0x40 && size <= 0x10000000 && (Binary.isPE() || DotNet.read(0, 4) == 0x464c457f),
+        "expected PE or ELF apphost"
+    );
+    var signature = [
+        0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38, 0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
+        0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18, 0xee, 0x3b, 0x2d, 0xce, 0x24, 0xb3, 0x6a, 0xae
+    ];
     var marker = Binary.findBytes(8, size - 8, signature);
     need(marker >= 8, "missing apphost bundle marker");
     var header = DotNet.read(marker - 8, 8);
     need(header >= marker + signature.length && header <= size - 0x10, "invalid bundle header offset");
-    var major = DotNet.read(header, 4), minor = DotNet.read(header + 4, 4), count = DotNet.read(header + 8, 4);
-    need((major == 1 || major == 2 || major == 6) && minor == 0 && count > 0 && count <= maxFiles, "unsupported manifest version or file count");
-    var cursor = { at: header + 0xc }, identity = readString(cursor, size);
+    var major = DotNet.read(header, 4),
+        minor = DotNet.read(header + 4, 4),
+        count = DotNet.read(header + 8, 4);
+    need(
+        (major == 1 || major == 2 || major == 6) && minor == 0 && count > 0 && count <= maxFiles,
+        "unsupported manifest version or file count"
+    );
+    var cursor = { at: header + 0xc },
+        identity = readString(cursor, size);
     need(identity.length > 0 && identity.length <= 0x100, "invalid bundle identity");
     if (major >= 2) {
-        need(cursor.at <= size - 0x28 && DotNet.read(cursor.at + 0x20, 8) <= 1, "unsupported bundle flags");
+        need(
+            cursor.at <= size - 0x28 && DotNet.read(cursor.at + 0x20, 8) <= 1,
+            "unsupported bundle flags"
+        );
         cursor.at += 0x28;
     }
-    var files = [], total = 0;
+    var files = [],
+        total = 0;
     for (var i = 0; i < count; i++) {
         var entrySize = major >= 6 ? 0x19 : 0x11;
         need(cursor.at <= size - entrySize, "truncated manifest entry");
-        var offset = DotNet.read(cursor.at, 8), length = DotNet.read(cursor.at + 8, 8);
+        var offset = DotNet.read(cursor.at, 8),
+            length = DotNet.read(cursor.at + 8, 8);
         var compressed = major >= 6 ? DotNet.read(cursor.at + 0x10, 8) : 0;
         var kind = Binary.readU8(cursor.at + entrySize - 1);
         cursor.at += entrySize;
-        var name = safePath(readString(cursor, size)), stored = compressed ? compressed : length;
-        need(kind <= 5 && offset >= marker + signature.length && offset <= header && stored <= header - offset &&
-            length <= maximum - total && (!compressed || length > 0), "invalid or oversized bundle payload");
+        var name = safePath(readString(cursor, size)),
+            stored = compressed ? compressed : length;
+        need(
+            kind <= 5 &&
+                offset >= marker + signature.length &&
+                offset <= header &&
+                stored <= header - offset &&
+                length <= maximum - total &&
+                (!compressed || length > 0),
+            "invalid or oversized bundle payload"
+        );
         uniquePath(files, name);
         for (var j = 0; j < files.length; j++) {
             var previous = files[j];
-            need(!stored || !previous.stored || offset + stored <= previous.offset ||
-                previous.offset + previous.stored <= offset, "overlapping payloads");
+            need(
+                !stored ||
+                    !previous.stored ||
+                    offset + stored <= previous.offset ||
+                    previous.offset + previous.stored <= offset,
+                "overlapping payloads"
+            );
         }
-        files.push({ name: name, offset: offset, stored: stored, size: length, compressed: compressed, kind: kind });
+        files.push({
+            name: name,
+            offset: offset,
+            stored: stored,
+            size: length,
+            compressed: compressed,
+            kind: kind
+        });
         total += length;
     }
-    var originals = [], normalized = 0;
+    var originals = [],
+        normalized = 0;
     for (i = 0; i < files.length; i++) {
-        var file = files[i], bytes = Binary.slice(file.offset, file.stored);
+        var file = files[i],
+            bytes = Binary.slice(file.offset, file.stored);
         need(bytes != null, "cannot read " + file.name);
         if (file.compressed) bytes = bytes.decompressDeflate(file.size);
         need(bytes != null && bytes.size() == file.size, "decompression size mismatch for " + file.name);
         if (frameworkDependent && file.kind == 4) {
             var modified = runtimeConfig(bytes);
             if (modified != null) {
-                need(modified.size() <= maximum - total, "original runtime-config backup exceeds MAX_OUTPUT");
+                need(
+                    modified.size() <= maximum - total,
+                    "original runtime-config backup exceeds MAX_OUTPUT"
+                );
                 total += modified.size();
                 var backup = file.name.substr(0, file.name.length - 5) + ".original.json";
                 safePath(backup);
@@ -182,8 +295,24 @@ function init() {
         }
         file.bytes = bytes;
     }
-    for (i = 0; i < files.length; i++) need(files[i].bytes.saveTo(directory, files[i].name), "cannot save " + files[i].name);
-    for (i = 0; i < originals.length; i++) need(originals[i].bytes.saveTo(directory, originals[i].name), "cannot save original runtime configuration");
-    DEBUGGER.log("extracted " + count + " members to " + directory + "; manifest " + major + "." + minor +
-        "; framework-dependent configs=" + normalized + "; original configs preserved");
+    for (i = 0; i < files.length; i++)
+        need(files[i].bytes.saveTo(directory, files[i].name), "cannot save " + files[i].name);
+    for (i = 0; i < originals.length; i++)
+        need(
+            originals[i].bytes.saveTo(directory, originals[i].name),
+            "cannot save original runtime configuration"
+        );
+    DEBUGGER.log(
+        "extracted " +
+            count +
+            " members to " +
+            directory +
+            "; manifest " +
+            major +
+            "." +
+            minor +
+            "; framework-dependent configs=" +
+            normalized +
+            "; original configs preserved"
+    );
 }
