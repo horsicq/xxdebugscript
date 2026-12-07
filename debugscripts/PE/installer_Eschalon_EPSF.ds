@@ -1,0 +1,185 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return { name: "Eschalon Setup 3", version: "1.0.0" };
+}
+
+function getDescription() {
+    return "Runs an English Eschalon Setup 3 wizard in the Windows guest. ACCEPT_LICENSE authorizes the main package agreement. USER_NAME and ORGANIZATION supply its local branding fields when required. INCLUDE_BUNDLED_JRE retains WebCut's optional Java payload.";
+}
+
+function getDefaultOptions() {
+    return 'ACCEPT_LICENSE=false; SAVE_REGISTRY=true; USER_NAME=""; ORGANIZATION=""; INCLUDE_BUNDLED_JRE=false; TIMEOUT_MS=300000;';
+}
+
+function init() {
+    var acceptLicense = DEBUGGER.getOption("ACCEPT_LICENSE");
+    var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
+    var userName = DEBUGGER.getOption("USER_NAME");
+    var organization = DEBUGGER.getOption("ORGANIZATION");
+    var includeBundledJre = DEBUGGER.getOption("INCLUDE_BUNDLED_JRE");
+    var timeout = DEBUGGER.getOption("TIMEOUT_MS");
+    if ([acceptLicense, saveRegistry, includeBundledJre].some(function (value) { return typeof value !== "boolean"; }))
+        throw "ACCEPT_LICENSE, SAVE_REGISTRY, and INCLUDE_BUNDLED_JRE must be true or false";
+    if ([userName, organization].some(function (value) {
+        return typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value) || value.length > 128;
+    })) throw "USER_NAME and ORGANIZATION must be single-line strings of at most 128 characters";
+    if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
+        throw "TIMEOUT_MS must be an integer from 1 through 3600000";
+    WINDOWS.useMemoryRegistry();
+
+    var welcomed = false, licensed = false, installing = false, finishing = false;
+    var licensePage = "", brandingPage = "", destination = "", customPage = "", componentPage = "";
+    var visited = {};
+    var entered = {};
+    var pathCount = 0, selectedShortcuts = false;
+
+    function find(objects, predicate) {
+        var matches = objects.filter(predicate);
+        if (matches.length === 1) return matches[0];
+        return null;
+    }
+
+    function classIs(object, name) {
+        return object.className.toLowerCase() === name.toLowerCase();
+    }
+
+    function label(object) {
+        return object.title.replace(/&/g, "").trim();
+    }
+
+    function click(object) {
+        return WINDOWS.clickAt(object.x + Math.floor(object.width / 2),
+                               object.y + Math.floor(object.height / 2), object.uuid);
+    }
+
+    function guestPath(text) {
+        return /^[Cc]:[\\/]/.test(text) && !/[:*?"<>|\x00-\x1f]/.test(text.slice(2)) &&
+            !text.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; });
+    }
+
+    WINDOWS.run(function (objects, exitCode) {
+        if (typeof exitCode !== "undefined") {
+            if (exitCode !== 0) throw "Eschalon Setup exited with status " + exitCode;
+            if (!finishing) throw "Eschalon Setup exited before the final wizard page completed";
+            if (saveRegistry) WINDOWS.exportRegistry(destination || "C:/");
+            return true;
+        }
+
+        var active = objects.filter(function (object) { return object.active && object.visible; });
+        var dialog = find(active, function (object) { return object.role === "dialog"; });
+        if (welcomed && dialog && active.some(function (object) {
+            return object.parentUuid === dialog.uuid && object.role === "button" && object.enabled;
+        })) {
+            var detail = active.filter(function (object) { return object.parentUuid === dialog.uuid && object.role === "label"; })
+                .map(function (object) { return object.title.trim(); }).join(" ");
+            throw "Eschalon Setup paused at '" + dialog.title + "'. " + detail.slice(0, 250);
+        }
+        var main = find(active, function (object) { return classIs(object, "TMainFm") && object.role === "window"; });
+        var wizard = find(active, function (object) { return classIs(object, "TEPWizard") && main && object.parentUuid === main.uuid; });
+        var panel = find(active, function (object) { return classIs(object, "TEPWizardPanel"); });
+        if (!wizard || !panel) return undefined;
+        var page = find(active, function (object) { return classIs(object, "TEPWizardPage") && object.parentUuid === wizard.uuid; });
+        var webCut = /^(WebCut 1\.1 beta 1) Setup$/i.test(main.title);
+
+        var buttons = active.filter(function (object) {
+            return classIs(object, "TButton") && object.parentUuid === panel.uuid && object.width > 0 && object.height > 0;
+        });
+        var next = find(buttons, function (button) { return button.enabled && /^Next\s*>$/i.test(label(button)); });
+        var back = find(buttons, function (button) { return /^<\s*Back$/i.test(label(button)); });
+        var cancel = find(buttons, function (button) { return button.enabled && /^Cancel$/i.test(label(button)); });
+        var finish = find(buttons, function (button) { return button.enabled && /^Finish$/i.test(label(button)); });
+        var agreement = find(active, function (object) { return classIs(object, "TEPRichEdit") && object.enabled; });
+
+        if (installing && !finishing && finish && page) {
+            finishing = true;
+            return click(finish);
+        }
+
+        if (!welcomed && next && back && !back.enabled && cancel && !agreement) {
+            welcomed = true;
+            return click(next);
+        }
+        if (welcomed && !licensed && agreement && next && back && back.enabled && cancel) {
+            if (!acceptLicense) throw "Eschalon Setup requires agreement acceptance. Set ACCEPT_LICENSE=true to accept it.";
+            licensed = true;
+            licensePage = agreement.uuid;
+            return click(next);
+        }
+        if (licensed && page && !brandingPage && (!agreement || agreement.uuid !== licensePage)) {
+            var branding = active.filter(function (object) { return classIs(object, "TEPMaskEdit") && object.enabled; });
+            if (branding.length === 2 && branding[0].y !== branding[1].y) {
+                branding.sort(function (a, b) { return a.y - b.y; });
+                var values = [userName, organization];
+                for (var i = 0; i < branding.length; ++i) {
+                    var field = branding[i];
+                    if (entered[field.uuid] && field.title !== values[i]) return undefined;
+                    if (field.title.trim()) continue;
+                    if (!values[i].trim()) throw "Eschalon Setup requires USER_NAME and ORGANIZATION for local branding.";
+                    if (entered[field.uuid]) return undefined;
+                    entered[field.uuid] = true;
+                    return WINDOWS.typeText(field.uuid, values[i]);
+                }
+                if (next) {
+                    brandingPage = page.uuid;
+                    visited[page.uuid] = true;
+                    return click(next);
+                }
+            }
+        }
+        if (!licensed || !page || visited[page.uuid] || agreement) return undefined;
+
+        var choices = active.filter(function (object) { return classIs(object, "TRadioButton") && object.enabled; });
+        var typical = find(choices, function (object) { return /^Typical$/i.test(label(object)); });
+        var custom = find(choices, function (object) { return /^Custom$/i.test(label(object)); });
+        if (typical && custom && next) {
+            if (webCut && !includeBundledJre && customPage !== page.uuid) {
+                customPage = page.uuid;
+                return click(custom);
+            }
+            visited[page.uuid] = true;
+            return click(next);
+        }
+
+        var tree = find(active, function (object) { return classIs(object, "TTreeView") && object.parentUuid === page.uuid && object.enabled; });
+        if (tree && next) {
+            if (webCut && customPage && tree.width === 321 && tree.height === 87) {
+                /* The verified WebCut project sorts JRE 1.1.5 before WebCut Core Classes. */
+                if (componentPage !== page.uuid) {
+                    componentPage = page.uuid;
+                    return WINDOWS.clickAt(tree.x + 26, tree.y + 8, tree.uuid);
+                }
+                visited[page.uuid] = true;
+                return click(next);
+            }
+            throw "Eschalon Setup requires a manual component selection.";
+        }
+
+        var path = find(active, function (object) { return classIs(object, "TEdit") && object.enabled && guestPath(object.title.trim()); });
+        if (path && next) {
+            if (!destination) destination = path.title.trim();
+            ++pathCount;
+            visited[page.uuid] = true;
+            return click(next);
+        }
+        var folder = find(active, function (object) {
+            return classIs(object, "TEdit") && object.enabled && object.parentUuid === page.uuid &&
+                /^[^\\/:*?"<>|]+(?:\\[^\\/:*?"<>|]+)*$/.test(object.title.trim());
+        });
+        var browse = find(active, function (object) { return classIs(object, "TBitBtn") && object.parentUuid === page.uuid; });
+        if (folder && browse && next && destination) {
+            selectedShortcuts = true;
+            visited[page.uuid] = true;
+            return click(next);
+        }
+        var readyLabel = find(active, function (object) { return classIs(object, "TEPRichLabel") && object.parentUuid === page.uuid; });
+        if (!installing && webCut && pathCount === 3 && selectedShortcuts && readyLabel && readyLabel.height === 80 &&
+            !folder && !browse && next && back && back.enabled && cancel) {
+            installing = true;
+            visited[page.uuid] = true;
+            return click(next);
+        }
+        return undefined;
+    }, timeout);
+}
