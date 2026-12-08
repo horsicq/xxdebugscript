@@ -2,14 +2,16 @@
 /*
  * Execute a real UPX Linux stub and rebuild a runnable static ELF.
  * Selects i386/AMD64/ARM32/ARM64 and MIPS32 LE/BE ET_EXEC automatically. Tested with UPX
- * 4.2.4 NRV2E and LZMA. PIE, interpreters and dynamic linking are unsupported.
+ * 3.00 (i386 and AMD64) and 4.2.4 NRV2E and LZMA. PIE, interpreters and dynamic linking are unsupported.
  * Output: unpacked.elf in the HOST working directory; use external scratch.
  * On Linux, chmod +x unpacked.elf before running it directly.
  */
 var OUTFILE = "unpacked.elf";
 var MAX_IMAGE = 0x10000000, MAX_ADDRESS = 0x1fffffffffffff;
 var wordSize = 0, machine = 0, packedEntry = 0;
-var expectedBase = 0, base = 0, stubStart = 0;
+var expectedBase = 0, packedEnd = 0, base = 0, stubStart = 0;
+var legacyLayout = false;
+var legacyImageEnd = 0, legacyBase = 0;
 var entryWatch = 0, entryBreakpoint = 0, originalEntry = 0;
 var entryWrites = 0;
 var rebuilt = false;
@@ -96,19 +98,29 @@ function init() {
                 throw "invalid packed ELF PT_LOAD bounds";
             if (wordSize == 4 && address + memorySize > 4294967296)
                 throw "ELF32 PT_LOAD exceeds its 32-bit address space";
+            if (memorySize && address + memorySize > packedEnd) packedEnd = address + memorySize;
+            if (!size && !memorySize) legacyImageEnd = address;
             if (!offset && size >= phoff + count * phSize && (!expectedBase || address < expectedBase))
                 expectedBase = address;
             if (flags % 2 && packedEntry >= address && packedEntry < address + size) stubStart = address;
         }
         i++;
     }
-    if (!expectedBase || stubStart <= expectedBase) throw "unsupported UPX ELF load layout";
+    // UPX 3.00 keeps the loader and mapped ELF header in the same PT_LOAD.
+    // Newer layouts use a separate loader segment above that header segment.
+    if (!expectedBase || stubStart < expectedBase) throw "unsupported UPX ELF load layout";
+    legacyLayout = stubStart == expectedBase;
+    if (legacyLayout && ((machine != 3 && machine != 62) || !legacyImageEnd))
+        throw "unsupported legacy UPX ELF load layout";
     // UPX's loader-info signature precedes its packed data near the headers.
     var marker = false;
     var end = Binary.size() < 4096 ? Binary.size() : 4096;
     i = headerSize;
     while (i <= end - 4) {
-        if (fileValue(i, 4) == (bigEndian ? 0x55505821 : 0x21585055)) marker = true;
+        if (fileValue(i, 4) == (bigEndian ? 0x55505821 : 0x21585055)) {
+            marker = true;
+            break;
+        }
         i++;
     }
     if (!marker) throw "expected a retained UPX loader-info signature";
@@ -130,12 +142,12 @@ function atPackedEntry() {
         throw "ELF execution address or width does not match the packed file";
     var prefix = "", prefixSize = 0;
     if (machine == 3) {
-        prefix = "50 E8 ?? ?? ?? ??";
-        prefixSize = 6;
+        prefix = legacyLayout ? "E8 ?? ?? ?? ?? 60 8B 74 24 24" : "50 E8 ?? ?? ?? ??";
+        prefixSize = legacyLayout ? 10 : 6;
     }
     else if (machine == 62) {
-        prefix = "50 52 E8 ?? ?? ?? ??";
-        prefixSize = 7;
+        prefix = legacyLayout ? "E8 ?? ?? ?? ?? 55 53 51 52 48 01 FE" : "50 52 E8 ?? ?? ?? ??";
+        prefixSize = legacyLayout ? 12 : 7;
     }
     else if (machine == 40) {
         prefix = "03 00 2D E9 18 D0 4D E2";
@@ -151,9 +163,38 @@ function atPackedEntry() {
     }
     if (DEBUGGER.findSignature(prefix, packedEntry, prefixSize) != packedEntry)
         throw "unsupported UPX Linux entry stub";
-    // UPX restores the original ELF header before the remaining load segments.
-    // Hardware execute breakpoints survive later writes to the OEP's code.
-    entryWatch = DEBUGGER.setWriteWatch(base + 24, wordSize, entryChanged, 0);
+    if (legacyLayout) {
+        DEBUGGER.onStep(legacyStep);
+        DEBUGGER.step();
+    }
+    else {
+        // UPX restores the original ELF header before the remaining load segments.
+        // Hardware execute breakpoints survive later writes to the OEP's code.
+        entryWatch = DEBUGGER.setWriteWatch(base + 24, wordSize, entryChanged, 0);
+    }
+}
+
+function legacyStep() {
+    var current = DEBUGGER.ip();
+    // At handoff the decompressor runs outside the packed mapping. UPX 3.00
+    // restores these static x86 images at their conventional ET_EXEC link addresses.
+    if (current < expectedBase || current >= packedEnd) {
+        var header = wordSize == 8 ? 0x400000 : 0x08048000;
+        if (memoryValue(header, 4) == 0x464c457f && memoryValue(header + 4, 1) == (wordSize == 8 ? 2 : 1) &&
+            memoryValue(header + 5, 2) == 0x0101 && memoryValue(header + 16, 2) == 2 &&
+            memoryValue(header + 18, 2) == machine) {
+            var candidate = memoryValue(header + 24, wordSize);
+            if (candidate >= header && candidate < legacyImageEnd) {
+                originalEntry = candidate;
+                legacyBase = header;
+                DEBUGGER.onStep(null);
+                entryBreakpoint = DEBUGGER.setHardwareBreakpoint(originalEntry, atOriginalEntry, 1);
+                DEBUGGER.cont();
+                return;
+            }
+        }
+    }
+    DEBUGGER.step();
 }
 
 function entryChanged() {
@@ -172,12 +213,13 @@ function entryChanged() {
 }
 
 function atOriginalEntry() {
-    var entry = memoryValue(base + 24, wordSize);
+    var originalBase = legacyLayout ? legacyBase : base;
+    var entry = memoryValue(originalBase + 24, wordSize);
     var physicalEntry = machine == 40 ? originalEntry - originalEntry % 2 : originalEntry;
     if (!originalEntry || DEBUGGER.ip() != physicalEntry || entry != originalEntry)
         throw "restored ELF entry does not match the stopped original entry";
-    DEBUGGER.removeBreakpoint(entryWatch);
-    var output = DEBUGGER.dumpAndRebuildAsELF(base, originalEntry);
+    if (entryWatch) DEBUGGER.removeBreakpoint(entryWatch);
+    var output = DEBUGGER.dumpAndRebuildAsELF(originalBase, originalEntry);
     if (output == null || !output.isELF() || !output.save(OUTFILE))
         throw "cannot save the rebuilt ELF";
     rebuilt = true;

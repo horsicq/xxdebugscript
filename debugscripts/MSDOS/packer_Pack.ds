@@ -50,7 +50,9 @@ function init() {
  integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");
  integer(MAX_RELOCATIONS,0,0xffff,"MAX_RELOCATIONS");
  integer(MAX_DECODER_SIZE,0x40,0x10000,"MAX_DECODER_SIZE");
- if(Binary.size()<0x80||file(0,2)!=0x5a4d||file(6,2)!=1||file(8,2)!=2||file(0x14,2)!=3||file(0x16,2)||file(0x18,2)!=0x1c||file(0x1a,2)!=4)throw "expected an executable PACK2.01 DOS MZ wrapper";
+ if(Binary.size()<0x80||file(0,2)!=0x5a4d||file(6,2)!=1||file(8,2)!=2||file(0x14,2)!=3||file(0x16,2)||file(0x18,2)!=0x1c)throw "expected an executable PACK2.01 DOS MZ wrapper";
+ var overlayNumber=file(0x1a,2);
+ if(overlayNumber!=2&&overlayNumber!=4)throw "unsupported PACK2.01 wrapper overlay number";
  var pages=file(4,2),last=file(2,2);
  header=0x20;
  extent=(pages-1)*512+(last?last:512);

@@ -77,14 +77,25 @@ function init() {
         bytes(0, [0xbe,0x0d,1,0xbf,null,null,0x8b,0xcf,0xfc,0x57,0xf3,0xa4,0xc3]);
         destination = file(4, 2);
         copyBytes = destination;
-        bytes(0x0d, [0xbf,0,1,0x57,0x57,0xbe,null,null,0xb2,0x80,0xbd,null,null,0x50,0xa4,0xff,0xd5]);
-        var pattern2 = [0x58,0x5e,0xb1,null,0xac,0x3c,0xe9,0x75,0xfb,0x29,0x34,0xad,0xe2,0xf6,0xc3];
-        post = unique(pattern2);
-        postLength = pattern2.length;
-        filterWriteOffset = 9;
-        expectedFilters = file(post + 3, 1);
-        if (!expectedFilters || file(0x13, 2) != destination + post - sourceBias + postLength)
-            throw "unsupported aPACK COM filter/source metadata";
+        if (file(0x11, 1) == 0xbe) {
+            // With no E9 operands, aPACK omits the address filter and returns directly.
+            bytes(0x0d, [0xbf,0,1,0x57,0xbe,null,null,0xb2,0x80,0xbd,null,null,0x50,0xa4,0xff,0xd5]);
+            var bitReader = file(0x17, 2) - destination + sourceBias;
+            bytes(bitReader, [2,0xd2,0x75,4,0xac,0x92,0x12,0xd2,0xc3,0x58,0xc3]);
+            post = bitReader + 9;
+            postLength = 2;
+            if (file(0x12, 2) != destination + post - sourceBias + postLength)
+                throw "unsupported aPACK COM source metadata";
+        } else {
+            bytes(0x0d, [0xbf,0,1,0x57,0x57,0xbe,null,null,0xb2,0x80,0xbd,null,null,0x50,0xa4,0xff,0xd5]);
+            var pattern2 = [0x58,0x5e,0xb1,null,0xac,0x3c,0xe9,0x75,0xfb,0x29,0x34,0xad,0xe2,0xf6,0xc3];
+            post = unique(pattern2);
+            postLength = pattern2.length;
+            filterWriteOffset = 9;
+            expectedFilters = file(post + 3, 1);
+            if (!expectedFilters || file(0x13, 2) != destination + post - sourceBias + postLength)
+                throw "unsupported aPACK COM filter/source metadata";
+        }
     } else throw "unsupported aPACK/XE original COM layout";
     if (destination < 0x200 || destination + copyBytes > 0xffff || copyBytes < Binary.size() - sourceBias ||
         destination + Binary.size() - sourceBias > 0x10000 || post < copiedEntryOffset + sourceBias)
@@ -117,9 +128,9 @@ function decoded() {
     var end = DEBUGGER.reg("di");
     imageSize = end ? end - 0x100 : 0xff00;
     if (DEBUGGER.reg("cs") != psp || DEBUGGER.reg("ds") != psp || DEBUGGER.reg("es") != psp || imageSize < 1 || imageSize > MAX_IMAGE_SIZE ||
-        0x100 + imageSize > destination || (expectedSize && imageSize != expectedSize) || (profile == "aPACK" && (DEBUGGER.reg("cx") & 0xff00)))
+        0x100 + imageSize > destination || (expectedSize && imageSize != expectedSize) || (expectedFilters && (DEBUGGER.reg("cx") & 0xff00)))
         throw "aPACK COM actual decoded extent exceeds metadata/workspace bounds";
-    if (profile == "aPACK") {
+    if (expectedFilters) {
         var encoded = DEBUGGER.dump(base + 0x100, imageSize), cursor = 0, observed = 0;
         if (encoded == null || encoded.size() != imageSize) throw "cannot verify complete aPACK COM filter input";
         while (cursor < imageSize) {
@@ -131,9 +142,13 @@ function decoded() {
         }
         if (observed != expectedFilters) throw "aPACK COM filter count omits or exceeds decoded E9 fields";
     }
-    previousFilter = 0x100;
-    filterBreakpoint = DEBUGGER.setHardwareBreakpoint(postAddress + filterWriteOffset, filterWrite, 0);
-    DEBUGGER.setHardwareBreakpoint(postAddress + postLength - 1, filtered, 1);
+    if (profile == "aPACK" && !expectedFilters) {
+        captureImage();
+    } else {
+        previousFilter = 0x100;
+        filterBreakpoint = DEBUGGER.setHardwareBreakpoint(postAddress + filterWriteOffset, filterWrite, 0);
+        DEBUGGER.setHardwareBreakpoint(postAddress + postLength - 1, filtered, 1);
+    }
 }
 function filterWrite() {
     var at = DEBUGGER.reg("si");
@@ -147,6 +162,9 @@ function filtered() {
     DEBUGGER.removeBreakpoint(filterBreakpoint);
     if (DEBUGGER.reg("si") < 0x100 || DEBUGGER.reg("si") > 0x100 + imageSize || (expectedFilters && filters != expectedFilters))
         throw "aPACK COM address filter did not complete within the original image";
+    captureImage();
+}
+function captureImage() {
     image = DEBUGGER.dump(base + 0x100, imageSize);
     if (image == null || image.size() != imageSize) throw "cannot capture full aPACK COM image";
     DEBUGGER.setHardwareBreakpoint(base + 0x100, originalEntry, 1);

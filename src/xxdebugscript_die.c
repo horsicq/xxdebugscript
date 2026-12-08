@@ -49,6 +49,7 @@ static const die_connection connections[] = {
     {"MSDOS", "packer", "Pack", {"MSDOS/packer_Pack.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "PKLITE", {"MSDOS/packer_PKLITE.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "PRO-PACK", {"MSDOS/packer_PRO-PACK.ds", "unpacked.exe"}},
+    {"MSDOS", "packer", "RERP", {"MSDOS/packer_RERP.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "RJcrush", {"MSDOS/packer_RJcrush.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "TinyProg", {"MSDOS/packer_TinyProg.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "UCEXE", {"MSDOS/packer_UCEXE.ds", "unpacked.exe"}},

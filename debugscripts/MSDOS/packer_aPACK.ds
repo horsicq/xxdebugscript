@@ -99,10 +99,15 @@ function init() {
         if (bitReader != entry + 0x59 && bitReader != entry + 0x5e) throw "unsupported aPACK bit-reader offset";
         stubBytesAt(bitReader, [2,0xd2,0x75,4,0xac,0x92,0x12,0xd2,0xc3]);
         imageStop = bitReader + 9;
-        filterCount = imageStop + 0x0a;
-        stubBytesAt(imageStop, [0x58,0x5b,0x53,0xb0,0xe9,0x8e,0xc3,0x33,0xff,0xb9]);
-        stubBytesAt(imageStop + 0x0c, [0xf2,0xae,0xe3,7,0x26,0x29,0x3d,0xaf,0x49,0xe0,0xf5,0x58,0x8e,0xd8]);
-        relocationStart = imageStop + 0x1a;
+        if (stub(imageStop, 2) == 0x5858) {
+            // The producer omits the address filter for images without E9 operands.
+            relocationStart = imageStop + 2;
+        } else {
+            filterCount = imageStop + 0x0a;
+            stubBytesAt(imageStop, [0x58,0x5b,0x53,0xb0,0xe9,0x8e,0xc3,0x33,0xff,0xb9]);
+            stubBytesAt(imageStop + 0x0c, [0xf2,0xae,0xe3,7,0x26,0x29,0x3d,0xaf,0x49,0xe0,0xf5,0x58,0x8e,0xd8]);
+            relocationStart = imageStop + 0x1a;
+        }
         var at = relocationStart, previous = -2;
         while (at + 4 <= stubBytes && stub(at, 2) == 0x0601) {
             var site = stub(at + 2, 2);
@@ -111,16 +116,20 @@ function init() {
             previous = site;
             at += 4;
         }
-        stubBytesAt(at, [7,0x1f,5]);
-        stubBytesAt(at + 5, [0x8e,0xd0,0xbc]);
-        stubBytesAt(at + 10, [0xea]);
-        if (at + 15 != stubBytes) throw "unsupported trailing aPACK MZ decoder bytes";
-        originalSS = stub(at + 3, 2);
-        originalSP = stub(at + 8, 2);
-        originalIP = stub(at + 11, 2);
-        originalCS = stub(at + 13, 2);
+        stubBytesAt(at, [7,0x1f]);
+        var stackRestore = at + 2;
+        if (stub(stackRestore, 1) == 5) {
+            originalSS = stub(stackRestore + 1, 2);
+            stackRestore += 3;
+        }
+        stubBytesAt(stackRestore, [0x8e,0xd0,0xbc]);
+        stubBytesAt(stackRestore + 5, [0xea]);
+        if (stackRestore + 10 != stubBytes) throw "unsupported trailing aPACK MZ decoder bytes";
+        originalSP = stub(stackRestore + 3, 2);
+        originalIP = stub(stackRestore + 6, 2);
+        originalCS = stub(stackRestore + 8, 2);
         packedFixup = file(file(0x18, 2), 2) + file(file(0x18, 2) + 2, 2) * 16;
-        if (packedFixup != stubRva + at + 13) throw "aPACK original-entry relocation differs from its far jump";
+        if (packedFixup != stubRva + stackRestore + 8) throw "aPACK original-entry relocation differs from its far jump";
         finish = at;
         count = fixups.length;
     } else throw "unsupported aPACK/XE MZ variant";
@@ -161,7 +170,7 @@ function imageEnd() {
     if (profile == "aPACK" && DEBUGGER.reg("es") == loadSegment && !DEBUGGER.reg("di")) imageSize = 0x10000;
     if (imageSize < 1 || imageSize > MAX_IMAGE_SIZE || loadBase + imageSize > decoder || originalCS * 16 + originalIP >= imageSize ||
         loadSegment + originalCS > 0xffff || loadSegment + originalSS > 0xffff) throw "aPACK original image/entry exceeds bounds";
-    if (profile == "aPACK" && (DEBUGGER.reg("es") != loadSegment || imageSize != stub(filterCount, 2) + 1)) throw "aPACK actual output differs from its filter extent";
+    if (profile == "aPACK" && (DEBUGGER.reg("es") != loadSegment || (filterCount && imageSize != stub(filterCount, 2) + 1))) throw "aPACK actual output differs from its filter extent";
     if (profile == "aPACK") DEBUGGER.setHardwareBreakpoint(decoder + relocationStart, inlineReady, 1);
     else {
         rawImage = DEBUGGER.dump(loadBase, imageSize);
@@ -171,7 +180,7 @@ function imageEnd() {
     }
 }
 function inlineReady() {
-    if (DEBUGGER.reg("ds") != loadSegment || DEBUGGER.reg("ax") != loadSegment) throw "aPACK inline relocation base differs";
+    if ((fixups.length && DEBUGGER.reg("ds") != loadSegment) || DEBUGGER.reg("ax") != loadSegment) throw "aPACK inline relocation base differs";
     rawImage = DEBUGGER.dump(loadBase, imageSize);
     if (rawImage == null || rawImage.size() != imageSize) throw "cannot capture full aPACK image";
     var i = 0;
@@ -181,7 +190,8 @@ function inlineReady() {
         DEBUGGER.addRelocation(fixups[i].rva, 16);
         i++;
     }
-    DEBUGGER.setHardwareBreakpoint(decoder + finish, relocated, 1);
+    if (relocationStart == finish) relocated();
+    else DEBUGGER.setHardwareBreakpoint(decoder + finish, relocated, 1);
 }
 function streamReady() {
     var start = DEBUGGER.reg("ds") * 16 + DEBUGGER.reg("si"), end = DEBUGGER.reg("es") * 16 + DEBUGGER.reg("di"), cursor = start;
