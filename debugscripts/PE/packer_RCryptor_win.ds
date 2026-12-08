@@ -1,28 +1,26 @@
 // Author: hors <horsicq@gmail.com>
-/* RCryptor family: precise broken-by-design rejects.
+/* RCryptor family: recognize the early loader faults seen in the corpus.
  * 1.1/1.3/1.4: entry does "push 0x4271b0; call eax" with eax = [entry
  *   stack]-0x4f (argc/argv-derived) - an invalid code address on any
- *   Windows.
+ *   tested Windows guest.
  * 1.5 (Private): entry does "sub dword [esp],0x4f; push 0x4271b0;
  *   call [esp+4]" - calls through a pointer read from the argc-derived
- *   process-entry stack value - an invalid pointer on any Windows.
+ *   process-entry stack value.
  * 1.6c: entry reads cmp byte [[esp]+0] i.e. [argc] as a pointer.
  * 1.6d: entry does an imbalanced double-popa then dereferences [edi-0x10]
  *   with edi = 0.
- * 2.0 (metamorphic): entry junk decrypts into a garbage pointer and jumps
- *   into unmapped memory (single-step trace: 20844 instructions, wild call
- *   to 0x22af000, AV at 0x2268fc0; no API calls, deterministic inputs).
- * All seven AV natively before any unpacking; engine-confirmed exit
- * 0xC0000005 on every variant. */
+ * 2.0 (metamorphic): the startup decrypts a worker stub which resolves
+ * kernel32 exports from both the main and worker thread return addresses.
+ * Observe the validated worker's handoff and rebuild the live PE. */
 var base=0,imageEnd=0,entry=0;
 function getScriptInfo() {
-    return { name: "RCryptor (Windows PE32)", version: "1.2.0" };
+    return { name: "RCryptor (Windows PE32)", version: "2.0.0" };
 }
 function getDescription() {
-    return "Recognizes RCryptor entries and rejects them precisely: every mapped variant dereferences the process-entry stack or NULL registers and AVs before unpacking.";
+    return "Rebuilds the supported RCryptor 2.0 PE and diagnoses older unsupported loader patterns.";
 }
 function getDefaultOptions() {
-    return "";
+    return 'OUTFILE="unpacked.exe";';
 }
 function bounded(v,lo,hi,n){if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;}
 // Start the target-specific workflow.
@@ -30,7 +28,7 @@ function init() {
  if(!PE.isPE()||PE.getMachine()!=0x14c)throw "RCryptor requires an x86 PE32 image";
  DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
 }
-function broken(msg){throw "RCryptor: broken by design - "+msg+" AVs on every Windows before any unpacking (engine-confirmed exit 0xC0000005)";}
+function unsupportedLoader(msg){throw "RCryptor: "+msg+" Matching fixtures faulted in xxemul (0xC0000005) before producing a payload.";}
 function atEntry(){
  base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
  var nt=base+DEBUGGER.readU32(base+0x3c),opt=nt+24;
@@ -38,18 +36,23 @@ function atEntry(){
  var size=DEBUGGER.readU32(opt+56);bounded(size,0x1000,0x10000000,"image size");
  imageEnd=base+size;
  var count=DEBUGGER.readU16(nt+6),table=opt+DEBUGGER.readU16(nt+20),i=0,loaderEnd=0;
+ bounded(count,1,96,"section count");
+ if(table<opt||table+count*40>imageEnd)throw "RCryptor section table outside image";
  while(i<count){var p=table+i*40,rva=DEBUGGER.readU32(p+12),vs=DEBUGGER.readU32(p+8),rs=DEBUGGER.readU32(p+16);
   if(entry>=base+rva&&entry<base+rva+(vs>rs?vs:rs)){loaderEnd=base+rva+(vs>rs?vs:rs);break;}
   i++;}
  if(!loaderEnd)throw "RCryptor entry outside any section";
  var scanEnd=entry+0x80;if(scanEnd>loaderEnd)scanEnd=loaderEnd;
  var n=scanEnd-entry;
- /* 1.1/1.3/1.4: stack-derived call */
- /* 2.0 (metamorphic): entry opens with the repeated identity-junk
-  * "not ecx; xor ecx,-1" pair; its decryptor computes a garbage pointer
-  * and jumps into unmapped memory. */
- if(DEBUGGER.findSignature("F7 D1 83 F1 FF ?? ?? F7 D1 83 F1 FF",entry,n))
-  broken("metamorphic entry computes a garbage pointer and jumps into unmapped memory;");
+ /* The tested 2.0 format decrypts its worker code into a separate section.
+  * Validate the decoded worker before reading its embedded entry address. */
+ if(entry == base + 0x1000 && PE.isSectionNamePresent(".RCrypt") &&
+    DEBUGGER.findSignature("F7 D1 83 F1 FF 6A 00 F7 D1 83 F1 FF 81 04 24",entry,n)==entry){
+  var decoder=DEBUGGER.readU32(entry+15),worker=decoder+0x5b;
+  if(decoder<=entry || worker+0x43>=imageEnd)throw "RCryptor 2.0 worker outside the mapped image";
+  DEBUGGER.setHardwareBreakpoint(worker,atWorker,1);
+  return;
+ }
  var handoff=DEBUGGER.findSignature("68 ?? ?? ?? ?? FF D0",entry,n);
  /* 1.5 (Private): same stack-derived call, but through a pointer:
   * "sub dword [esp],0x4f; push 0x4271b0; call [esp+4]". */
@@ -61,16 +64,36 @@ function atEntry(){
  if(handoff15&&stackSrc15){
   var pushed15=DEBUGGER.readU32(handoff15+1);
   if(pushed15>=base+0x1000&&pushed15<imageEnd)
-   broken("entry calls through a pointer read from the process-entry stack value (argc-0x4f), not a valid pointer;");
+   unsupportedLoader("entry calls through a pointer derived from the process-entry stack value.");
  }
  if(handoff&&stackSrc){
   var pushed=DEBUGGER.readU32(handoff+1);
   if(pushed>=base+0x1000&&pushed<imageEnd)
-   broken("entry calls an address derived from the process-entry stack (argc/argv-0x4f), not a valid code address;");
+   unsupportedLoader("entry calls an address derived from the process-entry stack.");
  }
  /* 1.6c: dereferences [esp] (argc) as a pointer */
- if(DEBUGGER.findSignature("8B C7 03 04 24 2B C7 80 38",entry,n))broken("entry dereferences the process-entry stack value [esp] (argc) as a pointer;");
+ if(DEBUGGER.findSignature("8B C7 03 04 24 2B C7 80 38",entry,n))unsupportedLoader("entry dereferences the process-entry stack value as a pointer.");
  /* 1.6d: imbalanced double-popa then dereferences [edi-0x10] with edi=0 */
- if(DEBUGGER.findSignature("60 90 61 61 80 7F",entry,n))broken("entry does an imbalanced double-popa and dereferences [edi-0x10] with edi=0;");
+ if(DEBUGGER.findSignature("60 90 61 61 80 7F",entry,n))unsupportedLoader("entry does an imbalanced double-popa and dereferences [edi-0x10] with edi=0.");
  throw "unsupported RCryptor variant";
+}
+
+function atWorker(){
+    var ip=DEBUGGER.ip();
+    if(DEBUGGER.findSignature("6A 00 F7 D1 83 F1 FF 81 04 24 ?? ?? ?? ?? F7 D1 83 F1 FF 60",ip,20)!=ip ||
+       DEBUGGER.findSignature("8B 6C 24 24 66 33 ED 66 3E 81 7D 00 4D 5A",ip+0x19,14)!=ip+0x19)
+        throw "RCryptor 2.0 worker instructions do not match";
+    var original=DEBUGGER.readU32(ip+10);
+    if(original<=entry || original>=ip)throw "RCryptor 2.0 original entry outside the payload";
+    DEBUGGER.setHardwareBreakpoint(original,savePayload,1);
+}
+
+function savePayload(){
+    var ip=DEBUGGER.ip();
+    if(DEBUGGER.findSignature("55 8B EC 6A FF 68",ip,6)!=ip)
+        throw "RCryptor 2.0 payload entry was not restored";
+    var output=DEBUGGER.dumpAndRebuildAsPE(ip), name=DEBUGGER.getOption("OUTFILE");
+    if(!output || !output.save(name))throw "RCryptor 2.0 cannot save the rebuilt PE";
+    DEBUGGER.log("Recovered RCryptor 2.0 PE at "+hex(ip));
+    DEBUGGER.stop();
 }

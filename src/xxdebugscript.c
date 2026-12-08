@@ -2532,6 +2532,7 @@ static JSVal dumper_decompress_gzip(JSCtx *c, JSVal self, int argc, JSVal *argv,
 static JSVal dumper_decompress_zlib(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u);
 static JSVal dumper_decompress_lzip(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u);
 static JSVal dumper_decrypt_aes(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u);
+static JSVal dumper_decrypt_tea_variant(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u);
 static JSVal dumper_to_assembly(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u);
 
 static JSVal make_dumper(xxdebug_script *s, int index, int is_pe)
@@ -2562,6 +2563,7 @@ static JSVal make_dumper(xxdebug_script *s, int index, int is_pe)
     js_def_method(c, o, "decompressZlib", dumper_decompress_zlib, 1, s);
     js_def_method(c, o, "decompressLzip", dumper_decompress_lzip, 1, s);
     js_def_method(c, o, "decryptAesCbc", dumper_decrypt_aes, 2, s);
+    js_def_method(c, o, "decryptTeaVariant", dumper_decrypt_tea_variant, 4, s);
     js_def_method(c, o, "toAssembly", dumper_to_assembly, 2, s);
     js_def_method(c, o, "save", dumper_save, 1, s);
     js_def_method(c, o, "isPE", dumper_is_pe, 0, s);
@@ -2814,6 +2816,46 @@ static JSVal dumper_decrypt_aes(JSCtx *c, JSVal self, int argc, JSVal *argv, voi
         }
     return owned_dumper(u, bytes, e->size - padding);
 }
+/* The additive TEA variant used by AverCryptor and Pohernah. It differs
+ * from standard TEA in the order and grouping of its subtractions. */
+static JSVal dumper_decrypt_tea_variant(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    DumpEntry *entry = dump_of(u, c, self);
+    uint64_t offset, size, passes, value;
+    uint32_t key[4];
+    size_t i;
+    if (!entry || argc != 4 ||
+        !buffer_argument(argc, argv, 0, entry->size, &offset) ||
+        !buffer_argument(argc, argv, 1, entry->size - offset, &size) ||
+        !buffer_argument(argc, argv, 3, 250, &passes) ||
+        !size || size % 8 || !passes || size / 8 * passes > UINT64_C(16000000) ||
+        !js_is_array(argv[2]) || js_array_length(c, argv[2]) != 4)
+        return js_throw(c, "decryptTeaVariant expects a bounded block range, four key words and 1 to 250 passes");
+    for (i = 0; i < 4; ++i) {
+        JSVal word = js_get_index(c, argv[2], (uint32_t)i);
+        if (!buffer_argument(1, &word, 0, UINT32_MAX, &value))
+            return js_throw(c, "decryptTeaVariant key words must be unsigned 32-bit integers");
+        key[i] = (uint32_t)value;
+    }
+    for (i = (size_t)offset; i < (size_t)(offset + size); i += 8) {
+        uint8_t *block = entry->data + i;
+        uint32_t left = rd32(block), right = rd32(block + 4);
+        unsigned pass;
+        for (pass = 0; pass < passes; ++pass) {
+            uint32_t sum = UINT32_C(0xc6ef3720);
+            unsigned round;
+            for (round = 0; round < 32; ++round) {
+                right -= (left << 4) + (key[2] ^ left) + ((left >> 5) ^ sum) + key[3];
+                left -= (right << 4) + (key[0] ^ right) + ((right >> 5) ^ sum) + key[1];
+                sum -= UINT32_C(0x9e3779b9);
+            }
+        }
+        put32(block, left);
+        put32(block + 4, right);
+    }
+    return js_bool(1);
+}
+
 static JSVal dumper_to_assembly(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     DumpEntry *e = dump_of(u, c, self), *donor;

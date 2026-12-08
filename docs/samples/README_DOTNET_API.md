@@ -196,6 +196,7 @@ throw. No mapped target is required.
 | `decompressZlib(maxOutput)` | Complete RFC1950 stream, including Adler-32 and window validation |
 | `decompressLzip(maxOutput)` | Complete LZip stream, including member CRC/size validation |
 | `decryptAesCbc(keyBytes,ivBytes)` | AES-CBC with a 16/24/32-byte key, a 16-byte IV, and checked PKCS7 padding removal |
+| `decryptTeaVariant(offset,size,keyWords,passes)` | In-place additive TEA variant used by AverCryptor and Pohernah, with four unsigned 32-bit key words and 8-byte blocks |
 | `toAssembly(donor,entryToken)` | Owned executable assembly with a validated managed entry; adds an unsigned donor identity when the input is a netmodule |
 | `saveTo(directory,relativePath)` | Creates parents and exclusively writes a validated relative file; refuses existing files, root symlinks and linked descendant directories |
 
@@ -206,6 +207,10 @@ byte arrays/Streams, not arbitrary serialized objects. Decompression returns
 null for malformed/oversized streams and enforces the positive limit during
 decoding, at most `0x10000000`. AES padding validation does not authenticate
 plaintext; scripts validate the recovered format before saving it.
+
+`decryptTeaVariant` returns true on success. It requires a nonempty buffer
+range, 1 to 250 passes, and at most 16 million block passes per call. The
+operation uses the packers' additive variant of TEA.
 
 `toAssembly` delegates to xxfclib's `xx_dotnet_promote_module`. It requires an
 unsigned IL-only editable PE layout and a supported static void/int32 entry

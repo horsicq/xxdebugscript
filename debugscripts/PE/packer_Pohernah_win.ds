@@ -1,23 +1,18 @@
 // Author: hors <horsicq@gmail.com>
-/* Pohernah 1.0.1/1.0.2/1.0.3: the .nah stub TEA-decrypts its flagged
- * sections IN PLACE 250 times (cx=0xFA anti-emulation workload: ~7.4e9
- * instructions, tens of hours under emulation). This script fully parses the
- * stub, then validates an independent JS replica of its round function
- * against ONE engine-decrypted block (agreement required), and finally
- * rejects with the precise workload verdict. The actual unpack is produced
- * by the verified external replica (poh_tool); see the changelog. */
+/* Use the guest to validate one block, then process the full section ranges
+ * in the owned file buffer. The inactive loader is preserved byte for byte. */
 var base=0,imageEnd=0,entry=0,passes=0;
-var ebpV=0,oep=0,desc=0,dbase=0,mode=0,key=[0,0,0,0],flagged=[];
-var blockIn=[0,0],stage=0;
+var oep=0,desc=0,dbase=0,mode=0,key=[0,0,0,0],flagged=[];
+var blockIn=[0,0],sectionMask=0xfffffff8;
 var inAddr=0,outAddr=0;
 function getScriptInfo() {
-    return { name: "Pohernah (Windows PE32)", version: "2.0.0" };
+    return { name: "Pohernah (Windows PE32)", version: "3.0.0" };
 }
 function getDescription() {
-    return "Validates the Pohernah TEA-variant replica against one engine block, then rejects the 250-pass workload precisely; external replica produces the artifact.";
+    return "Verifies the Pohernah loader against the emulator and recovers its encrypted PE sections.";
 }
 function getDefaultOptions() {
-    return "";
+    return 'OUTFILE="unpacked.exe";';
 }
 function bounded(v,lo,hi,n){if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;}
 function need(a,n){if(n<1||a<base||a>imageEnd-n)throw "Pohernah metadata outside image";}
@@ -67,12 +62,12 @@ function atEntry(){
  key=[u32(entry+0x14d),u32(entry+0x151),u32(entry+0x155),u32(entry+0x159)];
  /* stub startup xors the first key byte with 5 (0x20: xor BYTE [key],5);
   * pass count is the mov cx,imm at entry+0x3f (250 in 1.0.1, 247 in 1.0.2) */
- key[0]=(key[0]&0xffffff00)|((key[0]^5)&0xff);
+ key[0]=(key[0]^5)>>>0;
  passes=DEBUGGER.readU16(entry+0x41);
  var i=0;
  while(i<count){
   var d=desc+i*0x28;
-  if(u32(d+0x1c)==0xab){flagged.push({va:u32(d+0xc)+dbase,vsz:u32(d+0x10)&0xfffffff8});}
+  if(u32(d+0x1c)==0xab){flagged.push({va:u32(d+0xc)+dbase,size:u32(d+0x10)});}
   i++;
  }
  if(!flagged.length)throw "Pohernah: no flagged sections";
@@ -87,9 +82,9 @@ function atDec13(){
  var count=u32(entry+0x186);mode=u32(entry+0x18e);
  bounded(count,1,64,"descriptor count");
  key=[u32(entry+0x1a2),u32(entry+0x1a6),u32(entry+0x1aa),u32(entry+0x1ae)];
- key[0]=(key[0]&0xffffff00)|((key[0]^5)&0xff);
- var i=0;flagged=[];
- while(i<count){var dd=desc+i*0x28;if(u32(dd+0x1c)==0xab){flagged.push({va:u32(dd+0xc)+dbase,vsz:u32(dd+0x10)&0xffffff00});}i++;}
+ key[0]=(key[0]^5)>>>0;
+ var i=0;flagged=[];sectionMask=0xffffff00;
+ while(i<count){var dd=desc+i*0x28;if(u32(dd+0x1c)==0xab){flagged.push({va:u32(dd+0xc)+dbase,size:u32(dd+0x10)});}i++;}
  if(!flagged.length)throw "Pohernah 1.0.3: no flagged sections";
  var dyn=DEBUGGER.findSignature("68 B9 79 37 9E",entry,0x160);
  if(!dyn)throw "Pohernah 1.0.3: TEA core not found after self-decrypt";
@@ -109,5 +104,48 @@ function onBlockOut(){
  var r=teaPass(blockIn[0],blockIn[1]);
  if(r[0]!=out0||r[1]!=out1)throw "Pohernah replica mismatch: js="+hex(r[0])+","+hex(r[1])+" engine="+hex(out0)+","+hex(out1);
  DEBUGGER.log("Pohernah replica verified on block 0: "+hex(out0)+","+hex(out1));
- throw "Pohernah: "+passes+"-pass TEA anti-emulation workload (mov cx,imm; ~"+flagged.length+" sections, ~7.4e9 instructions - infeasible under emulation, estimated tens of hours); replica verified against engine; unpack with the external poh_tool replica";
+ recoverFile();
+}
+
+function recoverFile() {
+    var file = Binary.slice(0, Binary.size());
+    if (file == null) throw "Pohernah: cannot copy input";
+    var nt = file.read(0x3c, 4), opt = nt + 24;
+    var count = file.read(nt + 6, 2), table = opt + file.read(nt + 20, 2);
+    bounded(count, 1, 96, "section count");
+    bounded(passes, 1, 250, "pass count");
+    if (table + count * 40 > file.size() || mode > 2 ||
+        oep <= base || oep >= entry || (dbase != base && dbase != 0))
+        throw "Pohernah: invalid file coordinates";
+    function fileOffset(va, length) {
+        for (var i = 0; i < count; ++i) {
+            var row = table + i * 40, start = base + file.read(row + 12, 4);
+            var size = file.read(row + 16, 4), offset = file.read(row + 20, 4);
+            if (va >= start && va - start <= size - length &&
+                offset >= table + count * 40 && offset + size <= file.size())
+                return offset + va - start;
+        }
+        throw "Pohernah: range is outside the raw image";
+    }
+    var skip = mode == 2 ? 0x200 : 0, ranges = [], total = 0;
+    for (var i = 0; i < flagged.length; ++i) {
+        var section = flagged[i];
+        if (section.size <= skip) throw "Pohernah: invalid section length";
+        var length = ((section.size - skip) & sectionMask) >>> 0;
+        if (!length || section.va + skip + length > entry) throw "Pohernah: invalid encrypted range";
+        ranges.push({offset: fileOffset(section.va + skip, length), length: length});
+        total += length;
+    }
+    if (total / 8 * passes > 16000000) throw "Pohernah: encrypted workload exceeds bound";
+    ranges.sort(function (a, b) { return a.offset - b.offset; });
+    for (var j = 0, end = table + count * 40; j < ranges.length; ++j) {
+        var range = ranges[j];
+        if (range.offset < end) throw "Pohernah: overlapping encrypted sections";
+        if (!file.decryptTeaVariant(range.offset, range.length, key, passes)) throw "Pohernah: decryption failed";
+        end = range.offset + range.length;
+    }
+    if (file.read(fileOffset(oep, 3), 3) != 0xec8b55 || !file.write(opt + 16, oep - base, 4))
+        throw "Pohernah: recovered entry point failed validation";
+    if (!file.save(DEBUGGER.getOption("OUTFILE"))) throw "Pohernah: cannot save recovered PE";
+    DEBUGGER.stop();
 }

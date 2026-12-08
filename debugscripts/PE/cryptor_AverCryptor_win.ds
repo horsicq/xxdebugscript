@@ -1,71 +1,88 @@
 // Author: hors <horsicq@gmail.com>
-/* AverCryptor 1.0/1.02: TEA in-place loader with an anti-emulation
- * workload step.  The tiny .avc stub (pushad; call $+5; pop ebp;
- * sub ebp,imm) decrypts its pointer table with a rolling xor, then walks
- * the section table and TEA-decrypts (delta 0x9e3779b9, 32 rounds,
- * keys from the stub tail) every section whose PointerToLinenumbers is
- * the 0xab marker (.text/.rdata/.data = 0x5aa00 bytes) IN PLACE, then
- * jmp eax to the OEP saved in its table (0x4271b0 for both samples).
- *
- * Direct emulation is infeasible: after each TEA block the stub runs a
- * "sub ecx,7; loop" step whose counter is the TEA function's return
- * value (uniformly distributed 32-bit garbage), i.e. ~2^28..2^32
- * iterations per 8-byte block - measured >20M instructions without
- * leaving the first section, projected 1e12+ overall (days under
- * emulation).  A native replica is required to produce the artifact
- * (same precedent as Pohernah_win.ds).  This script detects the family
- * precisely and rejects with the workload verdict. */
-var base = 0, imageEnd = 0, entry = 0, stubEnd = 0;
+/* Recover the section contents directly. The validated loader spends most of
+ * its time in a counter-only loop between TEA blocks. */
 function getScriptInfo() {
-    return { name:  "AverCryptor (Windows PE32)", version: "1.0.1"};
+    return { name: "AverCryptor (Windows PE32)", version: "2.0.0" };
 }
 function getDescription() {
-    return "Recognizes AverCryptor's .avc TEA loader precisely and rejects the sub-ecx-7/loop anti-emulation workload; external replica avercryptor_tool.py produces the artifact.";
+    return "Recovers the AverCryptor 1.0 and 1.02 sections and restores the original PE entry point.";
 }
 function getDefaultOptions() {
-    return "";
+    return 'OUTFILE="unpacked.exe";';
 }
-// Start the target-specific workflow.
+function need(condition, message) {
+    if (!condition) throw "AverCryptor: " + message;
+}
 function init() {
-    if (!PE.isPE() || PE.getMachine() != 0x14c) throw "AverCryptor requires an x86 PE32 image";
-    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
-}
-function atEntry() {
-    base = DEBUGGER.imageBase();
-    entry = DEBUGGER.ip();
-    var nt = base + DEBUGGER.readU32(base + 0x3c), opt = nt + 24;
-    if (DEBUGGER.pointerSize() != 4 || DEBUGGER.readU16(opt) != 0x10b) throw "AverCryptor execution width mismatch";
-    var size = DEBUGGER.readU32(opt + 56);
-    if (size < 0x1000 || size > 0x10000000) throw "invalid AverCryptor image size";
-    imageEnd = base + size;
-    var count = DEBUGGER.readU16(nt + 6), table = opt + DEBUGGER.readU16(nt + 20), i = 0;
-    if (!count || count > 96) throw "unsupported AverCryptor section table";
-    var stubStart = 0;
-    while (i < count) {
-        var p = table + i * 40;
-        var rva = DEBUGGER.readU32(p + 12), vs = DEBUGGER.readU32(p + 8), rs = DEBUGGER.readU32(p + 16);
-        var sz = vs > rs ? vs : rs, start = base + rva;
-        if (entry >= start && entry < start + sz) { stubStart = start; stubEnd = start + sz; }
-        i++;
+    need(PE.isPE() && PE.getMachine() == 0x14c, "expected x86 PE32");
+    var file = Binary.slice(0, Binary.size());
+    need(file != null, "cannot copy input");
+    var nt = file.read(0x3c, 4), opt = nt + 24;
+    var base = file.read(opt + 28, 4), entry = file.read(opt + 16, 4);
+    var count = file.read(nt + 6, 2), table = opt + file.read(nt + 20, 2);
+    need(count > 0 && count <= 96 && table + count * 40 <= file.size(), "invalid section table");
+    function fileOffset(rva, size) {
+        if (rva >= 0 && rva <= table && size <= table + count * 40 - rva) return rva;
+        for (var i = 0; i < count; ++i) {
+            var row = table + i * 40, start = file.read(row + 12, 4);
+            var length = file.read(row + 16, 4), raw = file.read(row + 20, 4);
+            if (rva >= start && rva - start <= length - size && raw + length <= file.size())
+                return raw + rva - start;
+        }
+        throw "AverCryptor: address is outside the raw image";
     }
-    if (!stubStart) throw "AverCryptor entry outside any section";
-    if (stubEnd > imageEnd) stubEnd = imageEnd;
-    /* Family signatures: classic ebp-delta entry frame ... */
-    if (DEBUGGER.findSignature("60 E8 00 00 00 00 5D 81 ED", entry, 16) == null)
-        throw "not packed by AverCryptor (no ebp-delta entry frame)";
-    /* ... the TEA delta loaded via push 0x9e3779b9; pop edx ... */
-    if (DEBUGGER.findSignature("68 B9 79 37 9E 5A", entry, stubEnd - entry) == null)
-        throw "not packed by AverCryptor (no TEA delta constant in the stub section)";
-    /* Count the workload: sections flagged with the 0xab marker. */
-    var marked = 0, bytes = 0;
-    i = 0;
-    while (i < count) {
-        var q = table + i * 40;
-        var lin = DEBUGGER.readU32(q + 28), rsz = DEBUGGER.readU32(q + 16);
-        if (lin == 0xab) { marked++; bytes += rsz; }
-        i++;
+    var start = fileOffset(entry, 0x160);
+    function find(pattern) {
+        var at = file.findBytes(start, 0x160, pattern);
+        need(typeof at == "number" && at >= start, "unrecognized loader instruction sequence");
+        return at;
     }
-    if (!marked) throw "not packed by AverCryptor (no 0xab-flagged sections)";
-    throw "AverCryptor: TEA in-place loader with sub-ecx-7/loop anti-emulation workload (" + marked +
-          " sections flagged 0xab, " + bytes + " bytes; per-block counter derives from TEA output, ~2^28+ iterations per 8-byte block; measured >20M instructions without leaving the first section; infeasible by emulation - native replica required, same precedent as Pohernah; replica-produced artifacts: UnPackMe_AverCryptor 1.0/1.02 .AVC_TOOL.analysis.exe, verified MSVC CRT prologue at OEP 0x4271b0)";
+    need(find([0x60, 0xe8, 0, 0, 0, 0, 0x5d, 0x81, 0xed]) == start, "unrecognized loader entry");
+    find([0x68, 0xb9, 0x79, 0x37, 0x9e, 0x5a]);
+    find([0x83, 0xe9, 7, 0xe2, 0xf1]);
+    var delta = (base + entry + 6 - file.read(start + 9, 4)) >>> 0;
+    function slot(immediate, size) {
+        return fileOffset(((file.read(immediate, 4) + delta) >>> 0) - base, size);
+    }
+    var loadKey = find([0x03, 0xc5, 0x80, 0x30, 5]);
+    var saveEntry = find([0x89, 0x44, 0x24, 0x1c]);
+    var testMode = find([0x83, 0xf8, 2]);
+    need(file.read(loadKey - 5, 1) == 0xb8 &&
+         file.read(saveEntry - 6, 2) == 0x858b &&
+         file.read(testMode - 6, 2) == 0x858b, "invalid loader operand");
+    var keyAt = slot(loadKey - 4, 16);
+    var key = [(file.read(keyAt, 4) ^ 5) >>> 0, file.read(keyAt + 4, 4),
+               file.read(keyAt + 8, 4), file.read(keyAt + 12, 4)];
+    var original = file.read(slot(saveEntry - 4, 4), 4) - base;
+    var descriptors = file.read(slot(find([0x8b, 0xbd]) + 2, 4), 4) - base;
+    var descriptorCount = file.read(slot(find([0x8b, 0x8d]) + 2, 4), 4);
+    var imageDelta = file.read(slot(find([0x03, 0x95]) + 2, 4), 4);
+    var mode = file.read(slot(testMode - 4, 4), 4);
+    var passes = file.read(find([0x66, 0xb9]) + 2, 2);
+    need(descriptors == table && descriptorCount == count - 1 && imageDelta == base &&
+         (mode == 0 || mode == 2) && (passes == 247 || passes == 250), "unsupported section layout");
+    need(original > 0 && original < entry, "invalid original entry point");
+    var ranges = [], total = 0, skip = mode == 2 ? 0x200 : 0;
+    for (var i = 0; i < count; ++i) {
+        var row = table + i * 40;
+        if (file.read(row + 28, 4) != 0xab) continue;
+        var rawSize = file.read(row + 16, 4);
+        need(rawSize > skip, "truncated encrypted section");
+        var length = ((rawSize - skip) & 0xffffff38) >>> 0;
+        var offset = fileOffset(file.read(row + 12, 4) + skip, length);
+        need(length > 0 && offset >= table + count * 40 && offset + length <= start, "invalid encrypted section");
+        ranges.push({offset: offset, length: length});
+        total += length;
+    }
+    need(ranges.length > 0 && total / 8 * passes <= 16000000, "invalid encrypted workload");
+    ranges.sort(function (a, b) { return a.offset - b.offset; });
+    for (var z = 0, end = table + count * 40; z < ranges.length; ++z) {
+        var range = ranges[z];
+        need(range.offset >= end, "overlapping encrypted sections");
+        need(file.decryptTeaVariant(range.offset, range.length, key, passes), "decryption failed");
+        end = range.offset + range.length;
+    }
+    need(file.read(fileOffset(original, 3), 3) == 0xec8b55 &&
+         file.write(opt + 16, original, 4), "recovered entry point failed validation");
+    need(file.save(DEBUGGER.getOption("OUTFILE")), "cannot save recovered PE");
 }
