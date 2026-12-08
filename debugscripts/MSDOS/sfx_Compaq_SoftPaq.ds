@@ -1,0 +1,154 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return {name: "Compaq SoftPaq DOS self-extractor", version: "1.2"};
+}
+
+function getDescription() {
+    return "Runs the original DOS SoftPaq v1, v2, or v4. ACCEPT_LICENSE=true enables the guest's license and extraction workflow.";
+}
+
+function getDefaultOptions() {
+    return 'ACCEPT_LICENSE=false;FLOPPY=""';
+}
+
+function readDword(offset) {
+    var value = 0;
+    for (var i = 3; i >= 0; --i) value = value * 256 + Binary.readU8(offset + i);
+    return value;
+}
+
+function isVersion4(start, size) {
+    var limit = Math.min(size, 0x100000);
+    for (var i = 0; i < 128 && start + 64 <= limit; ++i) {
+        var at = Binary.findBytes(start, limit - start, [33, 51, 80, 83]);
+        if (at < 0 || at + 64 > limit) return false;
+        var flags = readDword(at + 4);
+        var record = at + (flags === 8 ? 12 : 8);
+        if ((flags === 0 || flags === 8) && readDword(record + 4) === at + 64) return true;
+        start = at + 4;
+    }
+    return false;
+}
+
+function archiveVersion() {
+    var size = Binary.size();
+    if (size < 64 || Binary.readU8(0) !== 77 || Binary.readU8(1) !== 90 || PE.isPE())
+        throw "Expected an MS-DOS SoftPaq executable";
+    var last = Binary.readU8(2) + 256 * Binary.readU8(3);
+    var pages = Binary.readU8(4) + 256 * Binary.readU8(5);
+    var imageEnd = (pages - 1) * 512 + (last || 512);
+    if (imageEnd < 64 || imageEnd >= size) throw "Invalid DOS load image";
+    if (isVersion4(imageEnd, size)) return 4;
+    if (Binary.findBytes(imageEnd, size - imageEnd, [91, 70, 73, 84, 93, 0, 1, 0]) >= 0) return 2;
+    var tail = Math.max(imageEnd, size - 4096);
+    if (Binary.findBytes(tail, size - tail, [70, 73, 84, 48, 48]) >= 0) return 1;
+    throw "Unknown DOS SoftPaq layout";
+}
+
+function readScreen() {
+    var address = DEBUGGER.readU8(0x449) === 7 ? 0xb0000 : 0xb8000;
+    var screen = "";
+    for (var y = 0; y < 25; ++y) {
+        for (var x = 0; x < 80; ++x) {
+            var character = DEBUGGER.readU8(address + 2 * (80 * y + x));
+            screen += character >= 32 && character <= 126 ? String.fromCharCode(character) : " ";
+        }
+        screen += "\n";
+    }
+    return screen;
+}
+
+function sendText(text) {
+    for (var i = 0; i < text.length; ++i)
+        if (!DEBUGGER.key(text.charCodeAt(i))) throw "Unable to queue the SoftPaq reply";
+    return true;
+}
+
+function init() {
+    var version = archiveVersion();
+    var accept = DEBUGGER.getOption("ACCEPT_LICENSE");
+    if (typeof accept !== "boolean") throw "ACCEPT_LICENSE must be true or false";
+    var drive = DEBUGGER.getOption("FLOPPY");
+    if (drive !== "" && drive !== "A" && drive !== "B") throw "FLOPPY must be A, B, or empty";
+    var diskNumber = 0, diskCount = 0;
+    var pages = 0, requests = 0, version4Stage = 0, spacePrompts = false, confirmed = false, finished = false;
+
+    DEBUGGER.onInput(function () {
+        if (++requests > 32) throw "SoftPaq repeatedly requested input";
+        var screen = readScreen();
+        if (!accept) {
+            DEBUGGER.log("SoftPaq is waiting for input. Set ACCEPT_LICENSE=true to drive the guest prompts.");
+            DEBUGGER.stop();
+            return;
+        }
+        if (version === 4) {
+            if (version4Stage === 0 && /SOFTPAQ COMMAND LINE OPTIONS|Use -H or \/\? For All Command Line Options/i.test(screen)) {
+                ++version4Stage;
+                spacePrompts = /For All Command Line Options/i.test(screen);
+                return DEBUGGER.key(spacePrompts ? 32 : 67); // Continue from the information screen.
+            }
+            if (version4Stage === 1 && /LICENSE AGREEMENT/i.test(screen)) {
+                ++version4Stage;
+                return DEBUGGER.key(spacePrompts ? 32 : 65); // Accept the license in the guest.
+            }
+            // Some DOS SoftPaq screens clear VGA memory before asking to proceed.
+            if (version4Stage === 2 && (!/\S/.test(screen) || /proceed|continue|unpack|extract/i.test(screen))) {
+                ++version4Stage;
+                finished = true;
+                return DEBUGGER.key(spacePrompts ? 32 : 89);
+            }
+            throw "Unrecognized SoftPaq 4 prompt";
+        }
+        if (version === 1 && pages === 0 && !confirmed && /Press ENTER to continue/i.test(screen))
+            return DEBUGGER.key(13, 0x1c);
+        if (!confirmed && /press PG DN|Press PGDOWN to view License Agreement/i.test(screen) && ++pages <= 6)
+            return DEBUGGER.key(0, 0x51);
+        if (!confirmed && /type 'AGREED' and press ENTER/i.test(screen)) {
+            confirmed = true;
+            return sendText("AGREED\r");
+        }
+        if (!confirmed && /Type AGREE to Accept Terms/i.test(screen)) {
+            confirmed = true;
+            return sendText("AGREE");
+        }
+        if (version === 2 && confirmed && /drive to make a new diskette/i.test(screen)) {
+            var diskette = /There are +([0-9]+) disk/i.exec(screen);
+            if (!drive || !DEBUGGER.selectFloppy(drive === "B" ? 1 : 0, 1))
+                throw "Attach the required raw floppy images with --floppy and select FLOPPY=A or FLOPPY=B";
+            if (!diskette) throw "Could not read the number of SoftPaq diskettes";
+            diskCount = Number(diskette[1]);
+            return DEBUGGER.key(drive.charCodeAt(0));
+        }
+        var insert = /Please insert disk +([0-9]+) into drive +([AB]):/i.exec(screen);
+        if (version === 2 && diskCount && insert) {
+            var nextDisk = Number(insert[1]);
+            if (insert[2].toUpperCase() !== drive || nextDisk !== diskNumber + 1 || nextDisk > diskCount ||
+                !DEBUGGER.selectFloppy(drive === "B" ? 1 : 0, nextDisk))
+                throw "SoftPaq requested an unavailable floppy image or a retry";
+            diskNumber = nextDisk;
+            finished = diskNumber === diskCount;
+            return DEBUGGER.key(13, 0x1c);
+        }
+        if (version === 2 && diskNumber && /Disk +[0-9]+ Label/i.test(screen) && /Esc to Skip/i.test(screen))
+            return DEBUGGER.key(27, 1);
+        if (version === 2 && !diskCount && confirmed && /Press ENTER to Continue, ESC to Exit/i.test(screen)) {
+            finished = true;
+            return DEBUGGER.key(13, 0x1c);
+        }
+        if (version === 1 && confirmed && /SoftPaq software files have been copied to/i.test(screen) &&
+            /Press ENTER to exit this program/i.test(screen)) {
+            finished = true;
+            return DEBUGGER.key(13, 0x1c);
+        }
+        if (version === 2 && diskCount && /ERROR +[0-9]+/i.test(screen)) throw "SoftPaq reported a floppy write error";
+        throw "Unrecognized SoftPaq prompt";
+    });
+    DEBUGGER.onExit(function () {
+        var code = DEBUGGER.exitCode();
+        if (accept && (!finished || (code !== 0 && !(version === 1 && code === 1))))
+            throw "SoftPaq did not complete extraction (DOS status " + code + ")";
+    });
+    DEBUGGER.create(function () {});
+}
