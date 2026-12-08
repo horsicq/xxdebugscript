@@ -1,0 +1,70 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return {name: "Compaq SoftPaq Windows self-extractor", version: "1.0"};
+}
+
+function getDescription() {
+    return "Runs a Windows SoftPaq carrier with the original guest console prompts.";
+}
+
+function getDefaultOptions() {
+    return "ACCEPT_LICENSE=false";
+}
+
+function dword(offset) {
+    var result = 0;
+    for (var i = 3; i >= 0; --i) result = result * 256 + Binary.readU8(offset + i);
+    return result;
+}
+
+function checkCarrier() {
+    if (!PE.isPE() || PE.getMachine() !== 0x14c) return false;
+    var size = Binary.size(), end = Math.min(size, 0x100000);
+    for (var i = 0, start = 64; i < 128 && start + 64 <= end; ++i) {
+        var at = Binary.findBytes(start, end - start, [33, 51, 80, 83]);
+        if (at < 0 || at + 64 > end) break;
+        if (dword(at + 4) === 8 && dword(at + 16) === at + 64) return true;
+        start = at + 4;
+    }
+    return false;
+}
+
+function init() {
+    if (!checkCarrier()) throw "Expected a Windows Compaq SoftPaq carrier";
+    var allow = DEBUGGER.getOption("ACCEPT_LICENSE");
+    if (typeof allow !== "boolean") throw "ACCEPT_LICENSE must be true or false";
+    var stage = 0, printed = "";
+    DEBUGGER.onOutput(function (text) {
+        printed = (printed + text).slice(-4096);
+    });
+    DEBUGGER.onInput(function () {
+        if (!allow) {
+            DEBUGGER.log("SoftPaq is waiting for input. Set ACCEPT_LICENSE=true to drive the guest prompts.");
+            DEBUGGER.stop();
+            return;
+        }
+        var screen = printed;
+        printed = "";
+        if (stage === 0 && /Command Line Help|Space Bar.{0,30}Continue/i.test(screen)) {
+            ++stage;
+            return DEBUGGER.key(32, 0x39);
+        }
+        if (stage === 1 && /LICENSE AGREEMENT/i.test(screen)) {
+            ++stage;
+            return DEBUGGER.key(32, 0x39);
+        }
+        if (stage === 2 && /Unpacking Confirmation/i.test(screen)) {
+            ++stage;
+            if (/OK to continue[^\r\n]*Y\/N/i.test(screen)) return DEBUGGER.key(89, 0x15);
+            if (/Space Bar/i.test(screen)) return DEBUGGER.key(32, 0x39);
+        }
+        throw "Unrecognized SoftPaq console prompt";
+    });
+    DEBUGGER.onExit(function () {
+        if (allow && (stage !== 3 || DEBUGGER.exitCode() !== 0))
+            throw "SoftPaq did not complete extraction (Windows status " + DEBUGGER.exitCode() + ")";
+    });
+    DEBUGGER.create(function () {});
+}
