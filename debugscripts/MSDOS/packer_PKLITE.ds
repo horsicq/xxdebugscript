@@ -1,9 +1,12 @@
 // Author: hors <horsicq@gmail.com>
-/* PKLITE 2.01 standard DOS MZ loader. Recover its complete count/segment/
- * offset relocation stream before the guest applies it. The original DOS
- * header fields retained after the packed relocation table bound the image,
- * entry, stack, allocation and exact number of original SEG16 fixups. */
+/* PKLITE 2.01 standard and PKLITE 1.15 enhanced/large DOS MZ loaders.
+ * Recover each loader's relocation stream before it applies the fixups.
+ * Standard files retain the original DOS header after the packed
+ * relocation table. Enhanced files expose the original entry and stack
+ * after the encoded fixups, but omit the original MZ header.
+ */
 var OUTFILE="unpacked.exe",MAX_IMAGE_SIZE=0x90000,MAX_RELOCATIONS=0xffff,MAX_COPY_STEPS=0x1000;
+var enhanced = false;
 var headerBytes=0,declaredSize=0,decoderBytes=0,compressedSpan=0;
 var imageSize=0,originalCS=0,originalIP=0,originalSS=0,originalSP=0,minAlloc=0,maxAlloc=0,relocationCount=0;
 var psp=0,loadSegment=0,loadBase=0,copied=0,copySteps=0,originalEntry=0;
@@ -13,7 +16,7 @@ function getScriptInfo() {
     return { name: "PKLITE (MS-DOS MZ)", version: "1.0.0" };
 }
 function getDescription() {
-    return "Executes supported PKLITE 2.01 standard MZ loaders and rebuilds the complete original module, entry/stack/allocation and segment relocation table.";
+    return "Executes supported PKLITE 2.01 standard and 1.15 enhanced DOS MZ loaders and rebuilds the complete original module and relocation table.";
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";ADD_OVERLAY=false;MAX_IMAGE_SIZE=0x90000;MAX_RELOCATIONS=0xffff;MAX_COPY_STEPS=0x1000;';
@@ -54,7 +57,12 @@ function init() {
  headerBytes=fileValue(8,2)*16;
  declaredSize=(pages-1)*512+(last?last:512);
  if(!pages || last>=512 || headerBytes<28 || headerBytes>declaredSize || declaredSize>Binary.size() || fileValue(26,2)!=0)throw "invalid PKLITE packed DOS header";
- if(fileValue(28,2)!=0x0201 || fileValue(20,2)!=256 || fileValue(22,2)!=0xfff0)throw "unsupported PKLITE MZ version/entry layout";
+ enhanced = fileValue(28,2) == 0x310f;
+ if((!enhanced && fileValue(28,2)!=0x0201) || fileValue(20,2)!=256 || fileValue(22,2)!=0xfff0)throw "unsupported PKLITE MZ version/entry layout";
+ if (enhanced) {
+     initEnhanced();
+     return;
+ }
  bytes(30,[0x50,0x4b,0x6c,0x69,0x74,0x65]);
  var count=fileValue(6,2),table=fileValue(24,2);
  if(count!=1 || table<28 || table>headerBytes-30 || fileValue(table,2)+fileValue(table+2,2)*16!=8)throw "unsupported PKLITE packed relocation table";
@@ -89,6 +97,12 @@ function packedEntry(){
  loadSegment=(psp+16)&65535;
  loadBase=loadSegment*16;
  if(DEBUGGER.ip()!=loadBase || DEBUGGER.reg("cs")!=psp || DEBUGGER.reg("es")!=psp || loadBase+imageSize>0xa0000)throw "unsupported PKLITE MZ launch mapping";
+ if (enhanced) {
+     DEBUGGER.clearRelocations();
+     DEBUGGER.onStep(copyStep);
+     DEBUGGER.step();
+     return;
+ }
  var prelude=DEBUGGER.findSignature("51 2D ?? ?? 8E C0 50 B9 ?? ?? 33 FF 57 BE ?? ?? FC F3 A5 CB",loadBase,Math.min(256,declaredSize-headerBytes));
  if(prelude==null)throw "unsupported PKLITE MZ decoder copy";
  decoderBytes=DEBUGGER.readU16(prelude+8)*2;
@@ -107,6 +121,10 @@ function copyStep(){
  DEBUGGER.onStep(null);
  copied=(DEBUGGER.reg("cs")&65535)*16;
  if(DEBUGGER.ip()!=copied || copied<loadBase+imageSize || copied+decoderBytes>0xa0000)throw "invalid PKLITE MZ copied decoder mapping";
+ if (enhanced) {
+     armEnhanced();
+     return;
+ }
  var reloc=DEBUGGER.findSignature("5B 8B EB 83 C3 10 33 C0 AC 91 E3 ?? AD 03 C3 8E C0 90 AD 97 26 01 1D E2 ?? EB ??",copied,decoderBytes);
  var tail=DEBUGGER.findSignature("59 AD 03 C3 92 AD FA 8E D2 8B E0 FB AD 03 D8 53 AD 50 8E C5 8E DD 8B C1 33 DB 8B CB 8B D3 8B EB 8B F3 8B FB CB",copied,decoderBytes);
  if(reloc==null || tail==null || reloc>=tail)throw "unsupported PKLITE MZ relocation/return postamble";
@@ -197,4 +215,96 @@ function saveOriginal(){
  saved=true;
  DEBUGGER.log("PKLITE wrote "+OUTFILE+" ("+imageSize+" module bytes), OEP="+hex(DEBUGGER.ip()));
  DEBUGGER.stop();
+}
+
+function initEnhanced() {
+    bytes(30, [0x50,0x4b,0x4c,0x49,0x54,0x45]);
+    var table = fileValue(24, 2);
+    if (fileValue(6, 2) != 1 || table < 36 || table > headerBytes - 4 ||
+        fileValue(table, 2) != 7 || fileValue(table + 2, 2) != 0)
+        throw "unsupported enhanced PKLITE relocation table";
+    bytes(headerBytes, [0xb8]);
+    bytes(headerBytes + 3, [0xba]);
+    bytes(headerBytes + 6, [0x05,0,0,0x3b,6,2,0,0x72,0x1b]);
+    bytes(headerBytes + 45, [0x8e,0xd0,0x2d]);
+    bytes(headerBytes + 50, [0x50,0x52,0xb9]);
+    bytes(headerBytes + 55, [0xbe]);
+    bytes(headerBytes + 58, [0x8b,0xfe,0xfd,0x90,0x49,0x74,7,0xad,0x92,0x33,0xc2,0xab,0xeb,0xf6]);
+    var wordsToDecode = fileValue(headerBytes + 53, 2) - 1;
+    var decodeEnd = fileValue(headerBytes + 56, 2) - 256;
+    if (wordsToDecode < 1 || wordsToDecode > 2048 || decodeEnd != 70 + wordsToDecode * 2 ||
+        decodeEnd + 2 > declaredSize - headerBytes)
+        throw "invalid enhanced PKLITE decoder bounds";
+    decoderBytes = wordsToDecode * 2;
+    DEBUGGER.onExit(targetExit);
+    DEBUGGER.create(created);
+}
+
+function armEnhanced() {
+    var reloc = DEBUGGER.findSignature("5B 8B EB 83 C3 10 8B D3 8E C2 AD 40 74 ?? 48 74 ?? 91 AD 97 26 01 1D E2 ?? 81 C2 FF 0F EB ??", copied, decoderBytes);
+    var tail = DEBUGGER.findSignature("AD 03 C3 92 AD FA 8E D2 8B E0 FB AD 03 D8 53 AD 50 8E C5 8E DD C7 06 5C 00 50 4B 33 C0", copied, decoderBytes);
+    if (reloc == null || tail == null || reloc + 31 != tail)
+        throw "unsupported enhanced PKLITE relocation and return sequence";
+    DEBUGGER.setHardwareBreakpoint(reloc + 6, captureEnhanced, 1);
+    DEBUGGER.setHardwareBreakpoint(tail, afterRelocations, 1);
+}
+
+function captureEnhanced() {
+    if ((DEBUGGER.reg("bx") & 65535) != loadSegment || (DEBUGGER.reg("bp") & 65535) != psp)
+        throw "enhanced PKLITE relocation base mismatch";
+    imageSize = (DEBUGGER.reg("es") & 65535) * 16 + (DEBUGGER.reg("di") & 65535) - loadBase;
+    if (imageSize < 1 || imageSize > MAX_IMAGE_SIZE || imageSize > copied - loadBase)
+        throw "invalid enhanced PKLITE decompressed image extent";
+    snapshot = DEBUGGER.dump(loadBase, imageSize);
+    if (snapshot == null || snapshot.size() != imageSize) throw "cannot snapshot enhanced PKLITE module";
+
+    streamSegment = DEBUGGER.reg("ds") & 65535;
+    var stream = streamSegment * 16;
+    var cursor = DEBUGGER.reg("si") & 65535;
+    compressedSpan = Math.min(65536, copied - stream);
+    if (stream + cursor < loadBase + imageSize) throw "invalid enhanced PKLITE relocation stream mapping";
+
+    // Large-mode tables advance one 0xfff-paragraph region after every group.
+    var segment = 0;
+    while (true) {
+        if (cursor > compressedSpan - 2) throw "truncated enhanced PKLITE relocation table";
+        var count = DEBUGGER.readU16(stream + cursor);
+        cursor += 2;
+        if (count == 65535) break;
+        if (segment > 65535 || count > MAX_RELOCATIONS - sites.length || count > (compressedSpan - cursor) / 2)
+            throw "excessive enhanced PKLITE relocation group";
+        while (count) {
+            var site = segment * 16 + DEBUGGER.readU16(stream + cursor);
+            cursor += 2;
+            if (site > imageSize - 2 || (sites.length && site < sites[sites.length - 1] + 2))
+                throw "invalid/overlapping enhanced PKLITE SEG16 relocation";
+            sites.push(site);
+            words.push(snapshot.read(site, 2));
+            DEBUGGER.addRelocation(site, 16);
+            count--;
+        }
+        segment += 0xfff;
+    }
+    if (cursor > compressedSpan - 8) throw "truncated enhanced PKLITE register trailer";
+    trailerOffset = cursor;
+    originalSS = DEBUGGER.readU16(stream + cursor);
+    originalSP = DEBUGGER.readU16(stream + cursor + 2);
+    originalCS = DEBUGGER.readU16(stream + cursor + 4);
+    originalIP = DEBUGGER.readU16(stream + cursor + 6);
+
+    // Enhanced compression discards the original MZ allocation fields.
+    // Use the packed stub's startup memory bound plus the PSP, and retain
+    // the carrier's maximum allocation as a conservative upper bound.
+    var stackParas = Math.ceil(originalSS + originalSP / 16);
+    var requiredParas = fileValue(headerBytes + 1, 2) + 16;
+    var imageParas = Math.ceil(imageSize / 16);
+    minAlloc = Math.max(0, Math.max(requiredParas, stackParas) - imageParas);
+    maxAlloc = Math.max(minAlloc, fileValue(12, 2));
+    if (requiredParas > 0xa000 || loadSegment + originalSS > 65535)
+        throw "invalid enhanced PKLITE original stack or allocation";
+    DEBUGGER.setRelocationsComplete();
+    ready = true;
+    DEBUGGER.log("PKLITE enhanced captured " + sites.length + " relocations, size=" + imageSize +
+                 " original stack=" + hex(originalSS) + ":" + hex(originalSP) +
+                 " allocation=" + minAlloc + "/" + maxAlloc);
 }

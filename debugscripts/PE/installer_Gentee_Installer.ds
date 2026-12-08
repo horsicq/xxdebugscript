@@ -21,6 +21,14 @@ function control(objects, role, id) {
     })[0];
 }
 
+function click(object) {
+    return {
+        clickAtUuid: object.uuid,
+        clickAtX: object.x + Math.floor(object.width / 2),
+        clickAtY: object.y + Math.floor(object.height / 2)
+    };
+}
+
 function init() {
     var acceptLicense = DEBUGGER.getOption("ACCEPT_LICENSE");
     var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
@@ -31,7 +39,7 @@ function init() {
     if (typeof timeout !== "number" || timeout < 1 || timeout > 900000)
         throw "TIMEOUT_MS must be between 1 and 900000";
 
-    var accepted = false, leftLicense = false, leftDirectory = false, started = false, directory = "";
+    var identified = false, accepted = false, leftLicense = false, leftDirectory = false, started = false, directory = "";
     var clearedOptions = {};
     WINDOWS.useMemoryRegistry();
     WINDOWS.run(function (objects, exitCode) {
@@ -40,64 +48,79 @@ function init() {
             if (saveRegistry) WINDOWS.exportRegistry(registryDirectory || directory);
             return true;
         }
-        if (!objects.some(function (object) {
-            return object.role === "window" && object.className === "CreateInstall";
-        })) return undefined;
         var active = objects.filter(function (object) {
             return object.visible && object.active;
         });
         var forward = control(active, "button", 1008);
-        var license = active.some(function (object) {
-            return object.controlId === 1023 && /must accept this License Agreement/i.test(object.title || "");
-        });
+        var license = active.filter(function (object) {
+            return object.controlId === 1023 && object.className === "WText" &&
+                /must accept this License Agreement/i.test(object.title || "");
+        })[0];
+        var check = control(active, "checkbox", 1027);
+        var cancel = control(active, "button", 1009);
+        if (!identified) {
+            var wizardForward = active.filter(function (object) {
+                return object.role === "button" && object.controlId === 1008;
+            })[0];
+            // Some releases use a separate CreateInstall window. The simple
+            // wizard exposes the same license controls directly in its dialog.
+            identified = objects.some(function (object) {
+                return object.role === "window" && object.className === "CreateInstall";
+            }) || (license && check && wizardForward && cancel && license.parentUuid &&
+                    check.parentUuid === license.parentUuid && wizardForward.parentUuid === license.parentUuid &&
+                    cancel.parentUuid === license.parentUuid);
+            if (!identified) return undefined;
+        }
         if (license && !leftLicense) {
             if (!acceptLicense) throw "Review the Gentee CreateInstall license before enabling ACCEPT_LICENSE";
-            var check = control(active, "checkbox", 1027);
-            if (check && !accepted) {
+            if (check && check.checkState !== 1 && !accepted) {
                 accepted = true;
-                return check.uuid;
+                return click(check);
             }
-            if (accepted && forward) {
+            if (check && check.checkState === 1 && forward) {
                 leftLicense = true;
-                return forward.uuid;
+                return click(forward);
             }
         }
         var destination = control(active, "edit", 1002);
         if (!leftDirectory && forward && destination && control(active, "button", 1001) && /^[a-z]:\\/i.test(destination.title)) {
             directory = destination.title;
             leftDirectory = true;
-            return forward.uuid;
+            if (!/^start$/i.test(caption(forward))) return click(forward);
         }
         if (!leftDirectory) return undefined;
         var finish = control(active, "button", 1007);
-        var offerVisit = control(active, "checkbox", 1050);
-        var offerReadme = control(active, "checkbox", 1051);
-        if (started && finish && /^ok$/i.test(caption(finish)) && offerVisit && offerReadme &&
-            /^visit\b/i.test(caption(offerVisit)) && /^view.*readme/i.test(caption(offerReadme))) {
-            var selected = [offerVisit, offerReadme].filter(function (object) {
+        var finishOptions = active.filter(function (object) {
+            return object.role === "checkbox" && (object.controlId === 1050 || object.controlId === 1051) &&
+                /^(visit\b|view.*readme|run installed application)/i.test(caption(object));
+        });
+        if (started && finish && /^ok$/i.test(caption(finish)) && finishOptions.length === 2) {
+            var selected = finishOptions.filter(function (object) {
                 return object.checkState > 0;
             })[0];
             if (selected) {
-                if (clearedOptions[selected.uuid]) throw "A selected Gentee CreateInstall finish action requires manual input";
+                if (!selected.enabled || clearedOptions[selected.uuid])
+                    throw "A selected Gentee CreateInstall finish action requires manual input";
                 clearedOptions[selected.uuid] = true;
-                return selected.uuid;
+                return click(selected);
             }
-            return finish.uuid;
+            return click(finish);
         }
         if (!forward) return undefined;
         if (!started && /^start$/i.test(caption(forward))) {
             var startFolder = control(active, "checkbox", 1050);
-            if (!startFolder || !/start menu/i.test(caption(startFolder))) return undefined;
+            if (!(destination && control(active, "button", 1001)) &&
+                (!startFolder || !/start menu/i.test(caption(startFolder)))) return undefined;
             var checked = active.filter(function (object) {
                 return object.role === "checkbox" && object.checkState > 0 && /start menu|shortcut|launch|run/i.test(caption(object));
             })[0];
             if (checked) {
                 if (!checked.enabled || clearedOptions[checked.uuid]) throw "A selected Gentee CreateInstall action requires manual input";
                 clearedOptions[checked.uuid] = true;
-                return checked.uuid;
+                return click(checked);
             }
             started = true;
-            return forward.uuid;
+            return click(forward);
         }
         if (started && /^(finish|close|exit)$/i.test(caption(forward))) {
             var run = active.filter(function (object) {
@@ -106,9 +129,9 @@ function init() {
             if (run) {
                 if (!run.enabled || clearedOptions[run.uuid]) throw "A selected Gentee CreateInstall finish action requires manual input";
                 clearedOptions[run.uuid] = true;
-                return run.uuid;
+                return click(run);
             }
-            return forward.uuid;
+            return click(forward);
         }
         return undefined;
     }, timeout);

@@ -7,18 +7,20 @@ function getScriptInfo() {
 }
 
 function getDescription() {
-    return "Follows the classic CreateInstall self-extractor in the Windows guest.";
+    return "Runs a classic CreateInstall package in the Windows guest. ACCEPT_LICENSE authorizes accepting the displayed license.";
 }
 
 function getDefaultOptions() {
-    return 'SAVE_REGISTRY=true; TIMEOUT_MS=180000;';
+    return 'ACCEPT_LICENSE=false; SAVE_REGISTRY=true; TIMEOUT_MS=180000;';
 }
 
 // Start the target-specific workflow.
 function init() {
+    var acceptLicense = DEBUGGER.getOption("ACCEPT_LICENSE");
     var saveRegistry = DEBUGGER.getOption("SAVE_REGISTRY");
     var timeout = DEBUGGER.getOption("TIMEOUT_MS");
-    if (typeof saveRegistry !== "boolean") throw "SAVE_REGISTRY must be true or false";
+    if (typeof acceptLicense !== "boolean" || typeof saveRegistry !== "boolean")
+        throw "ACCEPT_LICENSE and SAVE_REGISTRY must be true or false";
     if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
         throw "TIMEOUT_MS must be an integer from 1 through 3600000";
     if (!saveRegistry) WINDOWS.useMemoryRegistry();
@@ -47,6 +49,16 @@ function init() {
                 return controls.filter(function (object) {
                     return object.controlId === id && object.role === role;
                 })[0];
+            }
+
+            var license = findControl(1004, "edit");
+            var agree = findControl(1007, "button");
+            var decline = findControl(1008, "button");
+            if (/^License Agreement$/i.test(dialog.title.trim()) && license && agree && decline &&
+                agree.enabled && /^yes$/i.test(agree.title.replace(/&/g, "").trim()) &&
+                /^no$/i.test(decline.title.replace(/&/g, "").trim())) {
+                if (!acceptLicense) throw "CreateInstall requires license acceptance. Set ACCEPT_LICENSE=true to accept it.";
+                return agree.uuid;
             }
 
             var path = findControl(1010, "edit");

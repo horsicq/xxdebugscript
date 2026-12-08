@@ -8,6 +8,7 @@
  * and Advanced UPX Scrammbler-style multi-stage encrypted stubs.
  * Thumb patterns are recognized, but full Thumb execution is unsupported
  * by the current emulator. See README.md and README_ARM.md for limits.
+ * RESTORE_LAYOUT uses the retained on-disk sections on supported v13 EXEs.
  * Output is unpacked.exe in the HOST working directory: use external scratch.
  */
 var OUTFILE = "unpacked.exe";
@@ -27,7 +28,7 @@ var sectionTableAddr = 0, sectionCount = 0;
 var UPX_PASSWORD = "";
 
 function getScriptInfo() {
-    return { name: "UPX (Windows)", version: "1.6.0" };
+    return { name: "UPX (Windows)", version: "1.7.0" };
 }
 
 function getDescription() {
@@ -35,7 +36,7 @@ function getDescription() {
 }
 
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_RELOCATIONS=0x100000; MAX_STREAM_BYTES=0x1000000;';
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; RESTORE_LAYOUT=false; MAX_RELOCATIONS=0x100000; MAX_STREAM_BYTES=0x1000000;';
 }
 
 // Start the target-specific workflow.
@@ -46,6 +47,8 @@ function init() {
     if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
     if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
         throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+    if (typeof DEBUGGER.getOption("RESTORE_LAYOUT") != "boolean")
+        throw "RESTORE_LAYOUT must be a boolean";
     if (typeof MAX_RELOCATIONS != "number" || MAX_RELOCATIONS % 1 || MAX_RELOCATIONS < 1 || MAX_RELOCATIONS > 1048576)
         throw "MAX_RELOCATIONS must be an integer from 1 to 1048576";
     if (typeof MAX_STREAM_BYTES != "number" || MAX_STREAM_BYTES % 1 || MAX_STREAM_BYTES < 1 || MAX_STREAM_BYTES > 16777216)
@@ -775,10 +778,242 @@ function saveUnpacked() {
         throw "UPX original entry is outside the unpacked image";
     if (thumbStub && DEBUGGER.reg("r12") != originalEntry) throw "ARM BX target disagrees with its original-entry literal";
     var output = DEBUGGER.dumpAndRebuildAsPE(originalEntry);
+    if (DEBUGGER.getOption("RESTORE_LAYOUT")) output = restoreOriginalPeLayout(output);
     if (output == null || !output.save(OUTFILE)) throw "cannot save the rebuilt PE";
     saved = true;
     DEBUGGER.log("wrote " + OUTFILE + " (" + output.size() + " bytes), OEP=" + hex(originalEntry));
     DEBUGGER.stop();
+}
+
+// Regular UPX v13 PE images retain their COFF header and section table, but
+// their guest import table contains resolved addresses. Restore the retained
+// layout with disk thunks and relocated resources; import hints stay zero.
+function restoreOriginalPeLayout(rebuilt) {
+    if (family != "x86" || mainIsDLL || !captured || !rebuilt ||
+        !DEBUGGER.getOption("ADD_RELOCS") || DEBUGGER.getOption("ADD_OVERLAY"))
+        throw "original UPX layout requires an x86 or x64 EXE with captured relocations and no overlay";
+
+    var packed = Binary.copy();
+    var nt = packed.read(0x3c, 4);
+    var packOpt = nt + 24;
+    var packDirs = packOpt + (wordSize == 8 ? 112 : 96);
+    var packSections = packOpt + packed.read(nt + 20, 2);
+    var raw = packed.read(packSections + 60, 4);
+    var last = packSections + (sectionCount - 1) * 40;
+    if (sectionCount != 3 || raw < 64 || raw > Binary.size() - 64 ||
+        packed.read(last + 20, 4) + packed.read(last + 16, 4) != packed.size())
+        throw "unsupported UPX section or overlay layout";
+
+    var marker = -1;
+    for (var candidate = raw - 64; candidate <= raw + 32; candidate++) {
+        if (packed.read(candidate, 4) != 0x21585055 || packed.read(candidate + 4, 1) != 13 ||
+            packed.read(candidate + 5, 1) != (wordSize == 8 ? 36 : 9))
+            continue;
+        var checksum = 0;
+        for (var b = 4; b < 31; b++) checksum += packed.read(candidate + b, 1);
+        if (checksum % 251 != packed.read(candidate + 31, 1)) continue;
+        if (marker >= 0) throw "ambiguous UPX pack header";
+        marker = candidate;
+    }
+    if (marker < 0) throw "missing UPX v13 pack header";
+
+    var origin = normalizedBase - base;
+    var footer = origin + packed.read(marker + 16, 4) - 4;
+    if (origin <= 0 || footer <= origin || footer > imageSize - 4)
+        throw "UPX PE metadata footer lies outside the image";
+    var image = DEBUGGER.dump(base, imageSize);
+    if (!image) throw "cannot read unpacked UPX image";
+    var header = origin + image.read(footer, 4);
+    if (header < origin || header > footer - 24)
+        throw "retained UPX PE header lies outside the unpacked stream";
+    var count = image.read(header + 6, 2);
+    var opt = header + 24;
+    var optSize = wordSize == 8 ? 240 : 224;
+    var sectionTable = opt + optSize;
+    var info = sectionTable + count * 40;
+    var dirs = opt + (wordSize == 8 ? 112 : 96);
+    if (image.read(header, 4) != 0x4550 || image.read(header + 4, 2) != machine ||
+        count < 1 || count > 96 || image.read(header + 20, 2) != optSize || info > footer - 15 ||
+        image.read(opt + 16, 4) != originalEntry - base ||
+        image.read(opt + (wordSize == 8 ? 24 : 28), wordSize) != base ||
+        image.read(sectionTable + 12, 4) != origin)
+        throw "invalid retained UPX PE header";
+
+    var firstRaw = image.read(opt + 60, 4);
+    var sectionSizes = [];
+    var fileSize = firstRaw;
+    if (firstRaw < nt + info - header || firstRaw > Binary.size())
+        throw "invalid retained UPX header size";
+    for (var i = 0; i < count; i++) {
+        var entry = sectionTable + i * 40;
+        var size = image.read(entry + 16, 4);
+        var offset = image.read(entry + 20, 4);
+        var addr = image.read(entry + 12, 4);
+        if (!size) continue;
+        if (offset < fileSize || addr < origin || addr > header - size ||
+            offset > 0x10000000 - size)
+            throw "invalid retained UPX section extent";
+        sectionSizes.push({ offset: offset, address: addr, size: size });
+        fileSize = offset + size;
+    }
+
+    function backed(rva, size) {
+        return sectionSizes.some(function (section) {
+            return rva >= section.address && rva <= section.address + section.size - size;
+        });
+    }
+
+    var importRva = image.read(dirs + 8, 4);
+    upxRestoreImports(image, origin, header, info, importRva, image.read(dirs + 12, 4),
+                      packed.read(packDirs + 8, 4), backed);
+    var reloc = image.read(dirs + 40, 4);
+    var relocSize = image.read(dirs + 44, 4);
+    var rebuiltOpt = rebuilt.read(0x3c, 4) + 24;
+    var rebuiltDirs = rebuiltOpt + (wordSize == 8 ? 112 : 96);
+    var rebuiltSection = rebuiltOpt + rebuilt.read(rebuiltOpt - 4, 2);
+    var rebuiltCount = rebuilt.read(rebuiltOpt - 18, 2);
+    var rebuiltRva = rebuilt.read(rebuiltDirs + 40, 4);
+    var relocRaw = 0;
+    for (var j = 0; j < rebuiltCount; j++, rebuiltSection += 40) {
+        var delta = rebuiltRva - rebuilt.read(rebuiltSection + 12, 4);
+        if (delta >= 0 && delta <= rebuilt.read(rebuiltSection + 16, 4) - relocSize) {
+            relocRaw = rebuilt.read(rebuiltSection + 20, 4) + delta;
+            break;
+        }
+    }
+    if (!relocSize || !backed(reloc, relocSize) || !relocRaw ||
+        relocSize != rebuilt.read(rebuiltDirs + 44, 4) ||
+        !image.copyFrom(rebuilt, relocRaw, reloc, relocSize))
+        throw "rebuilt UPX relocations disagree with retained layout";
+
+    var resource = image.read(dirs + 16, 4);
+    if (resource)
+        upxRestoreResources(image, resource, image.read(dirs + 20, 4),
+                            packed.read(packDirs + 16, 4), packed.read(packDirs + 20, 4), backed);
+    if (image.read(dirs, 4) || image.read(dirs + 32, 4) ||
+        image.read(dirs + 88, 4) || image.read(dirs + 104, 4) || image.read(dirs + 112, 4))
+        throw "unsupported directory in retained UPX image";
+
+    var output = packed;
+    if (!output.resize(nt) || !output.resize(fileSize) ||
+        !output.copyFrom(image, header, nt, info - header))
+        throw "cannot allocate original UPX PE layout";
+    for (var n = 0; n < sectionSizes.length; n++) {
+        var section = sectionSizes[n];
+        if (!output.copyFrom(image, section.address, section.offset, section.size))
+            throw "cannot write original UPX section";
+    }
+    return output;
+}
+
+function upxStringSize(image, address, end) {
+    if (address < 0 || address >= end) throw "UPX string lies outside its record";
+    for (var size = 1; size <= 1024 && address + size <= end; size++)
+        if (image.read(address + size - 1, 1) == 0) return size;
+    throw "unterminated UPX import string";
+}
+
+function upxRestoreImports(image, origin, header, info, descriptors, importSize, packedImports, backed) {
+    if (!descriptors || !backed(descriptors, importSize) || importSize < 40 ||
+        !packedImports || image.read(info + 4, 4) != 0)
+        throw "unsupported retained UPX import layout";
+    var cursor = origin + image.read(info, 4);
+    var entries = [];
+    while (cursor >= origin && cursor <= header - 8 && image.read(cursor, 4)) {
+        if (entries.length >= 128) throw "too many retained UPX import descriptors";
+        var dll = packedImports + image.read(cursor, 4);
+        var iat = origin + image.read(cursor + 4, 4);
+        var names = [];
+        cursor += 8;
+        while (cursor < header && image.read(cursor, 1)) {
+            if (image.read(cursor, 1) != 1 || names.length >= 4096)
+                throw "unsupported retained UPX import record";
+            var size = upxStringSize(image, cursor + 1, header);
+            names.push({ start: cursor + 1, size: size });
+            cursor += 1 + size;
+        }
+        entries.push({ dll: dll, iat: iat, names: names });
+        cursor++;
+    }
+    var ilt = descriptors + (entries.length + 1) * 20;
+    if (!entries.length || cursor >= header || ilt > descriptors + importSize)
+        throw "invalid retained UPX import descriptors";
+    for (var i = 0; i < entries.length; i++) {
+        var desc = descriptors + i * 20;
+        var entry = entries[i];
+        var dllName = image.read(desc + 12, 4);
+        var size = upxStringSize(image, entry.dll, image.size());
+        var thunkBytes = (entry.names.length + 1) * wordSize;
+        if (!backed(dllName, size) || !backed(ilt, thunkBytes) ||
+            !backed(entry.iat, thunkBytes) || ilt + thunkBytes > entries[0].iat ||
+            !image.copyFrom(image, entry.dll, dllName, size) ||
+            !image.write(desc, ilt, 4) || !image.write(desc + 16, entry.iat, 4))
+            throw "invalid retained UPX import table";
+        for (var j = 0; j < entry.names.length; j++, ilt += wordSize) {
+            var name = entry.names[j];
+            var hintName = image.read(ilt, wordSize);
+            if (!hintName || !backed(hintName, 2 + name.size) ||
+                !image.copyFrom(image, name.start, hintName + 2, name.size))
+                throw "invalid retained UPX named import";
+        }
+        if (image.read(ilt, wordSize) != 0 ||
+            !image.copyFrom(image, ilt - entry.names.length * wordSize, entry.iat, thunkBytes))
+            throw "invalid retained UPX thunk terminator";
+        ilt += wordSize;
+    }
+}
+
+function upxRestoreResources(image, address, size, packed, packedSize, backed) {
+    if (!packed || packedSize < 16 || packed > image.size() - packedSize || !backed(address, size))
+        throw "invalid retained UPX resource layout";
+    var treeSize = 0;
+    var leaves = [];
+    var seen = [];
+    function visit(offset, level) {
+        if (level > 2 || offset > packedSize - 16 || seen.indexOf(offset) >= 0 || seen.length >= 1024)
+            throw "invalid packed UPX resource tree";
+        seen.push(offset);
+        var position = packed + offset;
+        var count = image.read(position + 12, 2) + image.read(position + 14, 2);
+        if (offset + 16 + count * 8 > packedSize) throw "truncated packed UPX resource node";
+        treeSize = Math.max(treeSize, offset + 16 + count * 8);
+        for (var i = 0; i < count; i++) {
+            var entry = position + 16 + i * 8;
+            var label = image.read(entry, 4);
+            if (label >= 0x80000000) {
+                var name = label - 0x80000000;
+                if (name > packedSize - 2) throw "truncated UPX resource name";
+                treeSize = Math.max(treeSize, name + 2 + 2 * image.read(packed + name, 2));
+            }
+            var child = image.read(entry + 4, 4);
+            if (child >= 0x80000000) {
+                visit(child - 0x80000000, level + 1);
+                continue;
+            }
+            if (level != 2 || child > packedSize - 16 || leaves.length >= 1024)
+                throw "invalid packed UPX resource leaf";
+            var payload = image.read(packed + child, 4);
+            var length = image.read(packed + child + 4, 4);
+            if (payload < packed + 4 || payload > packed + packedSize - length)
+                throw "packed UPX resource data lies outside its section";
+            var destination = image.read(payload - 4, 4);
+            if (destination < address || destination > address + size - length)
+                throw "UPX resource data lies outside its original section";
+            leaves.push({ offset: child, payload: payload, length: length, destination: destination });
+            treeSize = Math.max(treeSize, child + 16);
+        }
+    }
+    visit(0, 0);
+    if (treeSize > size || treeSize > packedSize ||
+        !image.copyFrom(image, packed, address, treeSize))
+        throw "cannot restore UPX resource tree";
+    for (var i = 0; i < leaves.length; i++) {
+        var leaf = leaves[i];
+        if (leaf.destination < address + treeSize ||
+            !image.write(address + leaf.offset, leaf.destination, 4) ||
+            !image.copyFrom(image, leaf.payload, leaf.destination, leaf.length))
+            throw "cannot restore original UPX resource data";
+    }
 }
 
 // UPX retains the original TLS directory and original PE extra-info header.

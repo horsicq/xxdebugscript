@@ -14,7 +14,7 @@ var packedSS = 0, packedSP = 0, originalCS = 0, originalIP = 0;
 var originalSS = 0, originalSP = 0, minAlloc = 0, maxAlloc = 0;
 var uncompressedLength = 0, uncompressedAdler = 0, decoderLength = 0;
 var loadSegment = 0, loadBase = 0, copiedCS = 0, copySteps = 0;
-var imageSize = 0, sites = [], originalWords = [];
+var imageSize = 0, sites = [], originalWords = [], relocationSegments = [], relocationOffsets = [];
 var verifiedImage = null, transferChecked = false;
 var relocationsReady = false, rebuilt = false;
 var RELOCATION_LEA = "8D B5 ?? ?? AD 5B 91 AD 92";
@@ -28,7 +28,7 @@ function getDescription() {
 }
 
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe"; ADD_OVERLAY=false; MAX_IMAGE_SIZE=0x90000; MAX_RELOCATIONS=0xffff; MAX_COPY_STEPS=0x100000;';
+    return 'OUTFILE="unpacked.exe"; ADD_OVERLAY=false; UPX_NATIVE_HEADER=false; MAX_IMAGE_SIZE=0x90000; MAX_RELOCATIONS=0xffff; MAX_COPY_STEPS=0x100000;';
 }
 
 function fileValue(offset, width) {
@@ -81,6 +81,7 @@ function init() {
     MAX_COPY_STEPS = DEBUGGER.getOption("MAX_COPY_STEPS");
     if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
     if (typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean") throw "ADD_OVERLAY must be a boolean";
+    if (typeof DEBUGGER.getOption("UPX_NATIVE_HEADER") != "boolean") throw "UPX_NATIVE_HEADER must be a boolean";
     requireInteger(MAX_IMAGE_SIZE, 512, 0x90000, "MAX_IMAGE_SIZE");
     requireInteger(MAX_RELOCATIONS, 0, 65535, "MAX_RELOCATIONS");
     requireInteger(MAX_COPY_STEPS, 1, 0x1000000, "MAX_COPY_STEPS");
@@ -259,6 +260,8 @@ function recordRelocation(image, segment, offset) {
         throw "invalid, overlapping or excessive UPX MZ relocation";
     sites.push(rva);
     originalWords.push(image.read(rva, 2));
+    relocationSegments.push(segment);
+    relocationOffsets.push(offset);
     DEBUGGER.addRelocation(rva, 16);
 }
 
@@ -377,6 +380,34 @@ function armOriginalEntry() {
     DEBUGGER.setHardwareBreakpoint(loadBase + rva, saveUnpacked, 1);
 }
 
+function writeNativeHeader(output) {
+    // UPX writes a 32-byte fixed header followed by the original encoded
+    // segment:offset pairs and pads the relocation array to 16 bytes.
+    var oldHeader = output.read(8, 2) * 16;
+    var newHeader = 32 + Math.ceil(sites.length / 4) * 16;
+    var declaredSize = newHeader + imageSize;
+    var tailSize = output.size() - oldHeader;
+    if (!output.resize(newHeader + tailSize) ||
+        !output.copyFrom(output, oldHeader, newHeader, tailSize) ||
+        !output.write(2, declaredSize % 512, 2) ||
+        !output.write(4, Math.ceil(declaredSize / 512), 2) ||
+        !output.write(8, newHeader / 16, 2) ||
+        !output.write(24, 32, 2))
+        throw "cannot write the native UPX MZ header";
+    var at = 28;
+    while (at < newHeader) {
+        if (!output.write(at, 0, 4)) throw "cannot clear the native UPX MZ relocation area";
+        at += 4;
+    }
+    var i = 0;
+    while (i < sites.length) {
+        if (!output.write(32 + i * 4, relocationOffsets[i], 2) ||
+            !output.write(34 + i * 4, relocationSegments[i], 2))
+            throw "cannot write the native UPX MZ relocation table";
+        i++;
+    }
+}
+
 function saveUnpacked() {
     if (!relocationsReady || (DEBUGGER.reg("cs") & 65535) != (loadSegment + originalCS) % 65536 ||
         (DEBUGGER.reg("ss") & 65535) != (loadSegment + originalSS) % 65536 ||
@@ -386,7 +417,9 @@ function saveUnpacked() {
     if (!(flags & 2) && !transferChecked) throw "UPX MZ far return was not checked before its stack writes";
     verifyRuntimeImage(!(flags & 2));
     var output = DEBUGGER.dumpAndRebuildAsMZ(loadSegment, imageSize, minAlloc, maxAlloc);
-    if (output == null || !output.save(OUTFILE)) throw "cannot save the rebuilt DOS MZ executable";
+    if (output == null) throw "cannot build the DOS MZ executable";
+    if (DEBUGGER.getOption("UPX_NATIVE_HEADER")) writeNativeHeader(output);
+    if (!output.save(OUTFILE)) throw "cannot save the rebuilt DOS MZ executable";
     rebuilt = true;
     DEBUGGER.log("wrote " + OUTFILE + " (" + output.size() + " bytes), OEP=" + hex(DEBUGGER.ip()));
     DEBUGGER.stop();

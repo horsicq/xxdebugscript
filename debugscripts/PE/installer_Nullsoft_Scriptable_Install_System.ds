@@ -35,12 +35,22 @@ function isGuestDirectory(text) {
     return typeof text === "string" && /^[Cc]:[\\/]/.test(text) && !/[\x00-\x1f]/.test(text);
 }
 
+function legacyWizard(objects, object) {
+    // PIMP 1.x uses one dialog for destination selection and progress.
+    return child(objects, object, 2) && child(objects, object, 1000) && child(objects, object, 1004) &&
+        objects.some(function (item) {
+            return item.parentUuid === object.uuid && item.role === "label" &&
+                /^Nullsoft PIMP Install System v1\./i.test(item.title);
+        });
+}
+
 function isWizard(objects, object) {
     if (object.className !== "#32770" || object.role !== "dialog" || !object.visible || !object.active) return false;
     var forward = child(objects, object, 1);
     // IDOK and the frame, Back and Cancel belong to the stock outer dialog.
     return forward && forward.role === "button" &&
-        child(objects, object, 1018) && child(objects, object, 3) && child(objects, object, 2);
+        ((child(objects, object, 1018) && child(objects, object, 3) && child(objects, object, 2)) ||
+         legacyWizard(objects, object));
 }
 
 function blockingDialog(objects, byId, wizard) {
@@ -103,6 +113,7 @@ function init() {
         seenWizard = true;
 
         var forward = child(objects, wizard, 1);
+        var legacy = legacyWizard(objects, wizard);
         var scope = objects.filter(function (object) {
             return object.active && object.visible && inWindow(object, wizard, byId, objects.length);
         });
@@ -167,10 +178,11 @@ function init() {
         if (lastAction === key) return undefined;
         lastAction = key;
         if (target === forward && !licensePage) {
-            if (/^install$/i.test(forwardCaption)) startedInstall = true;
+            if (/^install$/i.test(forwardCaption) || (legacy && /^next\s*>?$/i.test(forwardCaption))) startedInstall = true;
             if (saveRegistry && !registryDirectory) {
                 var directories = scope.filter(function (object) {
-                    return object.controlId === 1019 && object.role === "edit" && isGuestDirectory(object.title);
+                    return object.controlId === (legacy ? 1000 : 1019) &&
+                        object.role === "edit" && isGuestDirectory(object.title);
                 });
                 if (directories.length === 1) observedDirectory = directories[0].title;
             }

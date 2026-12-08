@@ -51,8 +51,63 @@ function atEntry() {
 function saveOriginal() {
     var address = DEBUGGER.ip();
     var dump = DEBUGGER.dumpAndRebuildAsPE(address);
-    if (!dump || !dump.save(outputPath)) throw "cannot save rebuilt PE";
+    if (!dump) throw "cannot rebuild Packed-Infected-PE";
+    restoreImportLookupValues(dump);
+    if (!dump.save(outputPath)) throw "cannot save rebuilt PE";
     saved = true;
     DEBUGGER.log("wrote " + outputPath + ", OEP=" + hex(address));
     DEBUGGER.stop();
+}
+
+function restoreImportLookupValues(dump) {
+    var fileSize = dump.size();
+    var pe = dump.read(0x3c, 4);
+    if (pe === null || pe > fileSize - 0xf8 || dump.read(pe, 4) !== 0x4550 ||
+        dump.read(pe + 24, 2) !== 0x10b || dump.read(pe + 20, 2) < 0xe0)
+        throw "invalid rebuilt PE32 header";
+    var sections = dump.read(pe + 6, 2);
+    var sectionTable = pe + 24 + dump.read(pe + 20, 2);
+    if (!sections || sections > Math.floor((fileSize - sectionTable) / 40))
+        throw "invalid rebuilt PE32 section table";
+
+    function fileOffset(rva, width) {
+        for (var index = 0; index < sections; ++index) {
+            var section = sectionTable + index * 40;
+            var displacement = rva - dump.read(section + 12, 4);
+            var rawSize = dump.read(section + 16, 4);
+            var rawStart = dump.read(section + 20, 4);
+            if (displacement >= 0 && displacement <= rawSize - width &&
+                rawStart + displacement <= fileSize - width)
+                return rawStart + displacement;
+        }
+        throw "rebuilt PE32 import data extends beyond its section";
+    }
+
+    var directories = pe + 24 + 96;
+    var importSize = dump.read(directories + 12, 4);
+    if (importSize < 40)
+        throw "missing rebuilt PE32 import table";
+    var imports = fileOffset(dump.read(directories + 8, 4), importSize);
+
+    // Replace session-specific guest addresses with the rebuilt lookup thunks.
+    for (var offset = 0; offset + 20 <= importSize; offset += 20) {
+        var lookup = dump.read(imports + offset, 4);
+        var name = dump.read(imports + offset + 12, 4);
+        var thunk = dump.read(imports + offset + 16, 4);
+        if (!lookup && !name && !thunk) return;
+        if (!lookup || !name || !thunk)
+            throw "invalid rebuilt PE32 import descriptor";
+        var ended = false;
+        for (var delta = 0; delta < 4096; delta += 4) {
+            var value = dump.read(fileOffset(lookup + delta, 4), 4);
+            if (!dump.write(fileOffset(thunk + delta, 4), value, 4))
+                throw "cannot restore rebuilt PE32 import thunk";
+            if (!value) {
+                ended = true;
+                break;
+            }
+        }
+        if (!ended) throw "unterminated rebuilt PE32 import thunk array";
+    }
+    throw "unterminated rebuilt PE32 import descriptor array";
 }

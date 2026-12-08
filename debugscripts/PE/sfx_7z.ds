@@ -6,26 +6,32 @@ function getScriptInfo() {
 }
 
 function getDescription() {
-    return "Runs the stock 7z.sfx guest extractor and drives its extraction dialog.";
+    return "Runs the stock 7z.sfx extractor. ENABLE_INSTALLER runs the full 7-Zip setup. For an x64 installer with a 32-bit bootstrap, pass --guest-native-amd64 to CXWindowsEmulator.";
 }
 
 function getDefaultOptions() {
-    return 'OUTPUT_DIR="C:/7zip"; ASSUME_YES=false; TIMEOUT_MS=180000;';
+    return 'OUTPUT_DIR="C:/7zip"; ASSUME_YES=false; ENABLE_INSTALLER=false; TIMEOUT_MS=180000;';
 }
 
 // Start the target-specific workflow.
 function init() {
     var directory = DEBUGGER.getOption("OUTPUT_DIR");
     var assumeYes = DEBUGGER.getOption("ASSUME_YES");
+    var enableInstaller = DEBUGGER.getOption("ENABLE_INSTALLER");
     var timeout = DEBUGGER.getOption("TIMEOUT_MS");
-    if (typeof directory !== "string" || !/^[Cc]:[\\/]/.test(directory) || /[\x00-\x1f"*?<>|:]/.test(directory.slice(2)))
+    if (typeof directory !== "string" || !/^[Cc]:[\\/]/.test(directory) || /[\x00-\x1f"*?<>|:]/.test(directory.slice(2)) ||
+        directory.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; }))
         throw "OUTPUT_DIR must be an absolute guest C: directory";
-    if (typeof assumeYes !== "boolean") throw "ASSUME_YES must be true or false";
+    if (typeof assumeYes !== "boolean" || typeof enableInstaller !== "boolean")
+        throw "ASSUME_YES and ENABLE_INSTALLER must be true or false";
     if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
         throw "TIMEOUT_MS must be an integer from 1 through 3600000";
 
-    var argv = ["-o" + directory.replace(/\//g, "\\")];
-    if (assumeYes) argv.push("-y");
+    var guestPath = directory.replace(/\//g, "\\");
+    var argv = [];
+    if (enableInstaller && assumeYes) argv.push("/S");
+    argv.push((enableInstaller ? "/D=" : "-o") + guestPath);
+    if (assumeYes && !enableInstaller) argv.push("-y");
     WINDOWS.arguments(argv);
     WINDOWS.useMemoryRegistry();
 
@@ -57,6 +63,19 @@ function init() {
             var cancel = controls.some(function (object) {
                 return object.controlId === 2 && object.role === "button";
             });
+            if (enableInstaller && confirm && cancel &&
+                controls.some(function (object) { return object.controlId === 112 && object.role === "button"; })) {
+                var place = controls.filter(function (object) { return object.controlId === 111 && object.role === "edit"; })[0];
+                if (!place) continue;
+                var buttonText = confirm.title.replace(/&/g, "").trim().toLowerCase();
+                if (started && buttonText === "close") return confirm.uuid;
+                if (!started && buttonText === "install") {
+                    if (place.title.replace(/[\\/]+$/, "").toLowerCase() !== guestPath.replace(/\\+$/, "").toLowerCase())
+                        throw "7-Zip Setup did not select the requested guest directory: " + place.title;
+                    started = true;
+                    return confirm.uuid;
+                }
+            }
             if (destination && browse && confirm && cancel) {
                 if (started) return undefined;
                 started = true;
