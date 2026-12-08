@@ -1,0 +1,120 @@
+// Author: hors <horsicq@gmail.com>
+/* Execute the RERP 0.02 relocation loader and rebuild a DOS MZ image. */
+var OUTFILE = "unpacked.exe";
+var HEADER_SIZE = 0x20, STREAM_OFFSET = 0x38;
+var imageSize = 0, originalIP = 0, originalCS = 0;
+var initialSS = 0, initialSP = 0, psp = 0, loadSegment = 0;
+var relocations = [], saved = false;
+
+function getScriptInfo() {
+    return { name: "RERP (MS-DOS MZ)", version: "1.0.0" };
+}
+
+function getDescription() {
+    return "Runs the RERP 0.02 MZ loader, verifies the restored SEG16 relocations, and saves the DOS image up to the paragraph-aligned loader.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";';
+}
+
+function word(offset) {
+    if (offset > Binary.size() - 2) throw "truncated RERP executable";
+    return Binary.readU8(offset) | (Binary.readU8(offset + 1) << 8);
+}
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (Binary.size() < HEADER_SIZE + STREAM_OFFSET || word(0) != 0x5a4d || word(6) || word(8) != 2 || word(0x1a))
+        throw "expected an executable RERP 0.02 MZ wrapper";
+    var last = word(2), pages = word(4);
+    if (!pages || last > 512 || (pages - 1) * 512 + (last || 512) != Binary.size())
+        throw "invalid RERP MZ extent";
+    if (word(0x0a) > word(0x0c)) throw "invalid RERP MZ allocation bounds";
+    if (word(0x14)) throw "unsupported RERP loader offset";
+    // RERP does not retain the pre-alignment length. Keep the padding before the loader.
+    imageSize = word(0x16) * 16;
+    var stub = HEADER_SIZE + imageSize;
+    var loader = [0xfc,0x1e,6,0x8c,0xc3,0x83,0xc3,0x10,0x0e,0x1f,0xbe,0x38,0,0xb9,0xff,0xff,
+                  0xad,0x3b,0xc1,0x75,0x0a,0xad,0x3b,0xc1,0x74,0x0c,3,0xc3,0x8e,0xc0,0xad,0x8b,
+                  0xf8,0x26,1,0x1d,0xeb,0xea,7,0x1f,0x2e,3,0x1e,0x36,0,0x53,0x2e,0xff,0x36,0x34,0,0xcb];
+    if (!imageSize || stub + STREAM_OFFSET > Binary.size() || Binary.size() - stub > 0x10000)
+        throw "invalid RERP image or relocation stream bounds";
+    for (var i = 0; i < loader.length; ++i) {
+        if (Binary.readU8(stub + i) != loader[i]) throw "unsupported RERP relocation loader";
+    }
+    originalIP = word(stub + 0x34);
+    originalCS = word(stub + 0x36);
+    if (originalCS * 16 + originalIP >= imageSize) throw "RERP restored entry is outside the module";
+    parseRelocations(stub + STREAM_OFFSET);
+    DEBUGGER.onExit(function() {
+        if (!saved) throw "RERP target exited before its restored entry";
+    });
+    DEBUGGER.create(function() {
+        DEBUGGER.setEntryPointBreakpoint(atLoader);
+    });
+}
+
+function parseRelocations(cursor) {
+    var segment = -1;
+    while (true) {
+        var offset = word(cursor);
+        cursor += 2;
+        if (offset == 0xffff) {
+            segment = word(cursor);
+            cursor += 2;
+            if (segment == 0xffff) break;
+            offset = word(cursor);
+            cursor += 2;
+        }
+        var rva = segment * 16 + offset;
+        if (segment < 0 || offset == 0xffff || rva > imageSize - 2 || relocations.length >= 0xffff)
+            throw "invalid RERP relocation";
+        relocations.push(rva);
+    }
+    if (cursor != Binary.size()) throw "unexpected bytes after the RERP relocation stream";
+    relocations.sort(function(a, b) { return a - b; });
+    for (var i = 1; i < relocations.length; ++i) {
+        if (relocations[i] < relocations[i - 1] + 2) throw "overlapping RERP relocations";
+    }
+}
+
+function atLoader() {
+    psp = DEBUGGER.reg("ds");
+    loadSegment = psp + 0x10;
+    initialSS = DEBUGGER.reg("ss");
+    initialSP = DEBUGGER.reg("sp");
+    if (DEBUGGER.reg("es") != psp || DEBUGGER.ip() != loadSegment * 16 + imageSize ||
+        loadSegment + originalCS > 0xffff || loadSegment * 16 + imageSize > 0xa0000)
+        throw "unexpected RERP DOS launch state";
+    DEBUGGER.clearRelocations();
+    for (var i = 0; i < relocations.length; ++i) DEBUGGER.addRelocation(relocations[i], 16);
+    DEBUGGER.setRelocationsComplete();
+    DEBUGGER.setHardwareBreakpoint((loadSegment + originalCS) * 16 + originalIP, atOriginalEntry, 1);
+}
+
+function atOriginalEntry() {
+    if (DEBUGGER.reg("cs") != loadSegment + originalCS || DEBUGGER.reg("ip_offset") != originalIP ||
+        DEBUGGER.reg("ss") != initialSS || DEBUGGER.reg("sp") != initialSP || DEBUGGER.reg("ds") != psp || DEBUGGER.reg("es") != psp)
+        throw "unexpected RERP original entry or stack";
+    var image = DEBUGGER.dump(loadSegment * 16, imageSize);
+    if (image == null || image.size() != imageSize) throw "cannot capture RERP module";
+    var offset = 0, index = 0;
+    while (offset < imageSize) {
+        if (index < relocations.length && offset == relocations[index]) {
+            if (image.read(offset, 2) != ((word(HEADER_SIZE + offset) + loadSegment) & 0xffff))
+                throw "RERP loader did not apply the expected relocation";
+            offset += 2;
+            ++index;
+        } else {
+            if (image.read(offset, 1) != Binary.readU8(HEADER_SIZE + offset)) throw "RERP loader changed a byte outside its relocation table";
+            ++offset;
+        }
+    }
+    var output = DEBUGGER.dumpAndRebuildAsMZ(loadSegment, imageSize, word(0x0a), word(0x0c));
+    if (output == null || !output.save(OUTFILE)) throw "cannot save RERP reconstruction";
+    saved = true;
+    DEBUGGER.log("RERP wrote " + OUTFILE + " with " + relocations.length + " SEG16 relocations");
+    DEBUGGER.stop();
+}
