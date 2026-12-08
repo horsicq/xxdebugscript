@@ -37,6 +37,12 @@ through either `--emul` or `--debug-emul`; program behavior is checked separatel
 under the appropriate .NET or Mono runtime. This does not add managed CLR
 execution to the native DebugAPI backend.
 
+For the LoGiC.NET 1.5 full-protection profile, recovery validates the input MD5
+footer, normalizes the verified pointer-sized constants to four bytes, and
+regenerates the footer. Set `REPAIR_ONLY=true` and an `OUTFILE` to create a
+compatible protected copy that retains its encrypted strings. Both output
+modes keep the CLR startup integrity check active.
+
 Several acquired versions did not produce valid owned fixtures. BitMono 0.35.6
 hits an upstream writer error on the tested SDK10 input. Obfy 1.0.0 and 1.0.3 hit
 branch-target writer errors; 1.0.6 and source tag 1.2.0 leave encrypted strings

@@ -196,6 +196,7 @@ throw. No mapped target is required.
 | `decompressZlib(maxOutput)` | Complete RFC1950 stream, including Adler-32 and window validation |
 | `decompressLzip(maxOutput)` | Complete LZip stream, including member CRC/size validation |
 | `decryptAesCbc(keyBytes,ivBytes)` | AES-CBC with a 16/24/32-byte key, a 16-byte IV, and checked PKCS7 padding removal |
+| `md5()` | Lowercase hexadecimal MD5 of the owned buffer for compatibility with existing file formats |
 | `decryptTeaVariant(offset,size,keyWords,passes)` | In-place additive TEA variant used by AverCryptor and Pohernah, with four unsigned 32-bit key words and 8-byte blocks |
 | `toAssembly(donor,entryToken)` | Owned executable assembly with a validated managed entry; adds an unsigned donor identity when the input is a netmodule |
 | `saveTo(directory,relativePath)` | Creates parents and exclusively writes a validated relative file; refuses existing files, root symlinks and linked descendant directories |

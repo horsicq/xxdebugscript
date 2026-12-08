@@ -8,7 +8,7 @@ var rows = [],
     usHeap = null,
     output = null;
 function getScriptInfo() {
-    return { name: "LoGiC.NET string deobfuscator", version: "1.2.0" };
+    return { name: "LoGiC.NET string deobfuscator", version: "1.4.0" };
 }
 function getDescription() {
     return (
@@ -17,7 +17,7 @@ function getDescription() {
     );
 }
 function getDefaultOptions() {
-    return 'OUTFILE="deobfuscated.exe";';
+    return 'OUTFILE="deobfuscated.exe"; REPAIR_ONLY=false;';
 }
 function need(ok, message) {
     if (!ok) throw "LoGiC.NET: " + message;
@@ -104,8 +104,193 @@ function base64Units(units, encoding, junk) {
     return result;
 }
 
+// Release 1.5 appends MD5 of the entire PE before its 16-byte footer.
+function openPayload() {
+    var file = Binary.copy();
+    need(file != null, "cannot copy input");
+    var nt = file.read(0x3c, 4), opt = nt + 24;
+    if (file.read(opt, 2) != 0x10b) return { image: DotNet.open(true, true), footer: false };
+    var count = file.read(nt + 6, 2), table = opt + file.read(nt + 20, 2);
+    need(count > 0 && count <= 96 && table + count * 40 <= file.size(), "invalid section table");
+    var end = file.read(opt + 60, 4);
+    for (var i = 0; i < count; ++i) {
+        var row = table + 40 * i;
+        end = Math.max(end, file.read(row + 20, 4) + file.read(row + 16, 4));
+    }
+    if (end == file.size()) return { image: DotNet.open(true, true), footer: false };
+    need(end + 16 == file.size() && !file.read(opt + 128, 4) && !file.read(opt + 132, 4),
+         "unsupported PE overlay");
+    var saved = "";
+    for (var j = end; j < file.size(); ++j) saved += ("0" + file.read(j, 1).toString(16)).slice(-2);
+    need(file.resize(end) && file.md5() === saved, "LoGiC.NET MD5 footer mismatch");
+    return { image: DotNet.openBuffer(file, true, true), footer: true, file: file };
+}
+
+function mathMember(token, name) {
+    return memberSig(token, "System", "Math", name, name == "Abs" ? [0,1,8,8] : [0,2,8,8,8]);
+}
+
+// Read a producer literal, including the optional eight NEG and Abs/Min pairs.
+function fullLiteral(method, at) {
+    var il = method.il;
+    if (at >= il.length || il[at].op < 0x15 || il[at].op > 0x20) return null;
+    var value = DotNet.integer(method, il[at]), next = at + 1;
+    if (value <= 0) return { value: value, next: next };
+    if (value < 0x7fffffff) {
+        if (next + 10 >= il.length || il[next].op != 0x20 || il[next].value != 0x7fffffff) return null;
+        ++next;
+        for (var i = 0; i < 8; ++i) if (il[next++].op != 0x65) return null;
+        if (il[next].op != 0x28 || !mathMember(il[next++].value, "Abs") ||
+            il[next].op != 0x28 || !mathMember(il[next++].value, "Min")) return null;
+    }
+    if (next + 8 >= il.length) return null;
+    for (var j = 0; j < 8; ++j) if (il[next++].op != 0x65) return null;
+    if (il[next].op != 0x28 || !mathMember(il[next++].value, "Abs")) return null;
+    return { value: value, next: next };
+}
+
+function fullArgument(method, at) {
+    var first = fullLiteral(method, at), il = method.il;
+    if (!first || first.next >= il.length || il[first.next].op != 0xfe0e) return first;
+    // ControlFlow wraps the first integer in a store, an opaque branch and
+    // sizeof(reference). Verify the intended four-byte adjustment and
+    // recognize an already repaired fixed-width instruction.
+    var store = il[first.next];
+    var value = fullLiteral(method, first.next + 1);
+    var left = value && fullLiteral(method, value.next);
+    var right = left && fullLiteral(method, left.next);
+    if (!right || right.next >= il.length || il[right.next].op != 0x61) return null;
+    var check = fullLiteral(method, right.next + 1);
+    if (!check || check.next >= il.length || il[check.next].op != 0x40) return null;
+    var branch = il[check.next], two = fullLiteral(method, check.next + 1);
+    if (!two || two.next + 3 >= il.length) return null;
+    var anotherStore = il[two.next], width = il[two.next + 1], addAt = two.next + 2;
+    var exception = 0;
+    if (width.op === 0xfe1c && DotNet.typeRefIs(width.value, "System", "InsufficientMemoryException")) {
+        exception = width.value;
+    } else {
+        if (width.op !== 0x1a || addAt + 6 >= il.length) return null;
+        for (var i = 0; i < 5; ++i) if (il[addAt++].op !== 0) return null;
+    }
+    var nop = il[addAt + 1];
+    if (((left.value ^ right.value) | 0) !== check.value ||
+        ((first.value - 4) | 0) !== value.value || two.value !== 2 ||
+        anotherStore.op !== 0xfe0e ||
+        DotNet.codeRead(method, store.at + 2, 2) !== DotNet.codeRead(method, anotherStore.at + 2, 2) ||
+        il[addAt].op !== 0x58 || nop.op !== 0 ||
+        branch.at + branch.width + branch.value !== nop.at) return null;
+    return { value: first.value, next: addAt + 2, target: nop.at,
+             exception: exception, widthAt: width.at };
+}
+
+function findWidthFixes() {
+    var fixes = [];
+    for (var i = 1; i <= rows[6]; ++i) {
+        var method = methods[i], il = method.il, recognized = [];
+        for (var j = 0; j < il.length; ++j) {
+            if (il[j].op < 0x15 || il[j].op > 0x20) continue;
+            var argument = fullArgument(method, j);
+            if (argument && argument.exception) recognized.push(argument.widthAt);
+        }
+        for (var k = 0; k < il.length; ++k) {
+            var ins = il[k];
+            if (ins.op !== 0xfe1c || !DotNet.typeRefIs(ins.value, "System", "InsufficientMemoryException"))
+                continue;
+            need(recognized.indexOf(ins.at) >= 0, "pointer-sized constant outside recognized 1.5 control flow");
+            DotNet.safeSpan(method, ins.at, ins.at + 6, true);
+            fixes.push(method.code + ins.at);
+        }
+    }
+    return fixes;
+}
+
+function fixWidths(file, sites) {
+    for (var i = 0; i < sites.length; ++i) {
+        // ldc.i4.4 and five NOPs preserve instruction offsets and stack shape.
+        need(file.write(sites[i], 0x1a, 4) && file.write(sites[i] + 4, 0, 2),
+             "cannot normalize 1.5 control-flow constant");
+    }
+}
+
+function fullSite(method, index, decoder) {
+    var il = method.il, first = il[index], values = [], targets = [], cursor = index + 1;
+    for (var i = 0; i < 5; ++i) {
+        var argument = fullArgument(method, cursor);
+        if (!argument) return null;
+        values.push(argument.value);
+        if (argument.target != null) targets.push(argument.target);
+        cursor = argument.next;
+    }
+    if (cursor >= il.length) return null;
+    var call = il[cursor];
+    if (call.op !== 0x28 || call.value !== 0x06000000 + decoder.rid) return null;
+    var end = call.at + call.width;
+    for (var j = 0; j < method.targets.length; ++j) {
+        var target = method.targets[j];
+        if (target <= first.at || target >= end) continue;
+        var allowed = targets.indexOf(target);
+        need(allowed >= 0, "external branch into protected string site");
+        targets.splice(allowed, 1);
+    }
+    DotNet.safeSpan(method, first.at, first.at + first.width);
+    DotNet.safeSpan(method, call.at, end);
+    return { at: method.code + first.at, call: method.code + call.at, end: method.code + end,
+             key: values[1] & 0xffff, next: cursor };
+}
+
+function appendFooter(file) {
+    var hash = file.md5(), end = file.size();
+    need(file.resize(end + 16), "cannot allocate MD5 footer");
+    for (var i = 0; i < 16; ++i)
+        need(file.write(end + i, parseInt(hash.slice(2 * i, 2 * i + 2), 16), 1), "cannot write MD5 footer");
+}
+
+// Match the released decoder by instruction semantics so its randomized
+// constants and the corresponding Math wrappers may have different widths.
+function fullDecoder(method) {
+    var il = method.il, at = 0;
+    function op(code) {
+        return at < il.length && il[at++].op === code;
+    }
+    function slot(code, index) {
+        return op(code) && DotNet.codeRead(method, il[at - 1].at + 2, 2) === index;
+    }
+    function literal(value) {
+        var result = fullLiteral(method, at);
+        if (!result || result.value !== value) return false;
+        at = result.next;
+        return true;
+    }
+    function destination(ins) {
+        return ins.at + ins.width + (ins.value | 0);
+    }
+    if (!slot(0xfe09, 5)) return null;
+    var limit = fullArgument(method, at);
+    if (!limit || limit.value !== 78787878 || limit.widthAt == null) return null;
+    at = limit.next;
+    if (!op(0x26) || !op(0x26) || !op(0x73)) return null;
+    var ctor = il[at - 1].value;
+    if (!slot(0xfe0e, 0) || !slot(0xfe09, 0) || !op(0x6f)) return null;
+    var chars = il[at - 1].value;
+    if (!slot(0xfe0e, 1) || !literal(0) || !slot(0xfe0e, 2) || !op(0x38) || at >= il.length)
+        return null;
+    var toCondition = destination(il[at - 1]), body = il[at].at;
+    if (!slot(0xfe0c, 1) || !slot(0xfe0c, 2) || !op(0x93) || !slot(0xfe0e, 3) ||
+        !slot(0xfe0c, 0) || !slot(0xfe0c, 3) || !slot(0xfe09, 2) || !op(0x59) ||
+        !op(0xd1) || !op(0x6f)) return null;
+    var append = il[at - 1].value;
+    if (!op(0x26) || !slot(0xfe0c, 2) || !literal(1) || !op(0x58) || !slot(0xfe0e, 2) ||
+        at >= il.length || il[at].at !== toCondition || !slot(0xfe0c, 2) || !slot(0xfe0c, 1) ||
+        !op(0x8e) || !op(0x69) || !op(0x3f) || destination(il[at - 1]) !== body) return null;
+    if (!slot(0xfe09, 1) || !literal(14141) || !op(0x26) || !op(0x26) ||
+        !slot(0xfe0c, 0) || !op(0x6f)) return null;
+    var toString = il[at - 1].value;
+    if (!op(0x2a) || at !== il.length) return null;
+    return { ctor: ctor, chars: chars, append: append, toString: toString, exception: limit.exception };
+}
+
 function init() {
-    var image = DotNet.open(true, true),
+    var payload = openPayload(), image = payload.image,
         i = 0,
         m;
     rows = image.rows;
@@ -155,14 +340,15 @@ function init() {
             12, 3, 0, 254, 12, 2, 0, 142, 105, 63, 181, 255, 255, 255, 40, -1, -1, -1, -1, 254, 9, 0, 0,
             40, -1, -1, -1, -1, 111, -1, -1, -1, -1, 42
         ],
-        junkChars = "*$,;:!ù^*&é\"'(-è_çà)";
+        junkChars = "*$,;:!ÃƒÂ¹^*&ÃƒÂ©\"'(-ÃƒÂ¨_ÃƒÂ§ÃƒÂ )";
     i = 1;
     while (i <= rows[6]) {
         var candidate = methods[i],
             mode = "",
             encoding = "",
             junk = "",
-            variant = 0;
+            variant = 0,
+            full = null;
         if (candidate.owner == 1 && candidate.flags & 0x10 && !candidate.extra) {
             if (DotNet.signature(candidate.sig, [0, 6, 0x0e, 0x0e, 8, 8, 8, 8, 8])) {
                 if (DotNet.match(candidate, originalAdditiveShape)) {
@@ -174,6 +360,9 @@ function init() {
                 } else if (DotNet.match(candidate, additivePopShape)) {
                     mode = "additive";
                     variant = 2;
+                } else if (payload.footer && (full = fullDecoder(candidate))) {
+                    mode = "additive";
+                    variant = 3;
                 }
             } else if (DotNet.signature(candidate.sig, [0, 1, 0x0e, 0x0e])) {
                 if (DotNet.match(candidate, baseShape)) {
@@ -265,10 +454,10 @@ function init() {
                 }
             }
             if (mode == "additive") {
-                var ctorToken = DotNet.codeRead(candidate, variant === 1 ? 15 : 23, 4),
-                    charsToken = DotNet.codeRead(candidate, variant === 1 ? 28 : 36, 4),
-                    appendToken = DotNet.codeRead(candidate, variant === 1 ? 78 : 83, 4),
-                    strToken = DotNet.codeRead(candidate, variant === 1 ? 131 : 141, 4);
+                var ctorToken = full ? full.ctor : DotNet.codeRead(candidate, variant === 1 ? 15 : 23, 4),
+                    charsToken = full ? full.chars : DotNet.codeRead(candidate, variant === 1 ? 28 : 36, 4),
+                    appendToken = full ? full.append : DotNet.codeRead(candidate, variant === 1 ? 78 : 83, 4),
+                    strToken = full ? full.toString : DotNet.codeRead(candidate, variant === 1 ? 131 : 141, 4);
                 need(
                     memberSig(ctorToken, "System.Text", "StringBuilder", ".ctor", [0x20, 0, 1]) &&
                         memberSig(charsToken, "System", "String", "ToCharArray", [0x20, 0, 0x1d, 3]) &&
@@ -295,7 +484,23 @@ function init() {
                     locals.push(encoded & 0xff);
                 }
                 expected.push(3);
-                if (variant === 2) locals = locals.concat([0x1d, 3, 8, 3]);
+                if (variant === 3) {
+                    var exceptionRef = full.exception;
+                    if (!exceptionRef) {
+                        for (var t = 1; t <= rows[1]; ++t) {
+                            var token = 0x01000000 + t;
+                            if (!DotNet.typeRefIs(token, "System", "InsufficientMemoryException")) continue;
+                            need(!exceptionRef, "ambiguous 1.5 control-flow local type");
+                            exceptionRef = token;
+                        }
+                        need(exceptionRef !== 0, "missing 1.5 control-flow local type");
+                    }
+                    var exception = (exceptionRef % 0x1000000) * 4 + 1;
+                    locals[1] = 5;
+                    locals = locals.concat([0x1d, 3, 8, 3, 0x12]);
+                    if (exception < 0x80) locals.push(exception);
+                    else locals.push(0x80 + Math.floor(exception / 0x100), exception & 0xff);
+                } else if (variant === 2) locals = locals.concat([0x1d, 3, 8, 3]);
                 else locals = locals.concat([3, 0x1d, 3, 8]);
                 need(
                     DotNet.signature(ar.sig, expected) && DotNet.localSignature(candidate, locals),
@@ -308,15 +513,29 @@ function init() {
                 decoder.mode = mode;
                 decoder.encoding = encoding;
                 decoder.junk = junk;
+                decoder.full = variant === 3;
             }
         }
         i++;
     }
     need(decoder != null, "supported LoGiC.NET decoder not found");
+    need(!payload.footer || decoder.full, "MD5 footer present without the verified full-release decoder");
+    var outfile = DEBUGGER.getOption("OUTFILE"), repairOnly = DEBUGGER.getOption("REPAIR_ONLY");
+    need(typeof outfile == "string" && outfile.length > 0, "OUTFILE must be a nonempty string");
+    need(typeof repairOnly == "boolean", "REPAIR_ONLY must be a boolean");
+    var widthFixes = decoder.full ? findWidthFixes() : [];
+    if (repairOnly) {
+        need(decoder.full, "REPAIR_ONLY requires the full LoGiC.NET 1.5 profile");
+        fixWidths(payload.file, widthFixes);
+        appendFooter(payload.file);
+        need(payload.file.save(outfile), "cannot save repaired protected assembly");
+        DEBUGGER.log("wrote " + outfile + ": repaired " + widthFixes.length + " pointer-sized constants");
+        return;
+    }
     i = 1;
     while (i <= rows[6]) {
         need(
-            methods[i].owner != decoder.owner || !DotNet.stringIs(methods[i].name, ".cctor"),
+            decoder.full || methods[i].owner != decoder.owner || !DotNet.stringIs(methods[i].name, ".cctor"),
             "decoder owner has a static initializer"
         );
         i++;
@@ -328,7 +547,17 @@ function init() {
         while (k < method.il.length) {
             var ins = method.il[k],
                 argCount = decoder.mode == "additive" ? 5 : 0;
-            if (ins.op == 0x72 && k + argCount + 1 < method.il.length) {
+            if (decoder.full && ins.op === 0x72) {
+                var site = fullSite(method, k, decoder);
+                if (site) {
+                    var decoded = DotNet.userString(ins.value);
+                    for (var byte = 0; byte < decoded.length; ++byte)
+                        decoded[byte] = (decoded[byte] - site.key + 0x10000) & 0xffff;
+                    site.token = DotNet.appendString(pool, decoded);
+                    replacements.push(site);
+                    k = site.next;
+                }
+            } else if (ins.op == 0x72 && k + argCount + 1 < method.il.length) {
                 var j = 1,
                     valid = true;
                 while (j <= argCount) {
@@ -363,9 +592,15 @@ function init() {
         i++;
     }
     need(replacements.length > 0, "no protected string sites found");
+    if (decoder.full) {
+        var references = 0;
+        for (var m = 1; m <= rows[6]; ++m)
+            for (var n = 0; n < methods[m].il.length; ++n)
+                if (methods[m].il[n].op === 0x28 && methods[m].il[n].value === 0x06000000 + decoder.rid)
+                    ++references;
+        need(references === replacements.length, "unsupported full-release decoder call site");
+    }
     var profile = { count: replacements.length };
-    var outfile = DEBUGGER.getOption("OUTFILE");
-    need(typeof outfile == "string" && outfile.length > 0, "OUTFILE must be a nonempty string");
     output = DotNet.rebuildUserStrings(pool);
     need(output != null, "cannot rebuild user-string metadata");
     i = 0;
@@ -375,12 +610,18 @@ function init() {
                 output.write(replacements[i].at + 1, replacements[i].token, 4),
             "cannot restore ldstr"
         );
-        var pad = replacements[i].at + 5;
+        // Preserve the full profile's integer and branch scaffolding. Five
+        // POPs consume the five arguments that the replaced CALL consumed.
+        var pad = decoder.full ? replacements[i].call : replacements[i].at + 5;
         while (pad < replacements[i].end) {
-            need(output.write(pad, 0, 1), "cannot clear decoder arguments");
+            need(output.write(pad, decoder.full ? 0x26 : 0, 1), "cannot clear decoder arguments");
             pad++;
         }
         i++;
+    }
+    if (payload.footer) {
+        fixWidths(output, widthFixes);
+        appendFooter(output);
     }
     need(output.save(outfile), "cannot save deobfuscated assembly");
     DEBUGGER.log(

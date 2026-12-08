@@ -28,6 +28,7 @@ typedef struct xxdebugscript_die_route {
     xxdebugscript_die_runner runner;
     const char *argument;
     const char *options;
+    const char *output_directory; /* Relative OUTDIR for scripts that write sibling files. */
 } xxdebugscript_die_route;
 
 /* The route contains static paths relative to debugscripts. Format names

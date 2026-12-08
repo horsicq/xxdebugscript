@@ -1,81 +1,118 @@
 // Author: hors <horsicq@gmail.com>
-/* RCryptor family: recognize the early loader faults seen in the corpus.
- * 1.1/1.3/1.4: entry does "push 0x4271b0; call eax" with eax = [entry
- *   stack]-0x4f (argc/argv-derived) - an invalid code address on any
- *   tested Windows guest.
- * 1.5 (Private): entry does "sub dword [esp],0x4f; push 0x4271b0;
- *   call [esp+4]" - calls through a pointer read from the argc-derived
- *   process-entry stack value.
- * 1.6c: entry reads cmp byte [[esp]+0] i.e. [argc] as a pointer.
- * 1.6d: entry does an imbalanced double-popa then dereferences [edi-0x10]
- *   with edi = 0.
- * 2.0 (metamorphic): the startup decrypts a worker stub which resolves
- * kernel32 exports from both the main and worker thread return addresses.
- * Observe the validated worker's handoff and rebuild the live PE. */
-var base=0,imageEnd=0,entry=0;
+/* RCryptor 1.x stores its byte transforms in the clear after a startup
+ * sequence tied to an old Windows entry frame. Replay the verified transform
+ * on raw section bytes. For 2.0 observe the guest's worker handoff. */
+var base = 0, imageEnd = 0, entry = 0;
 function getScriptInfo() {
-    return { name: "RCryptor (Windows PE32)", version: "2.0.0" };
+    return { name: "RCryptor (Windows PE32)", version: "2.1.0" };
 }
 function getDescription() {
-    return "Rebuilds the supported RCryptor 2.0 PE and diagnoses older unsupported loader patterns.";
+    return "Restores the supported RCryptor 1.x XOR sections or rebuilds the RCryptor 2.0 worker's live PE.";
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";';
 }
-function bounded(v,lo,hi,n){if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;}
-// Start the target-specific workflow.
-function init() {
- if(!PE.isPE()||PE.getMachine()!=0x14c)throw "RCryptor requires an x86 PE32 image";
- DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+function need(condition, reason) {
+    if (!condition) throw "RCryptor: " + reason;
 }
-function unsupportedLoader(msg){throw "RCryptor: "+msg+" Matching fixtures faulted in xxemul (0xC0000005) before producing a payload.";}
-function atEntry(){
- base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
- var nt=base+DEBUGGER.readU32(base+0x3c),opt=nt+24;
- if(DEBUGGER.pointerSize()!=4||DEBUGGER.readU16(opt)!=0x10b)throw "RCryptor execution width mismatch";
- var size=DEBUGGER.readU32(opt+56);bounded(size,0x1000,0x10000000,"image size");
- imageEnd=base+size;
- var count=DEBUGGER.readU16(nt+6),table=opt+DEBUGGER.readU16(nt+20),i=0,loaderEnd=0;
- bounded(count,1,96,"section count");
- if(table<opt||table+count*40>imageEnd)throw "RCryptor section table outside image";
- while(i<count){var p=table+i*40,rva=DEBUGGER.readU32(p+12),vs=DEBUGGER.readU32(p+8),rs=DEBUGGER.readU32(p+16);
-  if(entry>=base+rva&&entry<base+rva+(vs>rs?vs:rs)){loaderEnd=base+rva+(vs>rs?vs:rs);break;}
-  i++;}
- if(!loaderEnd)throw "RCryptor entry outside any section";
- var scanEnd=entry+0x80;if(scanEnd>loaderEnd)scanEnd=loaderEnd;
- var n=scanEnd-entry;
- /* The tested 2.0 format decrypts its worker code into a separate section.
-  * Validate the decoded worker before reading its embedded entry address. */
- if(entry == base + 0x1000 && PE.isSectionNamePresent(".RCrypt") &&
-    DEBUGGER.findSignature("F7 D1 83 F1 FF 6A 00 F7 D1 83 F1 FF 81 04 24",entry,n)==entry){
-  var decoder=DEBUGGER.readU32(entry+15),worker=decoder+0x5b;
-  if(decoder<=entry || worker+0x43>=imageEnd)throw "RCryptor 2.0 worker outside the mapped image";
-  DEBUGGER.setHardwareBreakpoint(worker,atWorker,1);
-  return;
- }
- var handoff=DEBUGGER.findSignature("68 ?? ?? ?? ?? FF D0",entry,n);
- /* 1.5 (Private): same stack-derived call, but through a pointer:
-  * "sub dword [esp],0x4f; push 0x4271b0; call [esp+4]". */
- var handoff15=DEBUGGER.findSignature("68 ?? ?? ?? ?? FF 54 24 04",entry,n);
- var stackSrc=DEBUGGER.findSignature("83 E8 4F",entry,n);
- if(!stackSrc)stackSrc=DEBUGGER.findSignature("03 04 24",entry,n);
- if(!stackSrc)stackSrc=DEBUGGER.findSignature("8B 04 24",entry,n);
- var stackSrc15=DEBUGGER.findSignature("83 2C 24 4F",entry,n);
- if(handoff15&&stackSrc15){
-  var pushed15=DEBUGGER.readU32(handoff15+1);
-  if(pushed15>=base+0x1000&&pushed15<imageEnd)
-   unsupportedLoader("entry calls through a pointer derived from the process-entry stack value.");
- }
- if(handoff&&stackSrc){
-  var pushed=DEBUGGER.readU32(handoff+1);
-  if(pushed>=base+0x1000&&pushed<imageEnd)
-   unsupportedLoader("entry calls an address derived from the process-entry stack.");
- }
- /* 1.6c: dereferences [esp] (argc) as a pointer */
- if(DEBUGGER.findSignature("8B C7 03 04 24 2B C7 80 38",entry,n))unsupportedLoader("entry dereferences the process-entry stack value as a pointer.");
- /* 1.6d: imbalanced double-popa then dereferences [edi-0x10] with edi=0 */
- if(DEBUGGER.findSignature("60 90 61 61 80 7F",entry,n))unsupportedLoader("entry does an imbalanced double-popa and dereferences [edi-0x10] with edi=0.");
- throw "unsupported RCryptor variant";
+function init() {
+    need(PE.isPE() && PE.getMachine() == 0x14c, "expected x86 PE32");
+    if (PE.isSectionNamePresent("RCryptor") || PE.isSectionNamePresent("RCrypter")) {
+        recoverLegacy();
+        return;
+    }
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+function atEntry() {
+    base = DEBUGGER.imageBase();
+    entry = DEBUGGER.ip();
+    var opt = base + DEBUGGER.readU32(base + 0x3c) + 24;
+    need(DEBUGGER.pointerSize() == 4 && DEBUGGER.readU16(opt) == 0x10b, "execution width mismatch");
+    var size = DEBUGGER.readU32(opt + 56);
+    need(size >= 0x1000 && size <= 0x10000000, "invalid image size");
+    imageEnd = base + size;
+    need(entry == base + 0x1000 && PE.isSectionNamePresent(".RCrypt") &&
+         DEBUGGER.findSignature("F7 D1 83 F1 FF 6A 00 F7 D1 83 F1 FF 81 04 24", entry, 15) == entry,
+         "unsupported loader variant");
+    var decoder = DEBUGGER.readU32(entry + 15), worker = decoder + 0x5b;
+    need(decoder > entry && worker + 0x43 < imageEnd, "2.0 worker outside the mapped image");
+    DEBUGGER.setHardwareBreakpoint(worker, atWorker, 1);
+}
+function recoverLegacy() {
+    var file = Binary.copy();
+    need(file != null, "cannot copy input");
+    var nt = file.read(0x3c, 4), opt = nt + 24;
+    var table = opt + file.read(nt + 20, 2), count = file.read(nt + 6, 2);
+    need(count >= 5 && count <= 96 && table + count * 40 <= file.size(), "invalid section table");
+    var loader = table + (count - 1) * 40, epRva = file.read(opt + 16, 4);
+    var raw = file.read(loader + 20, 4), size = file.read(loader + 16, 4);
+    var imageBase = file.read(opt + 28, 4);
+    need((PE.getSectionName(count - 1) == "RCryptor" || PE.getSectionName(count - 1) == "RCrypter") &&
+         epRva == file.read(loader + 12, 4) && size >= 0x4b && size <= 0x62 &&
+         raw >= table + count * 40 && raw + size == file.size(), "unsupported 1.x loader section");
+    function matches(at, bytes) {
+        if (at < raw || at + bytes.length > raw + size) return false;
+        for (var i = 0; i < bytes.length; ++i)
+            if (bytes[i] >= 0 && file.read(at + i, 1) != bytes[i]) return false;
+        return true;
+    }
+    var profiles = [
+        { push: 0x1b, loops: 0x22, tail: [0xc3],
+          head: [0xeb,6,0x56,0x52,0x55,0x4c,0x5a,0], handoff: [0xff,0xd0] },
+        { push: 0x0a, loops: 0x14, tail: [0xc3],
+          head: [0x55,0x8b,0xec,0x8b,0x44,0x24,4,0x83,0xe8,0x4f], handoff: [0xff,0xd0,0x58,0x59,0x50] },
+        { push: 4, loops: 0x12, tail: [0xe8,0,0,0,0,0xc3],
+          head: [0x83,0x2c,0x24,0x4f], handoff: [0xff,0x54,0x24,4,0x83,0x44,0x24,4,0x4f] },
+        { push: 0x10, loops: 0x15, tail: [0xc3],
+          head: [0x8b,0xc7,3,4,0x24,0x2b,0xc7,0x80,0x38,0x50,0x0f,0x85], handoff: [] },
+        { push: 0x10, loops: 0x15, tail: [0xc3], nop: true,
+          head: [0x60,0x90,0x61,0x61,0x80,0x7f,0xf0,0x45,0x90,0x60,0x0f,0x85], handoff: [] }
+    ];
+    var profile = null;
+    for (var i = 0; i < profiles.length; ++i) {
+        var test = profiles[i];
+        if (matches(raw, test.head) && matches(raw + test.push, [0x68]) &&
+            matches(raw + test.push + 5, test.handoff)) { profile = test; break; }
+    }
+    need(profile != null, "unsupported 1.x entry sequence");
+    var original = file.read(raw + profile.push + 1, 4) - imageBase;
+    var cursor = raw + profile.loops, ranges = [], previousEnd = 0;
+    while (matches(cursor, [0xb8])) {
+        need(ranges.length < 4, "unexpected encrypted range count");
+        var compare = cursor + 5 + (profile.nop ? 1 : 0);
+        need((!profile.nop || matches(cursor + 5, [0x90])) &&
+             matches(compare, [0x3d,-1,-1,-1,-1,0x74,6,0x80,0x30,-1,0x40,0xeb,0xf3]),
+             "unrecognized 1.x XOR loop");
+        var start = file.read(cursor + 1, 4) - imageBase;
+        var end = file.read(compare + 1, 4) - imageBase, section = null;
+        for (var j = 0; j < count - 1; ++j) {
+            var header = table + j * 40, rva = file.read(header + 12, 4);
+            var extent = file.read(header + 16, 4), offset = file.read(header + 20, 4);
+            if (start >= rva && end - rva <= extent && offset >= table + count * 40 && offset + extent <= raw)
+                section = { start: offset + start - rva, end: offset + end - rva, rva: rva, offset: offset };
+        }
+        need(section && start < end && section.start >= previousEnd, "invalid encrypted section extent");
+        section.key = file.read(compare + 9, 1);
+        ranges.push(section);
+        previousEnd = section.end;
+        cursor = compare + 13;
+    }
+    need(ranges.length >= 3 && cursor + profile.tail.length == raw + size &&
+         matches(cursor, profile.tail), "invalid 1.x decoder tail");
+    var code = ranges[0], oep = code.offset + original - code.rva;
+    need(original > 0 && oep >= code.start && oep + 6 <= code.end, "invalid 1.x original entry");
+    for (var k = 0; k < ranges.length; ++k) {
+        var range = ranges[k], at = range.start, word = range.key * 0x01010101;
+        while (at + 4 <= range.end) {
+            file.write(at, (file.read(at, 4) ^ word) >>> 0, 4);
+            at += 4;
+        }
+        while (at < range.end) { file.write(at, file.read(at, 1) ^ range.key, 1); ++at; }
+    }
+    need(file.read(oep, 4) == 0x6aec8b55 && file.read(oep + 4, 2) == 0x68ff &&
+         file.write(opt + 16, original, 4), "1.x payload entry did not recover");
+    need(file.save(DEBUGGER.getOption("OUTFILE")), "cannot save rebuilt 1.x PE");
+    DEBUGGER.log("Recovered RCryptor 1.x PE at " + hex(imageBase + original));
 }
 
 function atWorker(){

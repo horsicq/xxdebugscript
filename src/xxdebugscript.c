@@ -21,6 +21,7 @@
 #include <xxfclib/algo/lzip/xx_lzip.h>
 #include <xxfclib/algo/aes/xx_aes.h>
 #include <xxfclib/algo/crc/xx_crc.h>
+#include <xxfclib/algo/md5/xx_md5.h>
 #include <xxfclib/formats/archive/gz/xx_gz.h>
 #include <xxfclib/formats/executable/dotnet/xx_dotnet_edit.h>
 #include <xxfclib/formats/executable/pe/xx_pe_make.h>
@@ -2519,6 +2520,22 @@ static JSVal dumper_crc32(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     if (!entry || argc) return js_throw(c, "crc32 expects an owned DUMPER and no arguments");
     return js_num(xx_crc32_calc(0, entry->data, entry->size));
 }
+static JSVal dumper_md5(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    DumpEntry *entry = dump_of(u, c, self);
+    uint8_t digest[16];
+    static const char digits[] = "0123456789abcdef";
+    char hex[32];
+    size_t i;
+    (void)argv;
+    if (!entry || argc || !xx_md5_memory(entry->data, entry->size, digest))
+        return js_throw(c, "md5 expects an owned DUMPER and no arguments");
+    for (i = 0; i < sizeof(digest); ++i) {
+        hex[2 * i] = digits[digest[i] >> 4];
+        hex[2 * i + 1] = digits[digest[i] & 15];
+    }
+    return js_strn(c, hex, sizeof(hex));
+}
 static JSVal owned_dumper(xxdebug_script *s, uint8_t *data, size_t size);
 static JSVal dumper_slice(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u);
 static JSVal dumper_find_bytes(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u);
@@ -2551,6 +2568,7 @@ static JSVal make_dumper(xxdebug_script *s, int index, int is_pe)
     js_def_method(c, o, "decompressLzma", dumper_decompress_lzma, 1, s);
     js_def_method(c, o, "decompressLzmat", dumper_decompress_lzmat, 1, s);
     js_def_method(c, o, "crc32", dumper_crc32, 0, s);
+    js_def_method(c, o, "md5", dumper_md5, 0, s);
     js_def_method(c, o, "slice", dumper_slice, 2, s);
     js_def_method(c, o, "findBytes", dumper_find_bytes, 3, s);
     js_def_method(c, o, "resources", dumper_resources, 0, s);
