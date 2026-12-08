@@ -134,6 +134,7 @@ struct xxdebug_script {
     /* session */
     JSVal create_cb;
     JSVal step_cb;
+    JSVal input_cb;
     JSVal exit_cb;
     JSVal output_cb;
     int wants_debug;
@@ -3046,6 +3047,15 @@ static JSVal dbg_on_step(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     S(u)->step_cb = (argc > 0 && js_is_callable(argv[0])) ? js_dup(argv[0]) : js_undefined();
     return js_undefined();
 }
+static JSVal dbg_on_input(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebug_script *s = S(u);
+    (void)self;
+    if (!js_is_undefined(s->input_cb)) js_release(c, s->input_cb);
+    s->input_cb = (argc && js_is_callable(argv[0])) ? js_dup(argv[0]) : js_undefined();
+    return js_undefined();
+}
+
 static JSVal dbg_on_exit(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     (void)self;
@@ -3689,6 +3699,7 @@ static void install_debugger_methods(xxdebug_script *s, JSVal dbg)
     void *u = s;
 
     js_def_method(c, dbg, "onStep", dbg_on_step, 1, u);
+    js_def_method(c, dbg, "onInput", dbg_on_input, 1, u);
     js_def_method(c, dbg, "onExit", dbg_on_exit, 1, u);
     js_def_method(c, dbg, "exitCode", dbg_exit_code, 0, u);
     js_def_method(c, dbg, "onOutput", dbg_on_output, 1, u);
@@ -3967,7 +3978,16 @@ static int drive(xxdebug_script *s, const char **error)
                 return 0;
             }
             case XXDEBUGSCRIPT_EVENT_INPUT_REQUIRED:
-                set_error(s, "target requires input; no input provider is configured");
+                if (!js_is_undefined(s->input_cb)) {
+                    JSCtx *c = s->js;
+                    JSVal global = js_global(c);
+                    JSVal reply = js_call(c, s->input_cb, global, 0, NULL);
+                    int provided = reply.tag == JT_BOOL && js_to_bool(c, reply);
+                    js_release(c, reply);
+                    js_release(c, global);
+                    if (provided || s->stop || js_has_exception(c)) break;
+                }
+                set_error(s, "target requires input; no input was provided");
                 if (error) *error = s->error;
                 ops->terminate(context, 1);
                 return 0;
@@ -4044,6 +4064,7 @@ static xxdebug_script *new_script(const xxdebugscript_target *target, const char
     if (!s->js) goto failed;
     s->create_cb = js_undefined();
     s->step_cb = js_undefined();
+    s->input_cb = js_undefined();
     s->exit_cb = js_undefined();
     s->output_cb = js_undefined();
     if (target) {
@@ -4277,6 +4298,7 @@ void xxdebug_script_free(xxdebug_script *s)
             }
         if (!js_is_undefined(s->create_cb)) js_release(s->js, s->create_cb);
         if (!js_is_undefined(s->step_cb)) js_release(s->js, s->step_cb);
+        if (!js_is_undefined(s->input_cb)) js_release(s->js, s->input_cb);
         if (!js_is_undefined(s->exit_cb)) js_release(s->js, s->exit_cb);
         if (!js_is_undefined(s->output_cb)) js_release(s->js, s->output_cb);
         xxdebugscript_dotnet_free(s->dotnet);

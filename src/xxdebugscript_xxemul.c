@@ -815,14 +815,15 @@ static JSVal emul_script_key(JSCtx *js, JSVal self, int argc, JSVal *argv, void 
 {
     emul_target *target = user;
     (void)self;
-    if (argc != 1 || argv[0].tag != JT_NUM)
-        return js_throw(js, "key expects one DOS ASCII byte");
+    const char *usage = "DEBUGGER.key expects an ASCII byte and an optional DOS scan byte";
+    if (argc < 1 || argc > 2 || argv[0].tag != JT_NUM || (argc == 2 && argv[1].tag != JT_NUM)) return js_throw(js, "%s", usage);
     double ascii = js_to_number(js, argv[0]);
-    if (!isfinite(ascii) || ascii < 0 || ascii > 255 || ascii != (uint8_t)ascii)
-        return js_throw(js, "key expects one DOS ASCII byte");
+    double scan = argc == 2 ? js_to_number(js, argv[1]) : 0;
+    if (!(ascii >= 0 && ascii <= 255 && scan >= 0 && scan <= 255) || ascii != (uint8_t)ascii || scan != (uint8_t)scan)
+        return js_throw(js, "%s", usage);
     if (!target->emulator || (target->format != XXDEBUGSCRIPT_FORMAT_COM && target->format != XXDEBUGSCRIPT_FORMAT_MZ))
         return js_bool(0);
-    return js_bool(xxemul_dos_push_key(target->emulator, (uint8_t)ascii, 0) == XXEMUL_STATUS_OK);
+    return js_bool(xxemul_dos_push_key(target->emulator, (uint8_t)ascii, (uint8_t)scan) == XXEMUL_STATUS_OK);
 }
 
 static xxdebug_script *new_script_for_emulator(xxdebugscript_target *target, const char *target_path)

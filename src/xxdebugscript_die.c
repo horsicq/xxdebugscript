@@ -47,6 +47,7 @@ static const die_connection connections[] = {
     {"MSDOS", "protector", "MEGALITE", {"MSDOS/protector_MEGALITE.ds", "unpacked.exe"}},
     {"MSDOS", "protector", "Pksmart", {"MSDOS/protector_Pksmart.ds", "unpacked.exe"}},
     DOS_SFX("ACE SFX", "sfx_ACE", NULL, "CONFIRM=true"),
+    {"MSDOS", "sfx", "Compaq SoftPaq", {"MSDOS/sfx_Compaq_SoftPaq.ds", NULL, XXDEBUGSCRIPT_DIE_DOS_SCRIPT, NULL, "ACCEPT_LICENSE=true"}},
     DOS_SFX("AIN SFX", "sfx_AIN", NULL, "CONFIRM=true"),
     DOS_SFX("ARJ", "sfx_ARJ", "-y", NULL),
     DOS_SFX("BSN SFX", "sfx_BSN", NULL, NULL),

@@ -2,7 +2,7 @@
 // Author: hors <horsicq@gmail.com>
 
 function getScriptInfo() {
-    return {name: "Installer VISE QuickTime bootstrap", version: "1.0.0"};
+    return {name: "Installer VISE QuickTime bootstrap", version: "1.1.0"};
 }
 
 function getDescription() {
@@ -20,14 +20,23 @@ function guestString(address) {
     return result;
 }
 
+function finishStaging() {
+    DEBUGGER.log("QuickTime 4 VISE bootstrap reached its post-extraction checkpoint");
+    DEBUGGER.stop();
+}
+
 function observe() {
+    var languageItems = 0;
+    DEBUGGER.hookApi("user32.dll!SendDlgItemMessageA", 5, function (call) {
+        if (call.args[1] !== 1008) return;
+        // The staged resources are closed before VISE populates its language selector.
+        if (call.args[2] === 0x143) ++languageItems; // CB_ADDSTRING
+        if (call.args[2] === 0x146 && languageItems === 7) finishStaging(); // CB_GETCOUNT
+    });
     DEBUGGER.hookApi("user32.dll!MessageBoxA", 4, function (call) {
         var text = guestString(call.args[1]), title = guestString(call.args[2]);
-        if (title !== "QuickTime 4 Setup" ||
-            !/^There is insufficient disk space on your installation drive /i.test(text)) return;
-        // The guest has closed all staged files before this dialog.
-        DEBUGGER.log("QuickTime 4 VISE bootstrap reached its post-extraction checkpoint");
-        DEBUGGER.stop();
+        if (title === "QuickTime 4 Setup" && /^There is insufficient disk space on your installation drive /i.test(text))
+            finishStaging();
     });
 }
 
