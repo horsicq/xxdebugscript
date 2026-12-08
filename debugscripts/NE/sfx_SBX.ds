@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return {name: "SBX Win16 self-extractor", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Runs the original Win16 SBX extractor with -e and handles the Dom31 destination dialog.";
+}
+
+function init() {
+    var budget = 600000000, destinationSelected = false;
+    while (budget > 0) {
+        var batch = Math.min(25000000, budget);
+        budget -= batch;
+        var state = GUEST.run(batch);
+        if (state === "exited") {
+            if (GUEST.exitCode() !== 0) throw "SBX extraction returned " + GUEST.exitCode();
+            return;
+        }
+        if (state === "running") continue;
+        var dialog = GUEST.resourceDialog();
+        if (state === "waiting" && !destinationSelected && dialog && dialog.resourceId === 102 &&
+            dialog.caption === "Setup" && dialog.controls.some(function (item) {
+                return item.visible && /Welcome to Dom31 Setup/i.test(item.text);
+            }) && GUEST.setText(1001, "C:\\") && GUEST.click(1)) {
+            destinationSelected = true;
+            continue;
+        }
+        throw "SBX guest became " + state + " at " + JSON.stringify(dialog || GUEST.dialog());
+    }
+    throw "SBX extraction exceeded the guest instruction budget";
+}

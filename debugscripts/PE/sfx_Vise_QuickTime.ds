@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: MIT */
+// Author: hors <horsicq@gmail.com>
+
+function getScriptInfo() {
+    return {name: "Installer VISE QuickTime bootstrap", version: "1.0.0"};
+}
+
+function getDescription() {
+    return "Runs the original QuickTime 4 VISE bootstrap and retains the files staged by the guest.";
+}
+
+function guestString(address) {
+    var result = "";
+    if (!address) return result;
+    for (var i = 0; i < 512; ++i) {
+        var byte = DEBUGGER.readU8(address + i);
+        if (!byte) break;
+        result += String.fromCharCode(byte);
+    }
+    return result;
+}
+
+function observe() {
+    DEBUGGER.hookApi("user32.dll!MessageBoxA", 4, function (call) {
+        var text = guestString(call.args[1]), title = guestString(call.args[2]);
+        if (title !== "QuickTime 4 Setup" ||
+            !/^There is insufficient disk space on your installation drive /i.test(text)) return;
+        // The guest has closed all staged files before this dialog.
+        DEBUGGER.log("QuickTime 4 VISE bootstrap reached its post-extraction checkpoint");
+        DEBUGGER.stop();
+    });
+}
+
+function init() {
+    if (Binary.size() <= 0x1000c || PE.getMachine() !== 0x14c ||
+        Binary.findBytes(0x10000, 4, [83, 73, 86, 77]) !== 0x10000 ||
+        Binary.findBytes(0x10008, 4, [69, 83, 73, 86]) !== 0x10008 ||
+        Binary.findBytes(0x1000c, Math.min(Binary.size() - 0x1000c, 0x100000),
+                         [81, 84, 83, 101, 116, 117, 112, 46, 105, 110, 105]) < 0)
+        throw "Expected the QuickTime 4 Installer VISE bootstrap";
+    DEBUGGER.onExit(function () { throw "VISE exited before the QuickTime 4 bootstrap checkpoint"; });
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(observe, 1); });
+}
