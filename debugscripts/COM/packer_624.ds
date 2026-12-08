@@ -4,7 +4,7 @@
 var OUTFILE = "unpacked.com", MAX_IMAGE_SIZE = 0x61a8;
 var imageSize = 0, copyOffset = 0, segment = 0, imageBase = 0, saved = false;
 function getScriptInfo() {
-    return { name:  "624 (MS-DOS COM)", version:  "1.0.0" };
+    return { name: "624 (MS-DOS COM)", version: "1.0.0" };
 }
 function getDescription() {
     return "Execute the supported Six-2-Four v1.1 COM decoder and save its exact restored image at CS:0100.";
@@ -15,16 +15,24 @@ function getDefaultOptions() {
 function fileValue(at, width) {
     if (at < 0 || at % 1 || width < 1 || at > Binary.size() - width) throw "624 loader metadata exceeds input bounds";
     var v = 0, mul = 1, i = 0;
-    while (i < width) { v += Binary.readU8(at + i) * mul; mul *= 256; i++; }
+    while (i < width) {
+        v += Binary.readU8(at + i) * mul;
+        mul *= 256;
+        i++;
+    }
     return v;
 }
 function requireFile(at, bytes) {
     var i = 0;
-    while (i < bytes.length) { if (fileValue(at + i, 1) != bytes[i]) throw "unsupported Six-2-Four v1.1 decoder layout"; i++; }
+    while (i < bytes.length) {
+        if (fileValue(at + i, 1) != bytes[i]) throw "unsupported Six-2-Four v1.1 decoder layout";
+        i++;
+    }
 }
 // Start the target-specific workflow.
 function init() {
-    OUTFILE = DEBUGGER.getOption("OUTFILE"); MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
     if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
     if (typeof MAX_IMAGE_SIZE != "number" || MAX_IMAGE_SIZE % 1 || MAX_IMAGE_SIZE < 1 || MAX_IMAGE_SIZE > 0x61a8)
         throw "MAX_IMAGE_SIZE must be an integer from 1 to 0x61a8";
@@ -37,11 +45,15 @@ function init() {
     if (imageSize < 1 || imageSize > MAX_IMAGE_SIZE || copyOffset < imageSize + 0x100 || copyOffset * 2 > 0xfffe ||
         Binary.size() + 0x100 > copyOffset)
         throw "invalid 624 restored-image or decoder-copy extent";
-    DEBUGGER.onExit(exited); DEBUGGER.create(created);
+    DEBUGGER.onExit(exited);
+    DEBUGGER.create(created);
 }
-function created() { DEBUGGER.setEntryPointBreakpoint(packedEntry); }
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(packedEntry);
+}
 function packedEntry() {
-    segment = DEBUGGER.reg("cs"); imageBase = segment * 16 + 0x100;
+    segment = DEBUGGER.reg("cs");
+    imageBase = segment * 16 + 0x100;
     if (DEBUGGER.reg("ds") != segment || DEBUGGER.reg("es") != segment || DEBUGGER.reg("ss") != segment ||
         DEBUGGER.reg("cx") != 0 || DEBUGGER.reg("ip_offset") != 0x100 || segment * 16 + 0x10000 > 0x100000)
         throw "unsupported 624 DOS COM launch state";
@@ -66,6 +78,10 @@ function originalEntry() {
         throw "624 output size or final COM registers disagree with loader metadata";
     var output = DEBUGGER.dump(imageBase, imageSize);
     if (output == null || output.size() != imageSize || !output.save(OUTFILE)) throw "cannot save the complete restored 624 COM image";
-    saved = true; DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", OEP=" + hex(DEBUGGER.ip())); DEBUGGER.stop();
+    saved = true;
+    DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", OEP=" + hex(DEBUGGER.ip()));
+    DEBUGGER.stop();
 }
-function exited() { if (!saved) throw "624 target exited before restoring its original COM image"; }
+function exited() {
+    if (!saved) throw "624 target exited before restoring its original COM image";
+}

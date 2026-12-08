@@ -15,52 +15,98 @@ function getDescription() {
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.com";MAX_IMAGE_SIZE=0xff00;MAX_COPY_STEPS=0x1000;';
 }
-function integer(value,low,high,name){if(typeof value!="number" || value%1 || value<low || value>high)throw name+" must be an integer from "+low+" to "+high;}
-function fileValue(at,width){if(at<0 || at>Binary.size()-width)throw "PKLITE COM metadata exceeds file";var value=0,m=1,i=0;while(i<width){value+=Binary.readU8(at+i)*m;m*=256;i++;}return value;}
-function bytes(at,values){var i=0;while(i<values.length){if(fileValue(at+i,1)!=values[i])throw "unsupported PKLITE COM loader";i++;}}
+function integer(value,low,high,name) {
+    if(typeof value!="number" || value%1 || value<low || value>high)throw name+" must be an integer from "+low+" to "+high;
+}
+function fileValue(at,width) {
+    if(at<0 || at>Binary.size()-width)throw "PKLITE COM metadata exceeds file";
+    var value=0,m=1,i=0;
+    while(i<width) {
+        value+=Binary.readU8(at+i)*m;
+        m*=256;
+        i++;
+    }
+    return value;
+}
+function bytes(at,values) {
+    var i=0;
+    while(i<values.length) {
+        if(fileValue(at+i,1)!=values[i])throw "unsupported PKLITE COM loader";
+        i++;
+    }
+}
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_COPY_STEPS=DEBUGGER.getOption("MAX_COPY_STEPS");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");
+ MAX_COPY_STEPS=DEBUGGER.getOption("MAX_COPY_STEPS");
  if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
- integer(MAX_IMAGE_SIZE,256,65280,"MAX_IMAGE_SIZE");integer(MAX_COPY_STEPS,1,65536,"MAX_COPY_STEPS");
+ integer(MAX_IMAGE_SIZE,256,65280,"MAX_IMAGE_SIZE");
+ integer(MAX_COPY_STEPS,1,65536,"MAX_COPY_STEPS");
  if(Binary.size()<96 || Binary.size()>65280)throw "unsupported PKLITE COM file size";
- bytes(0,[0x50,0xb8]);bytes(4,[0xba]);bytes(7,[0x3b,0xc4,0x73]);bytes(11,[0x8b,0xc4,0x2d]);
- bytes(16,[0x25,0xf0,0xff,0x8b,0xf8,0xb9]);bytes(24,[0xbe]);bytes(27,[0xfc,0xf3,0xa5,0x8b,0xd8,0xb1,4,0xd3,0xeb,0x8c,0xd9,3,0xd9,0x53,0x33,0xdb,0x53,0xcb]);
+ bytes(0,[0x50,0xb8]);
+ bytes(4,[0xba]);
+ bytes(7,[0x3b,0xc4,0x73]);
+ bytes(11,[0x8b,0xc4,0x2d]);
+ bytes(16,[0x25,0xf0,0xff,0x8b,0xf8,0xb9]);
+ bytes(24,[0xbe]);
+ bytes(27,[0xfc,0xf3,0xa5,0x8b,0xd8,0xb1,4,0xd3,0xeb,0x8c,0xd9,3,0xd9,0x53,0x33,0xdb,0x53,0xcb]);
  if(fileValue(46,2)!=0x0201)throw "unsupported PKLITE COM version/flags";
  bytes(48,[0x50,0x4b,0x4c,0x49,0x54,0x45]);
- decoderBytes=fileValue(22,2)*2;var source=fileValue(25,2)-256;
+ decoderBytes=fileValue(22,2)*2;
+ var source=fileValue(25,2)-256;
  if(source<48 || decoderBytes<32 || decoderBytes>4096 || source>Binary.size()-decoderBytes)throw "invalid PKLITE COM decoder copy";
  var compressed=fileValue(5,2),difference=source+decoderBytes+compressed-Binary.size();
  if(compressed<2 || compressed>65280 || difference<0 || difference>1)throw "inconsistent PKLITE COM compressed bounds";
- DEBUGGER.onExit(targetExit);DEBUGGER.create(created);
+ DEBUGGER.onExit(targetExit);
+ DEBUGGER.create(created);
 }
-function created(){DEBUGGER.setEntryPointBreakpoint(packedEntry);}
-function targetExit(){if(!saved)throw "PKLITE COM target exited before original image capture";}
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(packedEntry);
+}
+function targetExit() {
+    if(!saved)throw "PKLITE COM target exited before original image capture";
+}
 function packedEntry(){
- initialCS=DEBUGGER.reg("cs")&65535;psp=initialCS*16;program=psp+256;initialSP=DEBUGGER.reg("sp")&65535;
+ initialCS=DEBUGGER.reg("cs")&65535;
+ psp=initialCS*16;
+ program=psp+256;
+ initialSP=DEBUGGER.reg("sp")&65535;
  if(DEBUGGER.ip()!=program || DEBUGGER.reg("ds")!=initialCS || DEBUGGER.reg("es")!=initialCS || DEBUGGER.reg("ss")!=initialCS || initialSP<512)throw "unsupported PKLITE COM entry registers";
- DEBUGGER.onStep(copyStep);DEBUGGER.step();
+ DEBUGGER.onStep(copyStep);
+ DEBUGGER.step();
 }
 function copyStep(){
  if(++copySteps>MAX_COPY_STEPS)throw "PKLITE COM decoder copy exceeded MAX_COPY_STEPS";
- if((DEBUGGER.reg("cs")&65535)==initialCS){DEBUGGER.step();return;}
- DEBUGGER.onStep(null);copied=(DEBUGGER.reg("cs")&65535)*16;
+ if((DEBUGGER.reg("cs")&65535)==initialCS) {
+     DEBUGGER.step();
+     return;
+ }
+ DEBUGGER.onStep(null);
+ copied=(DEBUGGER.reg("cs")&65535)*16;
  if(DEBUGGER.ip()!=copied || copied<program || copied+decoderBytes>psp+65536)throw "invalid PKLITE COM copied decoder";
  var tail=DEBUGGER.findSignature("58 06 BB 00 01 53 33 DB 8B CB 8B D3 8B EB 8B F3 8B FB CB",copied,decoderBytes);
  if(tail==null || DEBUGGER.findSignature("58 06 BB 00 01 53 33 DB 8B CB 8B D3 8B EB 8B F3 8B FB CB",tail+1,copied+decoderBytes-tail-1)!=null)throw "unsupported or ambiguous PKLITE COM final return";
  DEBUGGER.setHardwareBreakpoint(tail,decoded,1);
 }
 function decoded(){
- var end=(DEBUGGER.reg("es")&65535)*16+(DEBUGGER.reg("di")&65535);originalSize=end-program;
+ var end=(DEBUGGER.reg("es")&65535)*16+(DEBUGGER.reg("di")&65535);
+ originalSize=end-program;
  if(DEBUGGER.reg("es")!=initialCS || originalSize<1 || originalSize>MAX_IMAGE_SIZE || end>copied)throw "PKLITE COM decoded image exceeds supported bounds";
- image=DEBUGGER.dump(program,originalSize);if(image==null || image.size()!=originalSize)throw "cannot snapshot PKLITE COM original image";
+ image=DEBUGGER.dump(program,originalSize);
+ if(image==null || image.size()!=originalSize)throw "cannot snapshot PKLITE COM original image";
  DEBUGGER.setHardwareBreakpoint(program,originalEntry,1);
 }
 function originalEntry(){
  if(DEBUGGER.ip()!=program || DEBUGGER.reg("cs")!=initialCS || DEBUGGER.reg("ds")!=initialCS || DEBUGGER.reg("es")!=initialCS || DEBUGGER.reg("ss")!=initialCS || (DEBUGGER.reg("sp")&65535)!=initialSP)throw "PKLITE COM restored entry/stack mismatch";
  var current=DEBUGGER.dump(program,originalSize),i=0;
  if(current==null || current.size()!=originalSize)throw "cannot read PKLITE COM original image";
- while(i<originalSize){if(current.read(i,1)!=image.read(i,1))throw "PKLITE COM payload changed during final return";i++;}
+ while(i<originalSize) {
+     if(current.read(i,1)!=image.read(i,1))throw "PKLITE COM payload changed during final return";
+     i++;
+ }
  if(!current.save(OUTFILE))throw "cannot save PKLITE COM image";
- saved=true;DEBUGGER.log("PKLITE wrote "+OUTFILE+" ("+originalSize+" bytes), OEP="+hex(DEBUGGER.ip()));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("PKLITE wrote "+OUTFILE+" ("+originalSize+" bytes), OEP="+hex(DEBUGGER.ip()));
+ DEBUGGER.stop();
 }

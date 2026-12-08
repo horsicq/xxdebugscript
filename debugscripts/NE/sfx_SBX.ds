@@ -2,7 +2,7 @@
 // Author: hors <horsicq@gmail.com>
 
 function getScriptInfo() {
-    return {name: "SBX Win16 self-extractor", version: "1.0.0"};
+    return { name: "SBX Win16 self-extractor", version: "1.0.0" };
 }
 
 function getDescription() {

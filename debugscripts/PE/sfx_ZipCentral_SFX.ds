@@ -2,7 +2,7 @@
 // Author: hors <horsicq@gmail.com>
 
 function getScriptInfo() {
-    return {name: "ZipCentral SFX-32", version: "1.0.0"};
+    return { name: "ZipCentral SFX-32", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -18,7 +18,9 @@ function init() {
     if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
         throw "TIMEOUT_MS must be an integer from 1 through 3600000";
 
-    function caption(text) { return text.replace(/&/g, "").trim(); }
+    function caption(text) {
+        return text.replace(/&/g, "").trim();
+    }
     var started = false;
     WINDOWS.useMemoryRegistry();
     WINDOWS.run(function (objects, exitCode) {
@@ -31,16 +33,22 @@ function init() {
             return object.active && object.visible && object.role === "dialog";
         })[0];
         if (!dialog) return undefined;
-        var controls = objects.filter(function (object) { return object.parentUuid === dialog.uuid; });
+        var controls = objects.filter(function (object) {
+            return object.parentUuid === dialog.uuid;
+        });
         var accept = controls.filter(function (object) {
             return object.controlId === 1 && object.role === "button" && object.visible && object.enabled;
         })[0];
         if (/^ZipCentral SFX-32 Self Extracting Archive\b/i.test(dialog.title)) {
             if (started || !accept || !/^extract$/i.test(caption(accept.title))) return undefined;
-            var destination = controls.filter(function (object) { return object.role === "edit" && object.controlId === 101; })[0];
+            var destination = controls.filter(function (object) {
+                return object.role === "edit" && object.controlId === 101;
+            })[0];
             if (!destination || !/^[Cc]:[\\\/]$/.test(destination.title))
                 throw "ZipCentral SFX must use the guest working directory";
-            var run = controls.filter(function (object) { return object.role === "checkbox" && object.controlId === 1007; })[0];
+            var run = controls.filter(function (object) {
+                return object.role === "checkbox" && object.controlId === 1007;
+            })[0];
             if (!run || typeof run.checkState !== "number") throw "ZipCentral SFX post-extraction run state is unavailable";
             if (run.checkState !== 0) return WINDOWS.setCheckState(run.uuid, 0);
             started = true;
@@ -50,7 +58,9 @@ function init() {
         if (!started || !accept) return undefined;
         var message = controls.filter(function (object) {
             return object.visible && object.role === "label" && object.title;
-        }).map(function (object) { return object.title; }).join(" ");
+        }).map(function (object) {
+            return object.title;
+        }).join(" ");
         if (/^all files have been extracted\.?$/i.test(caption(message)) && /^ok$/i.test(caption(accept.title)))
             return accept.uuid;
         throw "ZipCentral SFX requires input in dialog '" + dialog.title + "' with message '" + message + "'";

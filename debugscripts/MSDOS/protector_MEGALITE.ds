@@ -18,76 +18,129 @@ function getDescription() {
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";ADD_OVERLAY=false;MAX_IMAGE_SIZE=0x90000;MAX_RELOCATIONS=0xffff;MAX_COPY_STEPS=0x1000;';
 }
-function integer(v,low,high,name){if(typeof v!="number" || v%1 || v<low || v>high)throw name+" must be an integer from "+low+" to "+high;}
-function fileValue(at,width){if(at<0 || at>Binary.size()-width)throw "MEGALITE MZ metadata exceeds file";var v=0,m=1,i=0;while(i<width){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
-function bytes(at,data){var i=0;while(i<data.length){if(fileValue(at+i,1)!=data[i])throw "unsupported MEGALITE MZ loader";i++;}}
+function integer(v,low,high,name) {
+    if(typeof v!="number" || v%1 || v<low || v>high)throw name+" must be an integer from "+low+" to "+high;
+}
+function fileValue(at,width) {
+    if(at<0 || at>Binary.size()-width)throw "MEGALITE MZ metadata exceeds file";
+    var v=0,m=1,i=0;
+    while(i<width) {
+        v+=Binary.readU8(at+i)*m;
+        m*=256;
+        i++;
+    }
+    return v;
+}
+function bytes(at,data) {
+    var i=0;
+    while(i<data.length) {
+        if(fileValue(at+i,1)!=data[i])throw "unsupported MEGALITE MZ loader";
+        i++;
+    }
+}
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");MAX_COPY_STEPS=DEBUGGER.getOption("MAX_COPY_STEPS");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");
+ MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ MAX_COPY_STEPS=DEBUGGER.getOption("MAX_COPY_STEPS");
  if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
  if(typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean")throw "ADD_OVERLAY must be a boolean";
- integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");integer(MAX_RELOCATIONS,0,65535,"MAX_RELOCATIONS");integer(MAX_COPY_STEPS,1,65536,"MAX_COPY_STEPS");
+ integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");
+ integer(MAX_RELOCATIONS,0,65535,"MAX_RELOCATIONS");
+ integer(MAX_COPY_STEPS,1,65536,"MAX_COPY_STEPS");
  if(Binary.size()<128 || (fileValue(0,2)!=0x4d5a && fileValue(0,2)!=0x5a4d))throw "expected MEGALITE DOS MZ input";
- var pages=fileValue(4,2),last=fileValue(2,2);headerBytes=fileValue(8,2)*16;
+ var pages=fileValue(4,2),last=fileValue(2,2);
+ headerBytes=fileValue(8,2)*16;
  declaredSize=(pages-1)*512+(last?last:512);
  if(!pages || last>512 || headerBytes<64 || headerBytes>declaredSize || declaredSize>Binary.size() || fileValue(26,2)!=0 || fileValue(20,4))throw "invalid MEGALITE packed DOS header";
  var count=fileValue(6,2),table=fileValue(24,2);
  if(count!=1 || table!=28 || fileValue(table,4)!=1)throw "unsupported MEGALITE packed relocation table";
  var old=table+4,oldPages=fileValue(old+2,2),oldLast=fileValue(old,2),oldHeader=fileValue(old+6,2)*16;
  var originalSize=(oldPages-1)*512+(oldLast?oldLast:512);
- relocationCount=fileValue(old+4,2);minAlloc=fileValue(old+8,2);maxAlloc=fileValue(old+10,2);
- originalSS=fileValue(old+12,2);originalSP=fileValue(old+14,2);originalIP=fileValue(old+18,2);originalCS=fileValue(old+20,2);
+ relocationCount=fileValue(old+4,2);
+ minAlloc=fileValue(old+8,2);
+ maxAlloc=fileValue(old+10,2);
+ originalSS=fileValue(old+12,2);
+ originalSP=fileValue(old+14,2);
+ originalIP=fileValue(old+18,2);
+ originalCS=fileValue(old+20,2);
  imageSize=originalSize-oldHeader;
  if(!oldPages || oldLast>512 || oldHeader<28 || oldHeader>originalSize || imageSize<1 || imageSize>MAX_IMAGE_SIZE || maxAlloc<minAlloc || fileValue(old+24,2)!=0 || relocationCount>MAX_RELOCATIONS || fileValue(old+22,2)>oldHeader-relocationCount*4)throw "invalid MEGALITE original DOS metadata";
- bytes(headerBytes,[0xb8]);bytes(headerBytes+3,[0xba]);
+ bytes(headerBytes,[0xb8]);
+ bytes(headerBytes+3,[0xba]);
  bytes(headerBytes+6,[5,0,0,0x3b,0x2d,0x73,0x67,0x72,0x1b]);
  compressedSpan=fileValue(headerBytes+4,2)*16;
  if(compressedSpan<16 || compressedSpan>65536)throw "unsupported MEGALITE compressed segment span";
- DEBUGGER.onExit(targetExit);DEBUGGER.create(created);
+ DEBUGGER.onExit(targetExit);
+ DEBUGGER.create(created);
 }
-function created(){DEBUGGER.setEntryPointBreakpoint(packedEntry);}
-function targetExit(){if(!saved)throw "MEGALITE MZ target exited before original image capture";}
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(packedEntry);
+}
+function targetExit() {
+    if(!saved)throw "MEGALITE MZ target exited before original image capture";
+}
 function packedEntry(){
- psp=DEBUGGER.reg("ds")&65535;loadSegment=(psp+16)&65535;loadBase=loadSegment*16;
+ psp=DEBUGGER.reg("ds")&65535;
+ loadSegment=(psp+16)&65535;
+ loadBase=loadSegment*16;
  if(DEBUGGER.ip()!=loadBase || DEBUGGER.reg("cs")!=loadSegment || DEBUGGER.reg("es")!=psp || loadBase+imageSize>0xa0000)throw "unsupported MEGALITE MZ launch mapping";
  var prelude=DEBUGGER.findSignature("50 B9 ?? ?? 33 FF 56 BE ?? ?? FC F2 A5 CA",loadBase,Math.min(256,declaredSize-headerBytes));
  if(prelude==null)throw "unsupported MEGALITE MZ decoder copy";
  decoderBytes=DEBUGGER.readU16(prelude+2)*2;
  var source=DEBUGGER.readU16(prelude+8)-256;
  if(source<0 || decoderBytes<32 || decoderBytes>4096 || source>declaredSize-headerBytes-decoderBytes)throw "invalid MEGALITE MZ copied decoder bounds";
- DEBUGGER.clearRelocations();DEBUGGER.onStep(copyStep);DEBUGGER.step();
+ DEBUGGER.clearRelocations();
+ DEBUGGER.onStep(copyStep);
+ DEBUGGER.step();
 }
 function copyStep(){
  if(++copySteps>MAX_COPY_STEPS)throw "MEGALITE MZ decoder copy exceeded MAX_COPY_STEPS";
- if((DEBUGGER.reg("cs")&65535)==loadSegment){DEBUGGER.step();return;}
- DEBUGGER.onStep(null);copied=(DEBUGGER.reg("cs")&65535)*16;
+ if((DEBUGGER.reg("cs")&65535)==loadSegment) {
+     DEBUGGER.step();
+     return;
+ }
+ DEBUGGER.onStep(null);
+ copied=(DEBUGGER.reg("cs")&65535)*16;
  if(DEBUGGER.ip()!=copied || copied<loadBase+imageSize || copied+decoderBytes>0xa0000)throw "invalid MEGALITE MZ copied decoder mapping";
  var post=DEBUGGER.findSignature("5B 8B EB 83 C3 10 33 C0 AC 91 E3 0F AD 03 C3 8E C0 90 AD 97 26 01 1D E2 F9 EB EB AD",copied,decoderBytes);
  if(post==null)throw "unsupported MEGALITE relocation/final-transfer postamble";
- DEBUGGER.setHardwareBreakpoint(post+6,captureRelocations,1);DEBUGGER.setHardwareBreakpoint(post+27,afterRelocations,1);
+ DEBUGGER.setHardwareBreakpoint(post+6,captureRelocations,1);
+ DEBUGGER.setHardwareBreakpoint(post+27,afterRelocations,1);
 }
 function captureRelocations(){
  if((DEBUGGER.reg("bx")&65535)!=loadSegment || (DEBUGGER.reg("bp")&65535)!=psp)throw "MEGALITE MZ relocation base mismatch";
  var end=(DEBUGGER.reg("es")&65535)*16+(DEBUGGER.reg("di")&65535);
  if(end!=loadBase+imageSize)throw "MEGALITE MZ decompressed length differs from its original header";
- snapshot=DEBUGGER.dump(loadBase,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot MEGALITE MZ module";
- streamSegment=DEBUGGER.reg("ds")&65535;var stream=streamSegment*16,cursor=DEBUGGER.reg("si")&65535;
+ snapshot=DEBUGGER.dump(loadBase,imageSize);
+ if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot MEGALITE MZ module";
+ streamSegment=DEBUGGER.reg("ds")&65535;
+ var stream=streamSegment*16,cursor=DEBUGGER.reg("si")&65535;
  if(stream<loadBase+imageSize || stream+compressedSpan>copied)throw "invalid MEGALITE MZ relocation stream mapping";
  var groups=0;
  while(true){
   if(cursor>=compressedSpan)throw "truncated MEGALITE MZ relocation count";
-  var count=DEBUGGER.readU8(stream+cursor);cursor++;
+  var count=DEBUGGER.readU8(stream+cursor);
+  cursor++;
   if(!count)break;
   if(++groups>MAX_RELOCATIONS || count>MAX_RELOCATIONS-sites.length || cursor>compressedSpan-2-count*2)throw "excessive/truncated MEGALITE MZ relocation group";
-  var segment=DEBUGGER.readU16(stream+cursor);cursor+=2;
-  while(count){var offset=DEBUGGER.readU16(stream+cursor),site=segment*16+offset;cursor+=2;
+  var segment=DEBUGGER.readU16(stream+cursor);
+  cursor+=2;
+  while(count){var offset=DEBUGGER.readU16(stream+cursor),site=segment*16+offset;
+  cursor+=2;
    if(site>imageSize-2 || (sites.length && site<sites[sites.length-1]+2))throw "invalid/overlapping MEGALITE MZ SEG16 relocation";
-   sites.push(site);words.push(snapshot.read(site,2));DEBUGGER.addRelocation(site,16);count--;
+   sites.push(site);
+   words.push(snapshot.read(site,2));
+   DEBUGGER.addRelocation(site,16);
+   count--;
   }
  }
  trailerOffset=cursor;
  if(sites.length!=relocationCount || cursor>compressedSpan-8 || DEBUGGER.readU16(stream+cursor)!=originalSS || DEBUGGER.readU16(stream+cursor+2)!=originalSP || DEBUGGER.readU16(stream+cursor+4)!=originalCS || DEBUGGER.readU16(stream+cursor+6)!=originalIP)throw "MEGALITE MZ original relocation count/entry/stack trailer mismatch";
- DEBUGGER.setRelocationsComplete();ready=true;DEBUGGER.log("MEGALITE captured all "+sites.length+" DOS segment relocations");
+ DEBUGGER.setRelocationsComplete();
+ ready=true;
+ DEBUGGER.log("MEGALITE captured all "+sites.length+" DOS segment relocations");
 }
 function returnByte(address){
  var stack=((loadSegment+originalSS)%65536)*16,cs=(loadSegment+originalCS)%65536;
@@ -98,22 +151,37 @@ function returnByte(address){
  return -1;
 }
 function verifyImage(allowReturn){
- var live=DEBUGGER.dump(loadBase,imageSize);if(live==null || live.size()!=imageSize)throw "cannot verify MEGALITE MZ module";
+ var live=DEBUGGER.dump(loadBase,imageSize);
+ if(live==null || live.size()!=imageSize)throw "cannot verify MEGALITE MZ module";
  var at=0,rel=0,patches=[],values=[];
  while(at<imageSize){
   while(rel<sites.length && at>=sites[rel]+2)rel++;
   var expected=snapshot.read(at,1);
-  if(rel<sites.length && at>=sites[rel]){var word=(words[rel]+loadSegment)%65536;expected=at==sites[rel]?word%256:word>>8;}
+  if(rel<sites.length && at>=sites[rel]) {
+      var word=(words[rel]+loadSegment)%65536;
+      expected=at==sites[rel]?word%256:word>>8;
+  }
   var actual=live.read(at,1),frame=allowReturn?returnByte(loadBase+at):-1;
-  if(frame>=0){if(actual!=frame)throw "MEGALITE MZ far-return footprint mismatch";if(actual!=expected){patches.push(loadBase+at);values.push(expected);}}
+  if(frame>=0) {
+      if(actual!=frame)throw "MEGALITE MZ far-return footprint mismatch";
+      if(actual!=expected) {
+          patches.push(loadBase+at);
+          values.push(expected);
+      }
+  }
   else if(actual!=expected)throw "MEGALITE MZ payload changed outside expected SEG16 fixups";
   at++;
  }
- at=0;while(at<patches.length){if(!DEBUGGER.writeU8(patches[at],values[at]))throw "cannot restore MEGALITE MZ verified stack footprint";at++;}
+ at=0;
+ while(at<patches.length) {
+     if(!DEBUGGER.writeU8(patches[at],values[at]))throw "cannot restore MEGALITE MZ verified stack footprint";
+     at++;
+ }
 }
 function afterRelocations(){
  if(!ready || DEBUGGER.reg("ds")!=streamSegment || (DEBUGGER.reg("si")&65535)!=trailerOffset)throw "MEGALITE MZ relocation loop did not consume its complete stream";
- verifyImage(false);originalEntry=((loadSegment+originalCS)%65536)*16+originalIP;
+ verifyImage(false);
+ originalEntry=((loadSegment+originalCS)%65536)*16+originalIP;
  if(originalEntry<loadBase || originalEntry>=loadBase+imageSize)throw "MEGALITE MZ original entry exceeds image";
  DEBUGGER.setHardwareBreakpoint(originalEntry,saveOriginal,1);
 }
@@ -122,5 +190,7 @@ function saveOriginal(){
  verifyImage(true);
  var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);
  if(output==null || !output.save(OUTFILE))throw "cannot save MEGALITE MZ original image";
- saved=true;DEBUGGER.log("MEGALITE wrote "+OUTFILE+" ("+imageSize+" module bytes), OEP="+hex(DEBUGGER.ip()));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("MEGALITE wrote "+OUTFILE+" ("+imageSize+" module bytes), OEP="+hex(DEBUGGER.ip()));
+ DEBUGGER.stop();
 }

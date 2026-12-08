@@ -3,7 +3,7 @@
 
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "InstallShield InstallScript single-file setup", version: "1.0.0"};
+    return { name: "InstallShield InstallScript single-file setup", version: "1.0.0" };
 }
 
 function getDescription() {

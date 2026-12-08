@@ -7,7 +7,7 @@ var minAlloc = 0, maxAlloc = 0, expectedCount = -1, originalHeader = false, pack
 var copyBase = 0, copySize = 0, copyEntry = 0, streamSize = 0, streamPadding = 0, restoreAddress = 0;
 var metadataStart = 0, metadataAt = 0, metadataOffset = 0, rawImage = null, fixedImage = null, fixups = [], saved = false, encryption = 0;
 function getScriptInfo() {
-    return { name:  "AVPACK (MS-DOS MZ)", version:  "1.0.0" };
+    return { name: "AVPACK (MS-DOS MZ)", version: "1.0.0" };
 }
 function getDescription() {
     return "Execute the AVPACK1.22 MZ loader, recover its complete SEG16 relocation stream and original entry/stack metadata, and rebuild a portable DOS executable.";
@@ -18,10 +18,19 @@ function getDefaultOptions() {
 function fileValue(at, width) {
     if (at < 0 || at > Binary.size() - width) throw "AVPACK metadata exceeds the input file";
     var value = 0, mul = 1, i = 0;
-    while (i < width) { value += Binary.readU8(at + i) * mul; mul *= 256; i++; } return value;
+    while (i < width) {
+        value += Binary.readU8(at + i) * mul;
+        mul *= 256;
+        i++;
+    }
+    return value;
 }
 function requireFile(at, bytes) {
-    var i = 0; while (i < bytes.length) { if (fileValue(at + i, 1) != bytes[i]) throw "unsupported AVPACK1.22 MZ loader"; i++; }
+    var i = 0;
+    while (i < bytes.length) {
+        if (fileValue(at + i, 1) != bytes[i]) throw "unsupported AVPACK1.22 MZ loader";
+        i++;
+    }
 }
 function integer(v, low, high, name) {
     if (typeof v != "number" || v % 1 || v < low || v > high) throw name + " has an invalid integer value";
@@ -33,18 +42,22 @@ function uniqueSignature(pattern, start, size) {
 }
 // Start the target-specific workflow.
 function init() {
-    OUTFILE = DEBUGGER.getOption("OUTFILE"); MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
-    MAX_RELOCATIONS = DEBUGGER.getOption("MAX_RELOCATIONS"); MAX_METADATA_SIZE = DEBUGGER.getOption("MAX_METADATA_SIZE");
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    MAX_RELOCATIONS = DEBUGGER.getOption("MAX_RELOCATIONS");
+    MAX_METADATA_SIZE = DEBUGGER.getOption("MAX_METADATA_SIZE");
     if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
     if (typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean") throw "ADD_OVERLAY must be a boolean";
-    integer(MAX_IMAGE_SIZE, 1, 0x90000, "MAX_IMAGE_SIZE"); integer(MAX_RELOCATIONS, 0, 0xffff, "MAX_RELOCATIONS");
+    integer(MAX_IMAGE_SIZE, 1, 0x90000, "MAX_IMAGE_SIZE");
+    integer(MAX_RELOCATIONS, 0, 0xffff, "MAX_RELOCATIONS");
     integer(MAX_METADATA_SIZE, 8, 0x10000, "MAX_METADATA_SIZE");
     if (Binary.size() < 0x260 || fileValue(0, 2) != 0x5a4d || fileValue(6, 2) || (fileValue(8, 2) != 2 && fileValue(8, 2) != 4) ||
         fileValue(0x14, 2) != 0x12 || fileValue(0x16, 2) || fileValue(0x1a, 2))
         throw "expected an AVPACK1.22 DOS MZ image";
     var last = fileValue(2, 2), pages = fileValue(4, 2);
     if (!pages || last > 512) throw "invalid AVPACK packed MZ extent";
-    headerSize = fileValue(8, 2) * 16; declaredSize = (pages - 1) * 512 + (last ? last : 512);
+    headerSize = fileValue(8, 2) * 16;
+    declaredSize = (pages - 1) * 512 + (last ? last : 512);
     if (declaredSize > Binary.size() || declaredSize < 0x260) throw "AVPACK packed MZ is truncated";
     requireFile(headerSize, [0xeb,0x10,0x41,0x56,0x50,0x41,0x43,0x4b,0x16,1]);
     encryption = fileValue(headerSize + 10, 2);
@@ -56,45 +69,70 @@ function init() {
     packedMaximum = fileValue(12, 2) == 0xffff ? 0xffff : Math.ceil((declaredSize - headerSize) / 16) + fileValue(12, 2);
     var at = headerSize + 0x12;
     requireFile(at, [0x50,0x1e,0x0e,0x1f,0x16,7,0x33,0xf6,0x8b,0xfe,0xb9]);
-    requireFile(at + 13, [0xfc,0xf3,0xa5,6,0xbb]); requireFile(at + 20, [0x53,0xcb]);
-    copySize = fileValue(at + 11, 2) * 2; copyEntry = fileValue(at + 18, 2); streamSize = fileValue(headerSize + 12, 2) * 16;
+    requireFile(at + 13, [0xfc,0xf3,0xa5,6,0xbb]);
+    requireFile(at + 20, [0x53,0xcb]);
+    copySize = fileValue(at + 11, 2) * 2;
+    copyEntry = fileValue(at + 18, 2);
+    streamSize = fileValue(headerSize + 12, 2) * 16;
     var streamFile = headerSize + (fileValue(headerSize + 14, 2) - 0x10) * 16;
     if (copySize < 0x100 || copySize > 0x3f0 || copySize > declaredSize - headerSize || copyEntry < 0x28 || copyEntry >= copySize ||
         !streamSize || streamFile < headerSize || streamFile >= declaredSize || streamFile + streamSize < declaredSize || streamFile + streamSize - declaredSize > 15)
         throw "invalid AVPACK copied-loader or compressed-stream dimensions";
     streamPadding = streamFile + streamSize - declaredSize;
     if (originalHeader) {
-    last = fileValue(0x22, 2); pages = fileValue(0x24, 2);
+    last = fileValue(0x22, 2);
+    pages = fileValue(0x24, 2);
     var oldHeader = fileValue(0x28, 2) * 16, originalSize = (pages - 1) * 512 + (last ? last : 512);
-    expectedCount = fileValue(0x26, 2); minAlloc = fileValue(0x2a, 2); maxAlloc = fileValue(0x2c, 2);
-    originalSS = fileValue(0x2e, 2); originalSP = fileValue(0x30, 2); originalIP = fileValue(0x34, 2); originalCS = fileValue(0x36, 2);
+    expectedCount = fileValue(0x26, 2);
+    minAlloc = fileValue(0x2a, 2);
+    maxAlloc = fileValue(0x2c, 2);
+    originalSS = fileValue(0x2e, 2);
+    originalSP = fileValue(0x30, 2);
+    originalIP = fileValue(0x34, 2);
+    originalCS = fileValue(0x36, 2);
     imageSize = originalSize - oldHeader;
     if (!pages || last > 512 || oldHeader < 28 || oldHeader >= originalSize || imageSize > MAX_IMAGE_SIZE || expectedCount > MAX_RELOCATIONS ||
         (expectedCount && (fileValue(0x38, 2) > oldHeader || expectedCount * 4 > oldHeader - fileValue(0x38, 2))) ||
         originalCS * 16 + originalIP >= imageSize || minAlloc > maxAlloc)
         throw "invalid AVPACK preserved original MZ dimensions or allocation";
     }
-    DEBUGGER.onExit(exited); DEBUGGER.create(function() { DEBUGGER.setEntryPointBreakpoint(packedEntry); });
+    DEBUGGER.onExit(exited);
+    DEBUGGER.create(function() {
+        DEBUGGER.setEntryPointBreakpoint(packedEntry);
+    });
 }
 function packedEntry() {
-    loadSegment = DEBUGGER.reg("cs"); loadBase = loadSegment * 16; psp = loadSegment - 16; copyBase = DEBUGGER.reg("ss") * 16;
+    loadSegment = DEBUGGER.reg("cs");
+    loadBase = loadSegment * 16;
+    psp = loadSegment - 16;
+    copyBase = DEBUGGER.reg("ss") * 16;
     if (DEBUGGER.reg("ip_offset") != 0x12 || DEBUGGER.reg("ds") != psp || DEBUGGER.reg("es") != psp ||
         loadBase + imageSize > copyBase || copyBase + 0x400 > 0xa0000 || copyBase < streamSize ||
         loadSegment + originalCS > 0xffff || loadSegment + originalSS > 0xffff)
         throw "unsupported AVPACK MZ DOS launch/workspace";
-    DEBUGGER.clearRelocations(); DEBUGGER.setHardwareBreakpoint(copyBase + copyEntry, copiedEntry, 1);
+    DEBUGGER.clearRelocations();
+    DEBUGGER.setHardwareBreakpoint(copyBase + copyEntry, copiedEntry, 1);
 }
 function copiedEntry() {
     if (DEBUGGER.reg("cs") * 16 != copyBase || DEBUGGER.reg("ss") * 16 != copyBase) throw "AVPACK MZ copied-loader segment differs";
-    var i = 0; while (i < copySize) { if (DEBUGGER.readU8(copyBase + i) != fileValue(headerSize + i, 1)) throw "AVPACK MZ copied loader differs from its input"; i++; }
+    var i = 0;
+    while (i < copySize) {
+        if (DEBUGGER.readU8(copyBase + i) != fileValue(headerSize + i, 1)) throw "AVPACK MZ copied loader differs from its input";
+        i++;
+    }
     if (encryption > 1) {
         if (DEBUGGER.readU8(copyBase + copyEntry) != 0xb9 || DEBUGGER.readU8(copyBase + copyEntry + 3) != 0xbb)
             throw "unsupported AVPACK encrypted-code bootstrap";
         var length = DEBUGGER.readU16(copyBase + copyEntry + 1), start = DEBUGGER.readU16(copyBase + copyEntry + 4);
         var code = [0x8b,0xfb,0x8b,0xf3,3,0xf9,0xfd,0xf6,0xc1,0x1f,0x75,2,0x8b,0xf3,0x4e,0x4f,0x2e,0x8a,4,0x2e,0x32,0x44,0xf0,0x26,0x30,5,0xe2,0xeb];
         if (!length || start != copyEntry + 0x22 || start + length > copySize) throw "AVPACK encrypted-code range exceeds its copied loader";
-        i = 0; while (i < code.length) { if (DEBUGGER.readU8(copyBase + copyEntry + 6 + i) != code[i]) throw "unsupported AVPACK first-layer decryptor"; i++; }
-        DEBUGGER.setHardwareBreakpoint(copyBase + start, decoderReady, 1); return;
+        i = 0;
+        while (i < code.length) {
+            if (DEBUGGER.readU8(copyBase + copyEntry + 6 + i) != code[i]) throw "unsupported AVPACK first-layer decryptor";
+            i++;
+        }
+        DEBUGGER.setHardwareBreakpoint(copyBase + start, decoderReady, 1);
+        return;
     }
     decoderReady();
 }
@@ -107,7 +145,9 @@ function metadata(width) {
     if (metadataAt < copyBase - streamSize || metadataAt > copyBase - streamPadding - width || metadataAt - metadataStart > MAX_METADATA_SIZE - width ||
         metadataOffset > 0x10000 - width) throw "AVPACK relocation stream exceeds its copied source or metadata bound";
     var value = width == 1 ? DEBUGGER.readU8(metadataAt) : DEBUGGER.readU16(metadataAt);
-    metadataAt += width; metadataOffset += width; return value;
+    metadataAt += width;
+    metadataOffset += width;
+    return value;
 }
 function decoded() {
     var size = (DEBUGGER.reg("es") - psp) * 16 + DEBUGGER.reg("di") - 0x100;
@@ -122,27 +162,42 @@ function decoded() {
     }
     rawImage = DEBUGGER.dump(loadBase, imageSize);
     if (rawImage == null || rawImage.size() != imageSize) throw "cannot read the complete AVPACK unrelocated module";
-    metadataOffset = DEBUGGER.reg("si"); metadataStart = DEBUGGER.reg("ds") * 16 + metadataOffset; metadataAt = metadataStart;
+    metadataOffset = DEBUGGER.reg("si");
+    metadataStart = DEBUGGER.reg("ds") * 16 + metadataOffset;
+    metadataAt = metadataStart;
     var segment = loadSegment, offset = 0, previous = -2, done = false;
     while (!done) {
         var delta = metadata(1);
         if (!delta) {
             delta = metadata(2);
-            if (delta == 1) { done = true; continue; }
-            if (!delta) { segment += 0xfff; if (segment > 0xffff) throw "AVPACK relocation segment overflows"; continue; }
+            if (delta == 1) {
+                done = true;
+                continue;
+            }
+            if (!delta) {
+                segment += 0xfff;
+                if (segment > 0xffff) throw "AVPACK relocation segment overflows";
+                continue;
+            }
         }
         offset += delta;
         if (offset > 0xffff) throw "AVPACK relocation delta wraps its 16-bit offset";
-        segment += offset >> 4; offset &= 15;
+        segment += offset >> 4;
+        offset &= 15;
         var rva = (segment - loadSegment) * 16 + offset;
         if (segment > 0xffff || rva < 0 || rva > imageSize - 2 || rva < previous + 2 || (expectedCount >= 0 && fixups.length >= expectedCount) || fixups.length >= MAX_RELOCATIONS)
             throw "AVPACK relocation lies outside the image, overlaps, or exceeds its complete count";
-        fixups.push({rva: rva, original: rawImage.read(rva, 2)}); previous = rva; DEBUGGER.addRelocation(rva, 16);
+        fixups.push({rva: rva, original: rawImage.read(rva, 2)});
+        previous = rva;
+        DEBUGGER.addRelocation(rva, 16);
     }
     var ss = metadata(2), sp = metadata(2), cs = metadata(2), ip = metadata(2);
     if (originalHeader && (fixups.length != expectedCount || ss != originalSS || sp != originalSP || cs != originalCS || ip != originalIP))
         throw "AVPACK complete relocation stream or restored registers differ from its preserved original header";
-    originalSS = ss; originalSP = sp; originalCS = cs; originalIP = ip;
+    originalSS = ss;
+    originalSP = sp;
+    originalCS = cs;
+    originalIP = ip;
     if (originalCS * 16 + originalIP >= imageSize || loadSegment + originalCS > 0xffff || loadSegment + originalSS > 0xffff)
         throw "AVPACK restored entry or stack segment exceeds its image/address space";
     DEBUGGER.setHardwareBreakpoint(restoreAddress, relocated, 1);
@@ -151,34 +206,51 @@ function relocated() {
     var expected = {}, i = 0;
     while (i < fixups.length) {
         var word = (fixups[i].original + loadSegment) & 0xffff;
-        expected["b" + fixups[i].rva] = word % 256; expected["b" + (fixups[i].rva + 1)] = word >> 8; i++;
+        expected["b" + fixups[i].rva] = word % 256;
+        expected["b" + (fixups[i].rva + 1)] = word >> 8;
+        i++;
     }
     fixedImage = DEBUGGER.dump(loadBase, imageSize);
     if (fixedImage == null || fixedImage.size() != imageSize) throw "cannot read the complete AVPACK relocated module";
-    i = 0; while (i < imageSize) {
-        var byte = expected["b" + i]; if (typeof byte == "undefined") byte = rawImage.read(i, 1);
-        if (fixedImage.read(i, 1) != byte) throw "AVPACK relocation phase changed bytes outside its complete segment-fixup set"; i++;
+    i = 0;
+    while (i < imageSize) {
+        var byte = expected["b" + i];
+        if (typeof byte == "undefined") byte = rawImage.read(i, 1);
+        if (fixedImage.read(i, 1) != byte) throw "AVPACK relocation phase changed bytes outside its complete segment-fixup set";
+        i++;
     }
-    DEBUGGER.setRelocationsComplete(); DEBUGGER.setHardwareBreakpoint((loadSegment + originalCS) * 16 + originalIP, originalEntry, 1);
+    DEBUGGER.setRelocationsComplete();
+    DEBUGGER.setHardwareBreakpoint((loadSegment + originalCS) * 16 + originalIP, originalEntry, 1);
 }
 function restoreReturnWord(offset, value) {
     offset &= 0xffff;
     var address = (loadSegment + originalSS) * 16 + offset;
     if (offset > 0xfffe || address > 0x9fffe || DEBUGGER.readU16(address) != value) throw "invalid AVPACK MZ final far-return footprint";
     var rva = address - loadBase, i = 0;
-    while (i < 2) { if (rva + i >= 0 && rva + i < imageSize) DEBUGGER.writeU8(address + i, fixedImage.read(rva + i, 1)); i++; }
+    while (i < 2) {
+        if (rva + i >= 0 && rva + i < imageSize) DEBUGGER.writeU8(address + i, fixedImage.read(rva + i, 1));
+        i++;
+    }
 }
 function originalEntry() {
     if (DEBUGGER.reg("cs") != loadSegment + originalCS || DEBUGGER.reg("ip_offset") != originalIP || DEBUGGER.reg("ds") != psp || DEBUGGER.reg("es") != psp ||
         DEBUGGER.reg("ss") != loadSegment + originalSS || DEBUGGER.reg("sp") != originalSP)
         throw "AVPACK MZ final entry or stack differs from its original metadata";
-    restoreReturnWord(originalSP - 2, loadSegment + originalCS); restoreReturnWord(originalSP - 4, originalIP);
+    restoreReturnWord(originalSP - 2, loadSegment + originalCS);
+    restoreReturnWord(originalSP - 4, originalIP);
     var current = DEBUGGER.dump(loadBase, imageSize), i = 0;
     if (current == null || current.size() != imageSize) throw "cannot read AVPACK original-entry module";
-    while (i < imageSize) { if (current.read(i, 1) != fixedImage.read(i, 1)) throw "AVPACK final transfer changed bytes outside its verified stack footprint"; i++; }
+    while (i < imageSize) {
+        if (current.read(i, 1) != fixedImage.read(i, 1)) throw "AVPACK final transfer changed bytes outside its verified stack footprint";
+        i++;
+    }
     var output = DEBUGGER.dumpAndRebuildAsMZ(loadSegment, imageSize, minAlloc, maxAlloc);
     if (output == null || !output.save(OUTFILE)) throw "cannot save the complete AVPACK MZ reconstruction";
     if (!originalHeader) DEBUGGER.log("AVPACK encrypted MZ allocation normalized conservatively from packed allocation");
-    saved = true; DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", relocations=" + fixups.length + ", OEP=" + hex(DEBUGGER.ip())); DEBUGGER.stop();
+    saved = true;
+    DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", relocations=" + fixups.length + ", OEP=" + hex(DEBUGGER.ip()));
+    DEBUGGER.stop();
 }
-function exited() { if (!saved) throw "AVPACK target exited before its complete original MZ entry"; }
+function exited() {
+    if (!saved) throw "AVPACK target exited before its complete original MZ entry";
+}

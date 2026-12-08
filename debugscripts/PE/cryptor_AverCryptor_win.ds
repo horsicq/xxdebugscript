@@ -75,7 +75,9 @@ function init() {
         total += length;
     }
     need(ranges.length > 0 && total / 8 * passes <= 16000000, "invalid encrypted workload");
-    ranges.sort(function (a, b) { return a.offset - b.offset; });
+    ranges.sort(function (a, b) {
+        return a.offset - b.offset;
+    });
     for (var z = 0, end = table + count * 40; z < ranges.length; ++z) {
         var range = ranges[z];
         need(range.offset >= end, "overlapping encrypted sections");

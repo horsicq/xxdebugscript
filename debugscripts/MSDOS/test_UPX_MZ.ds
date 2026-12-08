@@ -20,7 +20,7 @@ var SIG = "B9 ?? ?? BE ?? ?? 89 F7 1E A9 ?? ?? 8C C8";
 var SCAN_SIZE = 0x1000;
 
 function getScriptInfo() {
-    return { name:  "UPX MS-DOS MZ (test)", version: "1.0.0"};
+    return { name: "UPX MS-DOS MZ (test)", version: "1.0.0" };
 }
 
 function getDescription() {

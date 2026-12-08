@@ -33,13 +33,25 @@ function init() {
             return true;
         }
 
-        var active = objects.filter(function (object) { return object.active && object.visible; });
-        var dialogs = active.filter(function (object) { return object.role === "dialog"; });
-        var wizard = dialogs.filter(function (object) { return /^Setup - .+/.test(object.title); })[0];
-        var modal = dialogs.filter(function (object) { return object !== wizard && object.title === "Setup"; })[0];
+        var active = objects.filter(function (object) {
+            return object.active && object.visible;
+        });
+        var dialogs = active.filter(function (object) {
+            return object.role === "dialog";
+        });
+        var wizard = dialogs.filter(function (object) {
+            return /^Setup - .+/.test(object.title);
+        })[0];
+        var modal = dialogs.filter(function (object) {
+            return object !== wizard && object.title === "Setup";
+        })[0];
         if (modal) {
-            var detail = active.filter(function (object) { return object.parentUuid === modal.uuid && object.role === "label"; })
-                .map(function (object) { return object.title.trim(); }).join(" ");
+            var detail = active.filter(function (object) {
+                return object.parentUuid === modal.uuid && object.role === "label";
+            })
+                .map(function (object) {
+                    return object.title.trim();
+                }).join(" ");
             if (installing && /^Your computer must be restarted to complete Setup\./i.test(detail)) {
                 var later = active.filter(function (object) {
                     return object.parentUuid === modal.uuid && object.role === "button" && object.controlId === 2 &&
@@ -55,8 +67,12 @@ function init() {
         }
         if (!wizard) return undefined;
 
-        var page = active.filter(function (object) { return object.role === "label" && object.controlId === 1002; })[0];
-        var primary = active.filter(function (object) { return object.role === "button" && object.controlId === 1 && object.enabled; })[0];
+        var page = active.filter(function (object) {
+            return object.role === "label" && object.controlId === 1002;
+        })[0];
+        var primary = active.filter(function (object) {
+            return object.role === "button" && object.controlId === 1 && object.enabled;
+        })[0];
         if (!page || !primary) return undefined;
 
         var heading = page.title.trim(), action = primary.title.replace(/&/g, "").trim();
@@ -70,12 +86,16 @@ function init() {
             return primary.uuid;
         }
         if (welcomed && !installing && heading === "Installation Directory" && action === "Install") {
-            var folder = active.filter(function (object) { return object.role === "edit" && object.controlId === 1008; })[0];
+            var folder = active.filter(function (object) {
+                return object.role === "edit" && object.controlId === 1008;
+            })[0];
             if (!folder) return undefined;
             var path = folder.title.trim();
             if (/^[\\/](?![\\/])/.test(path)) path = "C:" + path;
             if (/^[Cc]:[\\/]/.test(path) && !/[:*?"<>|\x00-\x1f]/.test(path.slice(2)) &&
-                !path.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; })) destination = path;
+                !path.slice(3).split(/[\\/]+/).some(function (part) {
+                    return part === "." || part === "..";
+                })) destination = path;
             installing = true;
             return primary.uuid;
         }

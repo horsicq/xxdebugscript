@@ -28,13 +28,23 @@ function init() {
 
     function guestDirectory(path) {
         return /^[Cc]:[\\/]/.test(path) && !/[:*?"<>|\x00-\x1f]/.test(path.slice(2)) &&
-            !path.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; });
+            !path.slice(3).split(/[\\/]+/).some(function (part) {
+                return part === "." || part === "..";
+            });
     }
 
-    function caption(text) { return text.replace(/&/g, "").trim(); }
-    function button(object) { return object.role === "button" || /^(TButton|TBitBtn)$/.test(object.className); }
-    function radio(object) { return object.role === "radio" || object.className === "TRadioButton"; }
-    function checkbox(object) { return object.role === "checkbox" || object.className === "TCheckBox"; }
+    function caption(text) {
+        return text.replace(/&/g, "").trim();
+    }
+    function button(object) {
+        return object.role === "button" || /^(TButton|TBitBtn)$/.test(object.className);
+    }
+    function radio(object) {
+        return object.role === "radio" || object.className === "TRadioButton";
+    }
+    function checkbox(object) {
+        return object.role === "checkbox" || object.className === "TCheckBox";
+    }
 
     var actions = {}, destination = "", installRequested = false, finishRequested = false;
     var licenseSelected = false, unchecked = {};
@@ -46,18 +56,28 @@ function init() {
             return true;
         }
 
-        var visible = objects.filter(function (object) { return object.active && object.visible; });
-        var modal = visible.filter(function (object) { return object.role === "dialog"; })[0];
+        var visible = objects.filter(function (object) {
+            return object.active && object.visible;
+        });
+        var modal = visible.filter(function (object) {
+            return object.role === "dialog";
+        })[0];
         if (modal) {
             var prompt = visible.filter(function (object) {
                 return object.parentUuid === modal.uuid && object.role === "label" && object.title.trim();
-            }).map(function (object) { return object.title.trim(); }).join(" ");
+            }).map(function (object) {
+                return object.title.trim();
+            }).join(" ");
             throw "QSetup requires manual input in '" + modal.title + "'" + (prompt ? " " + prompt.slice(0, 170) : "");
         }
-        var wizard = visible.filter(function (object) { return object.className === ".SDialog_Class_Name."; })[0];
+        var wizard = visible.filter(function (object) {
+            return object.className === ".SDialog_Class_Name.";
+        })[0];
         if (!wizard) return undefined;
         var index = {};
-        objects.forEach(function (object) { index[object.uuid] = object; });
+        objects.forEach(function (object) {
+            index[object.uuid] = object;
+        });
         function descendsFrom(object, parent) {
             for (var depth = objects.length; object && object.parentUuid && depth > 0; --depth) {
                 if (object.parentUuid === parent.uuid) return true;
@@ -65,8 +85,12 @@ function init() {
             }
             return false;
         }
-        var scope = visible.filter(function (object) { return descendsFrom(object, wizard); });
-        var tabs = scope.filter(function (object) { return object.className === "TTabSheet"; });
+        var scope = visible.filter(function (object) {
+            return descendsFrom(object, wizard);
+        });
+        var tabs = scope.filter(function (object) {
+            return object.className === "TTabSheet";
+        });
         if (tabs.length !== 1) return undefined;
         var tab = caption(tabs[0].title).toLowerCase();
         function act(object) {
@@ -95,7 +119,9 @@ function init() {
                 var path = object.title.trim();
                 if (/^[\\/](?![\\/])/.test(path)) path = "C:" + path;
                 return path;
-            }).filter(function (path) { return guestDirectory(path); });
+            }).filter(function (path) {
+                return guestDirectory(path);
+            });
             if (paths.length === 1) destination = paths[0];
         }
 

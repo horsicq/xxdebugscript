@@ -36,8 +36,16 @@ function getDefaultOptions() {
     return "OUTFILE=\"unpacked.exe\"";
 }
 function hook(n,c,f){
- if(DEBUGGER.resolveApi(n)!=null){DEBUGGER.hookApi(n,c,f,"winapi");return;}
- try{DEBUGGER.setApiBreakpoint(n.replace(".dll!", "!"),c,1);DEBUGGER.log("unnamed Scrambler: api-bp fallback for "+n);}catch(e){DEBUGGER.log("unnamed Scrambler: CANNOT hook "+n+" ("+e+")");}
+ if(DEBUGGER.resolveApi(n)!=null) {
+     DEBUGGER.hookApi(n,c,f,"winapi");
+     return;
+ }
+ try{
+     DEBUGGER.setApiBreakpoint(n.replace(".dll!", "!"),c,1);
+     DEBUGGER.log("unnamed Scrambler: api-bp fallback for "+n);
+ }catch(e) {
+     DEBUGGER.log("unnamed Scrambler: CANNOT hook "+n+" ("+e+")");
+ }
 }
 // Start the target-specific workflow.
 function init() {
@@ -48,26 +56,64 @@ function init() {
   /* truthful resource serving (Delphi TResourceStream chain) */
   hook("kernel32.dll!FindResourceA",3,function(c){
    var n="",i=0;
-   if(c.args[1]<0x10000){DEBUGGER.log("unnamed Scrambler: FindResourceA int name "+hex(c.args[1]));return 0;}
-   while(i<64){var b=DEBUGGER.readU8(c.args[1]+i);if(!b)break;n+=String.fromCharCode(b);i++;}
-   var j=0;while(j<R.length){if(R[j].name==n){DEBUGGER.log("unnamed Scrambler: FindResourceA '"+n+"' -> "+hex(R[j].handle));return R[j].handle;}j++;}
+   if(c.args[1]<0x10000) {
+       DEBUGGER.log("unnamed Scrambler: FindResourceA int name "+hex(c.args[1]));
+       return 0;
+   }
+   while(i<64) {
+       var b=DEBUGGER.readU8(c.args[1]+i);
+       if(!b)break;
+       n+=String.fromCharCode(b);
+       i++;
+   }
+   var j=0;
+   while(j<R.length) {
+       if(R[j].name==n) {
+           DEBUGGER.log("unnamed Scrambler: FindResourceA '"+n+"' -> "+hex(R[j].handle));
+           return R[j].handle;
+       }
+       j++;
+   }
    DEBUGGER.log("unnamed Scrambler: FindResourceA MISS '"+n+"'");
    return 0;});
-  hook("kernel32.dll!FindResourceW",3,function(c){return 0;});
-  hook("kernel32.dll!LoadResource",2,function(c){DEBUGGER.log("unnamed Scrambler: LoadResource h="+hex(c.args[1]));return c.args[1];});
+  hook("kernel32.dll!FindResourceW",3,function(c) {
+      return 0;
+  });
+  hook("kernel32.dll!LoadResource",2,function(c) {
+      DEBUGGER.log("unnamed Scrambler: LoadResource h="+hex(c.args[1]));
+      return c.args[1];
+  });
   hook("kernel32.dll!LockResource",1,function(c){
-   var j=0;while(j<R.length){if(R[j].handle==c.args[0]){DEBUGGER.log("unnamed Scrambler: LockResource h="+hex(c.args[0])+" -> "+hex(R[j].va));return R[j].va;}j++;}
+   var j=0;
+   while(j<R.length) {
+       if(R[j].handle==c.args[0]) {
+           DEBUGGER.log("unnamed Scrambler: LockResource h="+hex(c.args[0])+" -> "+hex(R[j].va));
+           return R[j].va;
+       }
+       j++;
+   }
    return c.args[0];});
   hook("kernel32.dll!SizeofResource",2,function(c){
-   var j=0;while(j<R.length){if(R[j].handle==c.args[1])return R[j].size;j++;}
+   var j=0;
+   while(j<R.length) {
+       if(R[j].handle==c.args[1])return R[j].size;
+       j++;
+   }
    return 0;});
-  hook("kernel32.dll!FreeResource",1,function(c){return 1;});
+  hook("kernel32.dll!FreeResource",1,function(c) {
+      return 1;
+  });
   /* self-file reads: serve TRUTHFUL bytes from the mapped image so loaders
    * that parse their own file (not just resources) see real data */
   hook("kernel32.dll!CreateFileA",4,function(c){
-   var h=fhNext++;fhPos[h]=0;DEBUGGER.log("unnamed Scrambler: CreateFileA -> "+hex(h));return h;});
+   var h=fhNext++;
+   fhPos[h]=0;
+   DEBUGGER.log("unnamed Scrambler: CreateFileA -> "+hex(h));
+   return h;});
   hook("kernel32.dll!CreateFileW",4,function(c){
-   var h=fhNext++;fhPos[h]=0;return h;});
+   var h=fhNext++;
+   fhPos[h]=0;
+   return h;});
   hook("kernel32.dll!ReadFile",5,function(c){
    var h=c.args[0],buf=c.args[1],want=c.args[2];
    var pos=fhPos[h]||0;
@@ -84,57 +130,129 @@ function init() {
    fhPos[h]=np;
    DEBUGGER.log("unnamed Scrambler: SetFilePointer h="+hex(h)+" -> "+hex(np));
    return np;});
-  hook("kernel32.dll!GetFileSize",2,function(c){return fileSizeTotal();});
+  hook("kernel32.dll!GetFileSize",2,function(c) {
+      return fileSizeTotal();
+  });
   hook("kernel32.dll!GetModuleFileNameA",3,function(c){
    var s="C:\\unpackme.exe",i=0;
-   if(c.args[1]){while(i<s.length&&i<c.args[2]-1){DEBUGGER.writeU8(c.args[1]+i,s.charCodeAt(i));i++;}if(c.args[1]+i)DEBUGGER.writeU8(c.args[1]+i,0);}
+   if(c.args[1]) {
+       while(i<s.length&&i<c.args[2]-1) {
+           DEBUGGER.writeU8(c.args[1]+i,s.charCodeAt(i));
+           i++;
+       }
+       if(c.args[1]+i)DEBUGGER.writeU8(c.args[1]+i,0);
+   }
    return s.length;});
-  hook("kernel32.dll!GetModuleHandleA",1,function(c){return base;});
+  hook("kernel32.dll!GetModuleHandleA",1,function(c) {
+      return base;
+  });
   hook("kernel32.dll!GetCommandLineA",0,function(c){
    var s="unpackme.exe",i=0;
-   while(i<s.length){DEBUGGER.writeU8(base+0x700+i,s.charCodeAt(i));i++;}
+   while(i<s.length) {
+       DEBUGGER.writeU8(base+0x700+i,s.charCodeAt(i));
+       i++;
+   }
    DEBUGGER.writeU8(base+0x700+i,0);
    return base+0x700;});
-  hook("kernel32.dll!CloseHandle",1,function(c){return 1;});
-  hook("kernel32.dll!GetLastError",0,function(c){return 0;});
+  hook("kernel32.dll!CloseHandle",1,function(c) {
+      return 1;
+  });
+  hook("kernel32.dll!GetLastError",0,function(c) {
+      return 0;
+  });
   hook("kernel32.dll!CreateProcessA",10,function(c){
    DEBUGGER.log("unnamed Scrambler: RunPE CreateProcess faked");
    scanGlobals("CreateProcessA");
    var pi=c.args[9];
-   if(pi){DEBUGGER.writeU32(pi,0x1000);DEBUGGER.writeU32(pi+4,0xd7);DEBUGGER.writeU32(pi+8,0x500);DEBUGGER.writeU32(pi+12,0x501);}
+   if(pi) {
+       DEBUGGER.writeU32(pi,0x1000);
+       DEBUGGER.writeU32(pi+4,0xd7);
+       DEBUGGER.writeU32(pi+8,0x500);
+       DEBUGGER.writeU32(pi+12,0x501);
+   }
    return 1;});
-  hook("kernel32.dll!CreateProcessW",10,function(c){scanGlobals("CreateProcessW");return 1;});
-  hook("kernel32.dll!GetThreadContext",2,function(c){DEBUGGER.log("unnamed Scrambler: GetThreadContext h="+hex(c.args[0])+" ctx="+hex(c.args[1]));return 1;});
-  hook("kernel32.dll!SetThreadContext",2,function(c){DEBUGGER.log("unnamed Scrambler: SetThreadContext h="+hex(c.args[0]));return 1;});
-  hook("kernel32.dll!ReadProcessMemory",5,function(c){DEBUGGER.log("unnamed Scrambler: ReadProcessMemory h="+hex(c.args[0])+" addr="+hex(c.args[1])+" len="+c.args[3]);if(c.args[2])DEBUGGER.writeU32(c.args[2],0x400000);return 1;});
+  hook("kernel32.dll!CreateProcessW",10,function(c) {
+      scanGlobals("CreateProcessW");
+      return 1;
+  });
+  hook("kernel32.dll!GetThreadContext",2,function(c) {
+      DEBUGGER.log("unnamed Scrambler: GetThreadContext h="+hex(c.args[0])+" ctx="+hex(c.args[1]));
+      return 1;
+  });
+  hook("kernel32.dll!SetThreadContext",2,function(c) {
+      DEBUGGER.log("unnamed Scrambler: SetThreadContext h="+hex(c.args[0]));
+      return 1;
+  });
+  hook("kernel32.dll!ReadProcessMemory",5,function(c) {
+      DEBUGGER.log("unnamed Scrambler: ReadProcessMemory h="+hex(c.args[0])+" addr="+hex(c.args[1])+" len="+c.args[3]);
+      if(c.args[2])DEBUGGER.writeU32(c.args[2],0x400000);
+      return 1;
+  });
   hook("kernel32.dll!WriteProcessMemory",5,function(c){
    var buf=c.args[2],len=c.args[3];
    var head="";
-   if(len>0x100&&len<0x4000000){try{head=" head="+hex(DEBUGGER.readU8(buf))+","+hex(DEBUGGER.readU8(buf+1));}catch(e){}}
+   if(len>0x100&&len<0x4000000) {
+       try{
+           head=" head="+hex(DEBUGGER.readU8(buf))+","+hex(DEBUGGER.readU8(buf+1));
+       }catch(e){}
+   }
    DEBUGGER.log("unnamed Scrambler: WPM buf="+hex(buf)+" len="+hex(len)+head);
    if(!saved&&len>0x1000)trySave(buf,len,"WPM hook");
    return 1;});
-  hook("kernel32.dll!ResumeThread",1,function(c){DEBUGGER.log("unnamed Scrambler: ResumeThread");return 1;});
-  hook("kernel32.dll!VirtualAllocEx",5,function(c){DEBUGGER.log("unnamed Scrambler VirtualAllocEx h="+hex(c.args[0])+" addr="+hex(c.args[1])+" size="+hex(c.args[2])+" prot="+hex(c.args[4]));return 0x5000000;});
-  hook("kernel32.dll!VirtualProtectEx",5,function(c){return 1;});
-  var unmap=function(c){DEBUGGER.log("unnamed Scrambler: UnmapViewOfSection h="+hex(c.args[0])+" base="+hex(c.args[1]));return 0;};
+  hook("kernel32.dll!ResumeThread",1,function(c) {
+      DEBUGGER.log("unnamed Scrambler: ResumeThread");
+      return 1;
+  });
+  hook("kernel32.dll!VirtualAllocEx",5,function(c) {
+      DEBUGGER.log("unnamed Scrambler VirtualAllocEx h="+hex(c.args[0])+" addr="+hex(c.args[1])+" size="+hex(c.args[2])+" prot="+hex(c.args[4]));
+      return 0x5000000;
+  });
+  hook("kernel32.dll!VirtualProtectEx",5,function(c) {
+      return 1;
+  });
+  var unmap=function(c) {
+      DEBUGGER.log("unnamed Scrambler: UnmapViewOfSection h="+hex(c.args[0])+" base="+hex(c.args[1]));
+      return 0;
+  };
   hook("ntdll.dll!ZwUnmapViewOfSection",2,unmap);
   hook("ntdll.dll!NtUnmapViewOfSection",2,unmap);
   hook("kernel32.dll!ZwUnmapViewOfSection",2,unmap);
-  hook("kernel32.dll!UnmapViewOfFile",1,function(c){return 1;});
+  hook("kernel32.dll!UnmapViewOfFile",1,function(c) {
+      return 1;
+  });
   hook("kernel32.dll!WriteFile",5,function(c){
    var buf=c.args[1],len=c.args[2];
    var head="";
-   if(len>0x100&&len<0x4000000){try{head=" head="+hex(DEBUGGER.readU8(buf))+","+hex(DEBUGGER.readU8(buf+1));}catch(e){}}
+   if(len>0x100&&len<0x4000000) {
+       try{
+           head=" head="+hex(DEBUGGER.readU8(buf))+","+hex(DEBUGGER.readU8(buf+1));
+       }catch(e){}
+   }
    DEBUGGER.log("unnamed Scrambler: WriteFile h="+hex(c.args[0])+" len="+hex(len)+head);
    if(!saved&&len>0x1000)trySave(buf,len,"WriteFile");
    return 1;});
-  hook("kernel32.dll!WinExec",2,function(c){DEBUGGER.log("unnamed Scrambler: WinExec called");scanGlobals("WinExec");return 33;});
-  hook("shell32.dll!ShellExecuteA",6,function(c){DEBUGGER.log("unnamed Scrambler: ShellExecuteA called");scanGlobals("ShellExecuteA");return 33;});
-  hook("shell32.dll!ShellExecuteW",6,function(c){scanGlobals("ShellExecuteW");return 33;});
+  hook("kernel32.dll!WinExec",2,function(c) {
+      DEBUGGER.log("unnamed Scrambler: WinExec called");
+      scanGlobals("WinExec");
+      return 33;
+  });
+  hook("shell32.dll!ShellExecuteA",6,function(c) {
+      DEBUGGER.log("unnamed Scrambler: ShellExecuteA called");
+      scanGlobals("ShellExecuteA");
+      return 33;
+  });
+  hook("shell32.dll!ShellExecuteW",6,function(c) {
+      scanGlobals("ShellExecuteW");
+      return 33;
+  });
   hook("kernel32.dll!GetProcAddress",2,function(c){
    var n="",i=0;
-   while(i<80){var b=DEBUGGER.readU8(c.args[1]+i);if(!b)break;n+=String.fromCharCode(b);i++;}
+   while(i<80) {
+       var b=DEBUGGER.readU8(c.args[1]+i);
+       if(!b)break;
+       n+=String.fromCharCode(b);
+       i++;
+   }
    DEBUGGER.log("unnamed Scrambler: GetProcAddress "+n);
    if(n=="ZwUnmapViewOfSection"){
     /* in-image success stub: xor eax,eax; ret 8 (exact stdcall semantics) */
@@ -162,17 +280,37 @@ function init() {
     * behavior stays native — marker-based fakes of unrelated APIs crash
     * this loader (runtime error 216 executing heap garbage). */
    var gi=0;
-   while(gi<GPA_FAKE.length){if(n==GPA_FAKE[gi])break;gi++;}
+   while(gi<GPA_FAKE.length) {
+       if(n==GPA_FAKE[gi])break;
+       gi++;
+   }
    if(gi>=GPA_FAKE.length){
     var ra=DEBUGGER.resolveApi("kernel32.dll!"+n);
-    if(ra==null){try{ra=DEBUGGER.resolveApi("ntdll.dll!"+n);}catch(e){}}
-    if(ra==null){try{ra=DEBUGGER.resolveApi("user32.dll!"+n);}catch(e){}}
-    if(ra!=null){DEBUGGER.log("unnamed Scrambler: GetProcAddress '"+n+"' -> engine stub "+hex(ra));return ra;}
+    if(ra==null) {
+        try{
+            ra=DEBUGGER.resolveApi("ntdll.dll!"+n);
+        }catch(e){}
+    }
+    if(ra==null) {
+        try{
+            ra=DEBUGGER.resolveApi("user32.dll!"+n);
+        }catch(e){}
+    }
+    if(ra!=null) {
+        DEBUGGER.log("unnamed Scrambler: GetProcAddress '"+n+"' -> engine stub "+hex(ra));
+        return ra;
+    }
    }
-   gi=0;while(gi<GPA_NAMES.length){if(n==GPA_NAMES[gi])break;gi++;}
+   gi=0;
+   while(gi<GPA_NAMES.length) {
+       if(n==GPA_NAMES[gi])break;
+       gi++;
+   }
    if(gi<GPA_NAMES.length){
     var va=stubVa+0x200+gi*0x10;
-    DEBUGGER.writeU8(va,0x68);DEBUGGER.writeU32(va+1,gi);DEBUGGER.writeU8(va+5,0xe9);
+    DEBUGGER.writeU8(va,0x68);
+    DEBUGGER.writeU32(va+1,gi);
+    DEBUGGER.writeU8(va+5,0xe9);
     DEBUGGER.writeU32(va+6,(stubVa+0x500)-(va+10));
     DEBUGGER.log("unnamed Scrambler: GetProcAddress '"+n+"' -> marker "+hex(va));
     return va;
@@ -184,14 +322,24 @@ function init() {
    DEBUGGER.writeU8(va+4,0xc3);
    DEBUGGER.log("unnamed Scrambler: GetProcAddress '"+n+"' -> marker "+hex(va));
    return va;});
-  hook("kernel32.dll!GetProcAddressW",2,function(c){return 0x45f0000;});
+  hook("kernel32.dll!GetProcAddressW",2,function(c) {
+      return 0x45f0000;
+  });
   DEBUGGER.setEntryPointBreakpoint(atEntry);
  });
 }
-function u16(a){return DEBUGGER.readU16(a);}
-function u32(a){return DEBUGGER.readU32(a);}
-function hex(v){return "0x"+(v>>>0).toString(16);}
-function fileSizeTotal(){return fsTotal;}
+function u16(a) {
+    return DEBUGGER.readU16(a);
+}
+function u32(a) {
+    return DEBUGGER.readU32(a);
+}
+function hex(v) {
+    return "0x"+(v>>>0).toString(16);
+}
+function fileSizeTotal() {
+    return fsTotal;
+}
 function vaFromFileOff(fo){
  if(fo<0x400)return base+fo; /* PE headers */
  var i=0;
@@ -216,12 +364,18 @@ function serveFileBytes(pos,buf,want){
 }
 function is20Layout(){
  /* 2.0: 403249: cmp BYTE [esi],0 ; je +0x22 */
- if(DEBUGGER.readU16(base+0x324c)==0x3e80&&DEBUGGER.readU16(base+0x324e)==0x7400&&DEBUGGER.readU8(base+0x3250)==0x22){payloadVar=0x6b08;return true;}
+ if(DEBUGGER.readU16(base+0x324c)==0x3e80&&DEBUGGER.readU16(base+0x324e)==0x7400&&DEBUGGER.readU8(base+0x3250)==0x22) {
+     payloadVar=0x6b08;
+     return true;
+ }
  return false;
 }
 function is211Layout(){
  /* 2.1.1: 4040f4: mov ecx,0x40a3e0 ; 404109: cmp BYTE [esi+0x15],0 */
- if(DEBUGGER.readU8(base+0x40f4)==0xb9&&DEBUGGER.readU32(base+0x40f5)==0x0040a3e0&&DEBUGGER.readU16(base+0x4109)==0x7e80&&DEBUGGER.readU8(base+0x410b)==0x15){payloadVar=0xa3e0;return true;}
+ if(DEBUGGER.readU8(base+0x40f4)==0xb9&&DEBUGGER.readU32(base+0x40f5)==0x0040a3e0&&DEBUGGER.readU16(base+0x4109)==0x7e80&&DEBUGGER.readU8(base+0x410b)==0x15) {
+     payloadVar=0xa3e0;
+     return true;
+ }
  return false;
 }
 function scanGlobals(how){
@@ -238,7 +392,9 @@ function scanGlobals(how){
     var v=u32(p);
     if(v>0x10000&&v<0x80000000&&v!=bigVa){
      var ok=false;
-     try{ok=(u32(v-4)==bigSize&&DEBUGGER.readU8(v)==0x4d&&DEBUGGER.readU8(v+1)==0x5a);}catch(e){}
+     try{
+         ok=(u32(v-4)==bigSize&&DEBUGGER.readU8(v)==0x4d&&DEBUGGER.readU8(v+1)==0x5a);
+     }catch(e){}
      if(ok){
       DEBUGGER.log("unnamed Scrambler: global "+hex(p)+" -> payload buf "+hex(v)+" ("+how+")");
       if(trySave(v,bigSize,"global scan ("+how+")"))return;
@@ -261,10 +417,15 @@ function atEntry(){
   * inc ecx; inc esi; dec [ebp-4]; jne loop  (optional) */
  var sig="8a 14 10 32 16 88 11 41 46 ff 4d fc";
  var p=DEBUGGER.findSignature(sig,base,imageEnd-base);
- if(p){loopEnd=p+0xe;DEBUGGER.log("unnamed Scrambler: PRGA tail="+hex(p)+" loop exit="+hex(loopEnd));DEBUGGER.setHardwareBreakpoint(loopEnd,atLoopExit,1);}
+ if(p) {
+     loopEnd=p+0xe;
+     DEBUGGER.log("unnamed Scrambler: PRGA tail="+hex(p)+" loop exit="+hex(loopEnd));
+     DEBUGGER.setHardwareBreakpoint(loopEnd,atLoopExit,1);
+ }
  else DEBUGGER.log("unnamed Scrambler: RC4 PRGA tail not found (continuing without RC4 capture)");
  var nsec=u16(nt+6),so=nt+24+u16(nt+20),i=0,rsrcVa=0;
- fsecs=[];fsTotal=0;
+ fsecs=[];
+ fsTotal=0;
  while(i<nsec){
   var vad=u32(so+i*40+12),vsz=u32(so+i*40+8),rsz=u32(so+i*40+16),rptr=u32(so+i*40+20);
   fsecs.push({vad:vad,vsz:vsz,rsz:rsz,ptr:rptr});
@@ -272,7 +433,17 @@ function atEntry(){
   i++;
  }
  i=0;
- while(i<nsec){var nm=0,j=0,n="";while(j<8){var c=DEBUGGER.readU8(so+i*40+j);if(!c)break;n+=String.fromCharCode(c);j++;}if(n==".rsrc")rsrcVa=base+u32(so+i*40+12);i++;}
+ while(i<nsec) {
+     var nm=0,j=0,n="";
+     while(j<8) {
+         var c=DEBUGGER.readU8(so+i*40+j);
+         if(!c)break;
+         n+=String.fromCharCode(c);
+         j++;
+     }
+     if(n==".rsrc")rsrcVa=base+u32(so+i*40+12);
+     i++;
+ }
  if(rsrcVa){
   var tot=u16(rsrcVa+12)+u16(rsrcVa+14),k=0;
   while(k<tot){
@@ -283,12 +454,19 @@ function atEntry(){
      var e2=l2+16+m*8,nme=u32(e2),off2=u32(e2+4);
      if((nme&0x80000000)&&(off2&0x80000000)){
       var np=rsrcVa+(nme&0x7fffffff);
-      var ln=u16(np),nm2="",q=0;while(q<ln){nm2+=String.fromCharCode(u16(np+2+q*2));q++;}
+      var ln=u16(np),nm2="",q=0;
+      while(q<ln) {
+          nm2+=String.fromCharCode(u16(np+2+q*2));
+          q++;
+      }
       var l3=rsrcVa+(off2&0x7fffffff);
       var leaf=rsrcVa+(u32(l3+16+4)&0x7fffffff);
       var dva=u32(leaf),dsz=u32(leaf+4);
       R.push({name:nm2,va:base+dva,size:dsz,handle:0x9000+R.length});
-      if(dsz>bigSize){bigSize=dsz;bigVa=base+dva;}
+      if(dsz>bigSize) {
+          bigSize=dsz;
+          bigVa=base+dva;
+      }
      }
      m++;
     }
@@ -319,7 +497,11 @@ function atEntry(){
  /* redirect the RtlDecompressBuffer IAT slot to a trampoline
   * (the engine occupies the API-bp slot with its auto-stub) */
  var iatSlot=findImportSlot("RtlDecompressBuffer");
- if(iatSlot){DEBUGGER.writeU32(iatSlot,stubVa+0x60);DEBUGGER.setHardwareBreakpoint(stubVa+0x60,atRtlDecompress,1);DEBUGGER.log("unnamed Scrambler: RtlDecompressBuffer IAT "+hex(iatSlot)+" -> tramp "+hex(stubVa+0x60));}
+ if(iatSlot) {
+     DEBUGGER.writeU32(iatSlot,stubVa+0x60);
+     DEBUGGER.setHardwareBreakpoint(stubVa+0x60,atRtlDecompress,1);
+     DEBUGGER.log("unnamed Scrambler: RtlDecompressBuffer IAT "+hex(iatSlot)+" -> tramp "+hex(stubVa+0x60));
+ }
  DEBUGGER.onExit(earlyExit);
 }
 function trySave(dest,count,how){
@@ -340,21 +522,41 @@ function findImportSlot(want){
  var nt=base+DEBUGGER.readU32(base+0x3c),opt=nt+24;
  var imp=DEBUGGER.readU32(opt+0x68),nsec=DEBUGGER.readU16(nt+6),so=nt+24+DEBUGGER.readU16(nt+20);
  if(!imp)return 0;
- function rva2va(rva){var i=0;while(i<nsec){var vad=DEBUGGER.readU32(so+i*40+12),vsz=DEBUGGER.readU32(so+i*40+8);if(rva>=vad&&rva<vad+Math.max(vsz,1))return base+rva;i++;}return 0;}
+ function rva2va(rva) {
+     var i=0;
+     while(i<nsec) {
+         var vad=DEBUGGER.readU32(so+i*40+12),vsz=DEBUGGER.readU32(so+i*40+8);
+         if(rva>=vad&&rva<vad+Math.max(vsz,1))return base+rva;
+         i++;
+     }
+     return 0;
+ }
  var p=rva2va(imp),guard=0;
  while(p&&guard<64){
   guard++;
   var oft=DEBUGGER.readU32(p),name=DEBUGGER.readU32(p+12),ft=DEBUGGER.readU32(p+16);
   if(!oft&&!name)break;
-  var dllAt=rva2va(name),dn="";var di=0;
-  while(di<32&&dllAt){var dc=DEBUGGER.readU8(dllAt+di);if(!dc)break;dn+=String.fromCharCode(dc);di++;}
+  var dllAt=rva2va(name),dn="";
+  var di=0;
+  while(di<32&&dllAt) {
+      var dc=DEBUGGER.readU8(dllAt+di);
+      if(!dc)break;
+      dn+=String.fromCharCode(dc);
+      di++;
+  }
   var q=rva2va(ft),qi=0;
   while(q&&qi<256){
    var e=DEBUGGER.readU32(q+qi*4);
    if(!e)break;
    if(!(e&0x80000000)){
-    var hn=rva2va(e),nm="";var ni=0;
-    while(ni<64&&hn){var nc=DEBUGGER.readU8(hn+2+ni);if(!nc)break;nm+=String.fromCharCode(nc);ni++;}
+    var hn=rva2va(e),nm="";
+    var ni=0;
+    while(ni<64&&hn) {
+        var nc=DEBUGGER.readU8(hn+2+ni);
+        if(!nc)break;
+        nm+=String.fromCharCode(nc);
+        ni++;
+    }
     if(nm==want)return q+qi*4;
    }
    qi++;
@@ -373,67 +575,162 @@ function atGpaMarker(){
   * GPA-served APIs in sequence (Find/Sizeof/Load/LockResource); a dead bp
   * lets the next marker jmp sail into zero slack and the loader executes
   * ~15 MB of zeros before dying with Delphi runtime error 216. */
- try{DEBUGGER.setHardwareBreakpoint(stubVa+0x500,atGpaMarker,1);}catch(e){}
+ try{
+     DEBUGGER.setHardwareBreakpoint(stubVa+0x500,atGpaMarker,1);
+ }catch(e){}
  var esp=DEBUGGER.reg("esp");
  var idx=DEBUGGER.readU32(esp);
  var ret=DEBUGGER.readU32(esp+4);
  if(idx>=GPA_NAMES.length)return; /* should not happen */
  var argc=GPA_ARGC[idx];
- if(ret==0){DEBUGGER.log("unnamed Scrambler: GPA-marker probe, skipping");DEBUGGER.setReg("eax",0);DEBUGGER.setReg("eip",stubVa+0x110);return;}
+ if(ret==0) {
+     DEBUGGER.log("unnamed Scrambler: GPA-marker probe, skipping");
+     DEBUGGER.setReg("eax",0);
+     DEBUGGER.setReg("eip",stubVa+0x110);
+     return;
+ }
  var a1=DEBUGGER.readU32(esp+8),a2=DEBUGGER.readU32(esp+12),a3=DEBUGGER.readU32(esp+16);
  var eax=0;
  if(idx==0)eax=1; /* ResumeThread */
  else if(idx==1)eax=1; /* SetThreadContext */
- else if(idx==2){if(a3)DEBUGGER.writeU32(a3,0x400000);eax=1;} /* ReadProcessMemory */
+ else if(idx==2) {
+     if(a3)DEBUGGER.writeU32(a3,0x400000);
+     eax=1;
+ } /* ReadProcessMemory */
  else if(idx==3)eax=1; /* GetThreadContext */
  else if(idx==4){ /* CreateProcessA: pi is arg 10 */
   scanGlobals("GPA CreateProcessA");
   var pi=DEBUGGER.readU32(esp+8+9*4);
-  if(pi){DEBUGGER.writeU32(pi,0x1000);DEBUGGER.writeU32(pi+4,0xd7);DEBUGGER.writeU32(pi+8,0x500);DEBUGGER.writeU32(pi+12,0x501);}
+  if(pi) {
+      DEBUGGER.writeU32(pi,0x1000);
+      DEBUGGER.writeU32(pi+4,0xd7);
+      DEBUGGER.writeU32(pi+8,0x500);
+      DEBUGGER.writeU32(pi+12,0x501);
+  }
   DEBUGGER.log("unnamed Scrambler: RunPE CreateProcess faked (GPA)");
   eax=1;}
  else if(idx==5){ /* FindResourceA(hmod,name,type) */
   var nm="",i=0;
-  if(a2!=0&&a2<0x10000){nm="";} /* int name: miss */
-  else if(a2){while(i<64){var b=DEBUGGER.readU8(a2+i);if(!b)break;nm+=String.fromCharCode(b);i++;}}
-  var j=0;while(j<R.length){if(R[j].name==nm){eax=R[j].handle;break;}j++;}
+  if(a2!=0&&a2<0x10000) {
+      nm="";
+  } /* int name: miss */
+  else if(a2) {
+      while(i<64) {
+          var b=DEBUGGER.readU8(a2+i);
+          if(!b)break;
+          nm+=String.fromCharCode(b);
+          i++;
+      }
+  }
+  var j=0;
+  while(j<R.length) {
+      if(R[j].name==nm) {
+          eax=R[j].handle;
+          break;
+      }
+      j++;
+  }
   DEBUGGER.log("unnamed Scrambler: GPA FindResourceA '"+nm+"' -> "+hex(eax));}
- else if(idx==6){var j=0;while(j<R.length){if(R[j].handle==a2){eax=R[j].size;break;}j++;}} /* SizeofResource */
- else if(idx==7){eax=a2;} /* LoadResource: handle passes through */
- else if(idx==8){var j=0;while(j<R.length){if(R[j].handle==a1){eax=R[j].va;break;}j++;}} /* LockResource */
+ else if(idx==6) {
+     var j=0;
+     while(j<R.length) {
+         if(R[j].handle==a2) {
+             eax=R[j].size;
+             break;
+         }
+         j++;
+     }
+ } /* SizeofResource */
+ else if(idx==7) {
+     eax=a2;
+ } /* LoadResource: handle passes through */
+ else if(idx==8) {
+     var j=0;
+     while(j<R.length) {
+         if(R[j].handle==a1) {
+             eax=R[j].va;
+             break;
+         }
+         j++;
+     }
+ } /* LockResource */
  else if(idx==9||idx==10)eax=1; /* FreeLibrary/FreeResource */
  else if(idx==11){ /* GetModuleFileNameA(hmod,buf,size) */
   var s="C:\\unpackme.exe",i=0;
-  if(a2){while(i<s.length&&i<a3-1){DEBUGGER.writeU8(a2+i,s.charCodeAt(i));i++;}DEBUGGER.writeU8(a2+i,0);eax=s.length;}}
+  if(a2) {
+      while(i<s.length&&i<a3-1) {
+          DEBUGGER.writeU8(a2+i,s.charCodeAt(i));
+          i++;
+      }
+      DEBUGGER.writeU8(a2+i,0);
+      eax=s.length;
+  }}
  else if(idx==12)eax=fsTotal; /* GetFileSize */
  else if(idx==13){ /* SetFilePointer: truthful */
   var np=a2;
   if(a4==1)np=(fhPos[a1]||0)+a2;
   else if(a4==2)np=fsTotal+a2;
-  fhPos[a1]=np;eax=np;}
+  fhPos[a1]=np;
+  eax=np;}
  else if(idx==14){ /* ReadFile: serve real bytes */
   var pos=fhPos[a1]||0;
   var got=serveFileBytes(pos,a2,a3);
   fhPos[a1]=pos+got;
   if(a5)DEBUGGER.writeU32(a5,got);
   eax=got?1:0;}
- else if(idx==15){var h=fhNext++;fhPos[h]=0;eax=h;} /* CreateFileA */
+ else if(idx==15) {
+     var h=fhNext++;
+     fhPos[h]=0;
+     eax=h;
+ } /* CreateFileA */
  else if(idx==16)eax=0x5000000; /* VirtualAlloc */
  else if(idx==17)eax=1; /* VirtualProtect */
  else if(idx==18||idx==19)eax=1; /* GetStartupInfoA/GetVersionExA */
  else if(idx==20){ /* GetCommandLineA */
-  var s="unpackme.exe",i=0;while(i<s.length){DEBUGGER.writeU8(base+0x700+i,s.charCodeAt(i));i++;}
-  DEBUGGER.writeU8(base+0x700+i,0);eax=base+0x700;}
+  var s="unpackme.exe",i=0;
+  while(i<s.length) {
+      DEBUGGER.writeU8(base+0x700+i,s.charCodeAt(i));
+      i++;
+  }
+  DEBUGGER.writeU8(base+0x700+i,0);
+  eax=base+0x700;}
  else if(idx==21||idx==22)eax=base; /* GetModuleHandleA/LoadLibraryA */
  else if(idx==23)eax=1; /* GetComputerNameA */
  else if(idx==24){ /* GetTempPathA(len,buf) */
-  var s="C:\\",i=0;if(a2){while(i<s.length&&i<a1-1){DEBUGGER.writeU8(a2+i,s.charCodeAt(i));i++;}DEBUGGER.writeU8(a2+i,0);}eax=s.length;}
+  var s="C:\\",i=0;
+  if(a2) {
+      while(i<s.length&&i<a1-1) {
+          DEBUGGER.writeU8(a2+i,s.charCodeAt(i));
+          i++;
+      }
+      DEBUGGER.writeU8(a2+i,0);
+  }
+  eax=s.length;}
  else if(idx==25){ /* GetSystemDirectoryA(len,buf) */
-  var s="C:\\WINDOWS\\system32",i=0;if(a2){while(i<s.length&&i<a1-1){DEBUGGER.writeU8(a2+i,s.charCodeAt(i));i++;}DEBUGGER.writeU8(a2+i,0);}eax=s.length;}
- else if(idx==26){var h=fhNext++;fhPos[h]=0;eax=h;} /* CreateFileW */
+  var s="C:\\WINDOWS\\system32",i=0;
+  if(a2) {
+      while(i<s.length&&i<a1-1) {
+          DEBUGGER.writeU8(a2+i,s.charCodeAt(i));
+          i++;
+      }
+      DEBUGGER.writeU8(a2+i,0);
+  }
+  eax=s.length;}
+ else if(idx==26) {
+     var h=fhNext++;
+     fhPos[h]=0;
+     eax=h;
+ } /* CreateFileW */
  else if(idx==27){ /* GetModuleFileNameW */
   var s="C:\\unpackme.exe",i=0;
-  if(a2){while(i<s.length&&i<a3-1){DEBUGGER.writeU16(a2+i*2,s.charCodeAt(i));i++;}DEBUGGER.writeU16(a2+i*2,0);eax=s.length;}}
+  if(a2) {
+      while(i<s.length&&i<a3-1) {
+          DEBUGGER.writeU16(a2+i*2,s.charCodeAt(i));
+          i++;
+      }
+      DEBUGGER.writeU16(a2+i*2,0);
+      eax=s.length;
+  }}
  else if(idx==28)eax=0; /* FindResourceW: miss */
  else if(idx==29||idx==30)eax=1; /* WC/MB conversion */
  if(idx>=11)DEBUGGER.log("unnamed Scrambler: GPA-call "+GPA_NAMES[idx]+"("+hex(a1)+","+hex(a2)+","+hex(a3)+") -> "+hex(eax));
@@ -444,14 +741,25 @@ function atGpaMarker(){
 function atWpmTramp(){
  /* stdcall trampoline: emulate `ret 0x14` after inspecting the call;
   * one-shot hw bp - re-arm first (same multi-call hazard as atGpaMarker) */
- try{DEBUGGER.setHardwareBreakpoint(stubVa+0x100,atWpmTramp,1);}catch(e){}
+ try{
+     DEBUGGER.setHardwareBreakpoint(stubVa+0x100,atWpmTramp,1);
+ }catch(e){}
  var esp=DEBUGGER.reg("esp");
  var ret=DEBUGGER.readU32(esp);
- if(ret==0){DEBUGGER.log("unnamed Scrambler: WPM-tramp probe (ret=0), skipping");DEBUGGER.setReg("eax",1);DEBUGGER.setReg("eip",stubVa+0x110);return;}
+ if(ret==0) {
+     DEBUGGER.log("unnamed Scrambler: WPM-tramp probe (ret=0), skipping");
+     DEBUGGER.setReg("eax",1);
+     DEBUGGER.setReg("eip",stubVa+0x110);
+     return;
+ }
  var buf=DEBUGGER.readU32(esp+12);
  var len=DEBUGGER.readU32(esp+16);
  var head="";
- if(len>0x100&&len<0x4000000){try{head=" head="+hex(DEBUGGER.readU8(buf))+","+hex(DEBUGGER.readU8(buf+1));}catch(e){}}
+ if(len>0x100&&len<0x4000000) {
+     try{
+         head=" head="+hex(DEBUGGER.readU8(buf))+","+hex(DEBUGGER.readU8(buf+1));
+     }catch(e){}
+ }
  DEBUGGER.log("unnamed Scrambler: WPM-tramp buf="+hex(buf)+" len="+hex(len)+head);
  if(!saved&&len>0x1000)trySave(buf,len,"WPM trampoline");
  DEBUGGER.setReg("eax",1);
@@ -461,7 +769,9 @@ function atWpmTramp(){
 function atRtlDecompress(){
  /* stdcall trampoline: emulate `ret 0x18` after faking the result;
   * one-shot hw bp - re-arm first */
- try{DEBUGGER.setHardwareBreakpoint(stubVa+0x60,atRtlDecompress,1);}catch(e){}
+ try{
+     DEBUGGER.setHardwareBreakpoint(stubVa+0x60,atRtlDecompress,1);
+ }catch(e){}
  var esp=DEBUGGER.reg("esp");
  var fmt=DEBUGGER.readU32(esp+4);
  var out=DEBUGGER.readU32(esp+8);
@@ -490,7 +800,8 @@ function lznt1Decompress(src,srcLen,dst,dstCap){
   if(cLen==0)break;
   var end=sp+cLen;
   while(sp<end&&sp<srcLen){
-   var flags=DEBUGGER.readU8(src+sp);sp++;
+   var flags=DEBUGGER.readU8(src+sp);
+   sp++;
    var i=0;
    while(i<8&&sp<end){
     if(flags&1){
@@ -501,13 +812,19 @@ function lznt1Decompress(src,srcLen,dst,dstCap){
      var off=((b1&0xf0)<<4)|b0;
      if(off==0||off>dp)return dp;
      var j=0;
-     while(j<len&&dp<dstCap){DEBUGGER.writeU8(dst+dp,DEBUGGER.readU8(dst+dp-off));dp++;j++;}
+     while(j<len&&dp<dstCap) {
+         DEBUGGER.writeU8(dst+dp,DEBUGGER.readU8(dst+dp-off));
+         dp++;
+         j++;
+     }
     }else{
      if(sp>=srcLen||dp>=dstCap)return dp;
      DEBUGGER.writeU8(dst+dp,DEBUGGER.readU8(src+sp));
-     dp++;sp++;
+     dp++;
+     sp++;
     }
-    flags>>=1;i++;
+    flags>>=1;
+    i++;
    }
   }
  }
@@ -517,7 +834,9 @@ function atGate(){
  var esi=DEBUGGER.reg("esi");
  var p=DEBUGGER.readU32(base+0x6b08); /* ansistring var at RVA 0x6b08 */
  DEBUGGER.log("unnamed Scrambler: GATE esi="+hex(esi)+" byte[esi]="+hex(DEBUGGER.readU8(esi))+" strvar="+hex(p));
- if(p){DEBUGGER.log("unnamed Scrambler: payload head="+hex(DEBUGGER.readU8(p))+","+hex(DEBUGGER.readU8(p+1))+","+hex(DEBUGGER.readU8(p+2))+","+hex(DEBUGGER.readU8(p+3))+" len hdr="+hex(DEBUGGER.readU32(p-4)));} /* Delphi ansistring: length at ptr-4 */
+ if(p) {
+     DEBUGGER.log("unnamed Scrambler: payload head="+hex(DEBUGGER.readU8(p))+","+hex(DEBUGGER.readU8(p+1))+","+hex(DEBUGGER.readU8(p+2))+","+hex(DEBUGGER.readU8(p+3))+" len hdr="+hex(DEBUGGER.readU32(p-4)));
+ } /* Delphi ansistring: length at ptr-4 */
 }
 function atAfterTransform(){
  /* right after a transform stage (2.0: 0x40329d post-0x4029a8;

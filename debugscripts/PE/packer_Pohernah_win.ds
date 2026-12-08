@@ -14,9 +14,16 @@ function getDescription() {
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";';
 }
-function bounded(v,lo,hi,n){if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;}
-function need(a,n){if(n<1||a<base||a>imageEnd-n)throw "Pohernah metadata outside image";}
-function u32(a){need(a,4);return DEBUGGER.readU32(a);}
+function bounded(v,lo,hi,n) {
+    if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;
+}
+function need(a,n) {
+    if(n<1||a<base||a>imageEnd-n)throw "Pohernah metadata outside image";
+}
+function u32(a) {
+    need(a,4);
+    return DEBUGGER.readU32(a);
+}
 function teaRound(v0,v1,s){
  v1=(v1-(((v0<<4)>>>0)))>>>0;
  v1=(v1-((key[2]^v0)>>>0))>>>0;
@@ -30,20 +37,31 @@ function teaRound(v0,v1,s){
 }
 function teaPass(v0,v1){
  var i=0,s=0;
- while(i<32){s=(0x9E3779B9*(32-i))>>>0;var r=teaRound(v0,v1,s);v0=r[0];v1=r[1];i++;}
+ while(i<32) {
+     s=(0x9E3779B9*(32-i))>>>0;
+     var r=teaRound(v0,v1,s);
+     v0=r[0];
+     v1=r[1];
+     i++;
+ }
  return [v0,v1];
 }
 // Start the target-specific workflow.
 function init() {
  if(!PE.isPE()||PE.getMachine()!=0x14c)throw "Pohernah requires an x86 PE32 image";
- DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+ DEBUGGER.create(function() {
+     DEBUGGER.setEntryPointBreakpoint(atEntry);
+ });
 }
 function atEntry(){
- base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ base=DEBUGGER.imageBase();
+ entry=DEBUGGER.ip();
  var nt=base+DEBUGGER.readU32(base+0x3c),opt=nt+24;
  if(DEBUGGER.pointerSize()!=4||DEBUGGER.readU16(opt)!=0x10b)throw "Pohernah execution width mismatch";
- var size=DEBUGGER.readU32(opt+56);bounded(size,0x1000,0x10000000,"image size");
- if(base+size>0x100000000)throw "Pohernah image address overflow";imageEnd=base+size;
+ var size=DEBUGGER.readU32(opt+56);
+ bounded(size,0x1000,0x10000000,"image size");
+ if(base+size>0x100000000)throw "Pohernah image address overflow";
+ imageEnd=base+size;
  need(entry,0x20);
  if(DEBUGGER.findSignature("60 E8 00 00 00 00 5D 81 ED",entry,9)!=entry)throw "unsupported Pohernah decoder startup";
  if(DEBUGGER.findSignature("3D 99 00 00 00 74 ??",entry,0x40)){
@@ -54,10 +72,14 @@ function atEntry(){
   var jm=DEBUGGER.findSignature("3D 99 00 00 00 74 ??",entry,0x40);
   var decEnd=jm+7+DEBUGGER.readU8(jm+6);
   DEBUGGER.log("Pohernah 1.0.3 self-encrypted stub; decrypt exit="+hex(decEnd));
-  DEBUGGER.setHardwareBreakpoint(decEnd,atDec13,1);return;
+  DEBUGGER.setHardwareBreakpoint(decEnd,atDec13,1);
+  return;
  }
- oep=u32(entry+0x129);desc=u32(entry+0x12d);dbase=u32(entry+0x131);
- var count=u32(entry+0x135);mode=u32(entry+0x139);
+ oep=u32(entry+0x129);
+ desc=u32(entry+0x12d);
+ dbase=u32(entry+0x131);
+ var count=u32(entry+0x135);
+ mode=u32(entry+0x139);
  bounded(count,1,64,"descriptor count");
  key=[u32(entry+0x14d),u32(entry+0x151),u32(entry+0x155),u32(entry+0x159)];
  /* stub startup xors the first key byte with 5 (0x20: xor BYTE [key],5);
@@ -67,29 +89,44 @@ function atEntry(){
  var i=0;
  while(i<count){
   var d=desc+i*0x28;
-  if(u32(d+0x1c)==0xab){flagged.push({va:u32(d+0xc)+dbase,size:u32(d+0x10)});}
+  if(u32(d+0x1c)==0xab) {
+      flagged.push({va:u32(d+0xc)+dbase,size:u32(d+0x10)});
+  }
   i++;
  }
  if(!flagged.length)throw "Pohernah: no flagged sections";
  DEBUGGER.log("Pohernah stub ok: oep="+hex(oep)+" flagged="+flagged.length+" mode="+mode+" passes="+passes+" key="+hex(key[0])+","+hex(key[1])+","+hex(key[2])+","+hex(key[3]));
  /* capture block 0 input at TEA entry (0xd1) and output at its ret (0x128) */
- inAddr=entry+0xd1;outAddr=entry+0x128;
+ inAddr=entry+0xd1;
+ outAddr=entry+0x128;
  DEBUGGER.setHardwareBreakpoint(inAddr,onBlockIn,1);
 }
 function atDec13(){
  passes=DEBUGGER.readU16(entry+0x7a);
- oep=u32(entry+0x176);desc=u32(entry+0x17e);dbase=u32(entry+0x182);
- var count=u32(entry+0x186);mode=u32(entry+0x18e);
+ oep=u32(entry+0x176);
+ desc=u32(entry+0x17e);
+ dbase=u32(entry+0x182);
+ var count=u32(entry+0x186);
+ mode=u32(entry+0x18e);
  bounded(count,1,64,"descriptor count");
  key=[u32(entry+0x1a2),u32(entry+0x1a6),u32(entry+0x1aa),u32(entry+0x1ae)];
  key[0]=(key[0]^5)>>>0;
- var i=0;flagged=[];sectionMask=0xffffff00;
- while(i<count){var dd=desc+i*0x28;if(u32(dd+0x1c)==0xab){flagged.push({va:u32(dd+0xc)+dbase,size:u32(dd+0x10)});}i++;}
+ var i=0;
+ flagged=[];
+ sectionMask=0xffffff00;
+ while(i<count) {
+     var dd=desc+i*0x28;
+     if(u32(dd+0x1c)==0xab) {
+         flagged.push({va:u32(dd+0xc)+dbase,size:u32(dd+0x10)});
+     }
+     i++;
+ }
  if(!flagged.length)throw "Pohernah 1.0.3: no flagged sections";
  var dyn=DEBUGGER.findSignature("68 B9 79 37 9E",entry,0x160);
  if(!dyn)throw "Pohernah 1.0.3: TEA core not found after self-decrypt";
  DEBUGGER.log("Pohernah 1.0.3 stub ok: oep="+hex(oep)+" flagged="+flagged.length+" mode="+mode+" passes="+passes+" tea="+hex(dyn));
- inAddr=dyn-6;outAddr=dyn+0x51;
+ inAddr=dyn-6;
+ outAddr=dyn+0x51;
  DEBUGGER.setHardwareBreakpoint(inAddr,onBlockIn,1);
 }
 function onBlockIn(){
@@ -137,7 +174,9 @@ function recoverFile() {
         total += length;
     }
     if (total / 8 * passes > 16000000) throw "Pohernah: encrypted workload exceeds bound";
-    ranges.sort(function (a, b) { return a.offset - b.offset; });
+    ranges.sort(function (a, b) {
+        return a.offset - b.offset;
+    });
     for (var j = 0, end = table + count * 40; j < ranges.length; ++j) {
         var range = ranges[j];
         if (range.offset < end) throw "Pohernah: overlapping encrypted sections";

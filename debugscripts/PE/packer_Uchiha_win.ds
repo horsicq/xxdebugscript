@@ -2,7 +2,7 @@
 var outputPath = "", saved = false, originalFile = null;
 
 function getScriptInfo() {
-    return {name: "Uchiha (Windows)", version: "1.1.0"};
+    return { name: "Uchiha (Windows)", version: "1.1.0" };
 }
 
 function getDescription() {

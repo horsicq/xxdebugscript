@@ -2,7 +2,7 @@
 // Author: hors <horsicq@gmail.com>
 
 function getScriptInfo() {
-    return {name: "Compaq SoftPaq Windows self-extractor", version: "1.0"};
+    return { name: "Compaq SoftPaq Windows self-extractor", version: "1.0" };
 }
 
 function getDescription() {

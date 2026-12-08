@@ -16,7 +16,7 @@ var steps = 0, extCount = 0, saved = false;
 
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "ACProtect (Windows PE32)", version: "1.0.0"};
+    return { name: "ACProtect (Windows PE32)", version: "1.0.0" };
 }
 function getDescription() {
     return "Executes an ACProtect .perplex Windows PE32 stub and rebuilds the restored PE image at its original entry.";
@@ -41,8 +41,12 @@ function init() {
     bounded(MAX_IMAGE_SIZE, 0x1000, 0x10000000, "MAX_IMAGE_SIZE");
     if (!PE.isPE() || PE.getMachine() != 0x14c) throw "ACProtect requires an x86 PE32 image";
     if (!PE.isSectionNamePresent(".perplex")) throw "expected an ACProtect PE image (.perplex section missing)";
-    DEBUGGER.onExit(function () { if (!saved) throw "ACProtect target exited before its original entry was rebuilt"; });
-    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+    DEBUGGER.onExit(function () {
+        if (!saved) throw "ACProtect target exited before its original entry was rebuilt";
+    });
+    DEBUGGER.create(function () {
+        DEBUGGER.setEntryPointBreakpoint(atEntry);
+    });
 }
 function atEntry() {
     base = DEBUGGER.imageBase();
@@ -60,7 +64,8 @@ function atEntry() {
             var p = table + i * 40;
             var vs = DEBUGGER.readU32(p + 8), va = DEBUGGER.readU32(p + 12), rs = DEBUGGER.readU32(p + 16);
             var sz = vs > rs ? vs : rs;
-            perplexStart = base + va; perplexEnd = perplexStart + sz;
+            perplexStart = base + va;
+            perplexEnd = perplexStart + sz;
             if (perplexEnd > imageEnd) perplexEnd = imageEnd;
         }
         i++;

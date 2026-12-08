@@ -18,42 +18,87 @@ function getDescription() {
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";ADD_OVERLAY=false;MAX_IMAGE_SIZE=0x90000;MAX_RELOCATIONS=0xffff;MAX_COPY_STEPS=0x1000;';
 }
-function integer(v,low,high,name){if(typeof v!="number" || v%1 || v<low || v>high)throw name+" must be an integer from "+low+" to "+high;}
-function fileValue(at,width){if(at<0 || at>Binary.size()-width)throw "LZEXE metadata exceeds file";var v=0,m=1,i=0;while(i<width){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
+function integer(v,low,high,name) {
+    if(typeof v!="number" || v%1 || v<low || v>high)throw name+" must be an integer from "+low+" to "+high;
+}
+function fileValue(at,width) {
+    if(at<0 || at>Binary.size()-width)throw "LZEXE metadata exceeds file";
+    var v=0,m=1,i=0;
+    while(i<width) {
+        v+=Binary.readU8(at+i)*m;
+        m*=256;
+        i++;
+    }
+    return v;
+}
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");MAX_COPY_STEPS=DEBUGGER.getOption("MAX_COPY_STEPS");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");
+ MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ MAX_COPY_STEPS=DEBUGGER.getOption("MAX_COPY_STEPS");
  if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
  if(typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean")throw "ADD_OVERLAY must be a boolean";
- integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");integer(MAX_RELOCATIONS,0,65535,"MAX_RELOCATIONS");integer(MAX_COPY_STEPS,1,65536,"MAX_COPY_STEPS");
+ integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");
+ integer(MAX_RELOCATIONS,0,65535,"MAX_RELOCATIONS");
+ integer(MAX_COPY_STEPS,1,65536,"MAX_COPY_STEPS");
  if(Binary.size()<64 || (fileValue(0,2)!=0x5a4d && fileValue(0,2)!=0x4d5a) || fileValue(28,4)!=0x31395a4c)throw "expected a supported LZEXE 0.91 DOS MZ image";
- var pages=fileValue(4,2),last=fileValue(2,2);headerBytes=fileValue(8,2)*16;
- declaredSize=(pages-1)*512+(last?last:512);packedCS=fileValue(22,2);packedIP=fileValue(20,2);
+ var pages=fileValue(4,2),last=fileValue(2,2);
+ headerBytes=fileValue(8,2)*16;
+ declaredSize=(pages-1)*512+(last?last:512);
+ packedCS=fileValue(22,2);
+ packedIP=fileValue(20,2);
  if(!pages || last>512 || headerBytes<32 || headerBytes>declaredSize || declaredSize>Binary.size() || fileValue(6,2)!=0 || fileValue(24,2)!=28 || fileValue(26,2)!=0)throw "invalid LZEXE packed DOS header";
  infoAt=headerBytes+packedCS*16;
  if(infoAt>declaredSize-16 || packedIP<14 || packedIP>64)throw "unsupported LZEXE decompressor metadata";
- originalIP=fileValue(infoAt,2);originalCS=fileValue(infoAt+2,2);originalSP=fileValue(infoAt+4,2);originalSS=fileValue(infoAt+6,2);
- var compressed=fileValue(infoAt+8,2);increase=fileValue(infoAt+10,2);copyBytes=fileValue(infoAt+12,2);
+ originalIP=fileValue(infoAt,2);
+ originalCS=fileValue(infoAt+2,2);
+ originalSP=fileValue(infoAt+4,2);
+ originalSS=fileValue(infoAt+6,2);
+ var compressed=fileValue(infoAt+8,2);
+ increase=fileValue(infoAt+10,2);
+ copyBytes=fileValue(infoAt+12,2);
  if(!compressed || compressed>packedCS || copyBytes<64 || copyBytes>65535 || infoAt>declaredSize-copyBytes)throw "invalid LZEXE copy/compressed bounds";
- minAlloc=fileValue(10,2);maxAlloc=fileValue(12,2);
- if(maxAlloc){var extra=increase+Math.floor((copyBytes+15)/16)+9;if(minAlloc<extra || (maxAlloc!=65535 && maxAlloc<extra))throw "LZEXE allocation adjustment underflow";minAlloc-=extra;if(maxAlloc!=65535)maxAlloc-=extra;}
+ minAlloc=fileValue(10,2);
+ maxAlloc=fileValue(12,2);
+ if(maxAlloc) {
+     var extra=increase+Math.floor((copyBytes+15)/16)+9;
+     if(minAlloc<extra || (maxAlloc!=65535 && maxAlloc<extra))throw "LZEXE allocation adjustment underflow";
+     minAlloc-=extra;
+     if(maxAlloc!=65535)maxAlloc-=extra;
+ }
  if(maxAlloc<minAlloc)throw "invalid LZEXE original DOS allocation";
- DEBUGGER.onExit(targetExit);DEBUGGER.create(created);
+ DEBUGGER.onExit(targetExit);
+ DEBUGGER.create(created);
 }
-function created(){DEBUGGER.setEntryPointBreakpoint(packedEntry);}
-function targetExit(){if(!saved)throw "LZEXE target exited before original image capture";}
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(packedEntry);
+}
+function targetExit() {
+    if(!saved)throw "LZEXE target exited before original image capture";
+}
 function packedEntry(){
- psp=DEBUGGER.reg("ds")&65535;loadSegment=(psp+16)&65535;loadBase=loadSegment*16;initialCS=DEBUGGER.reg("cs")&65535;
+ psp=DEBUGGER.reg("ds")&65535;
+ loadSegment=(psp+16)&65535;
+ loadBase=loadSegment*16;
+ initialCS=DEBUGGER.reg("cs")&65535;
  if(DEBUGGER.reg("es")!=psp || initialCS!=(loadSegment+packedCS)%65536 || DEBUGGER.ip()!=initialCS*16+packedIP)throw "unsupported LZEXE entry mapping";
  var copy=DEBUGGER.findSignature("FD F3 A4 53 B8 ?? ?? 50 CB",DEBUGGER.ip(),64);
  if(copy==null)throw "unsupported LZEXE decoder-copy prelude";
- returnOffset=DEBUGGER.readU16(copy+5);copiedCS=(initialCS+increase)%65536;copied=copiedCS*16;
+ returnOffset=DEBUGGER.readU16(copy+5);
+ copiedCS=(initialCS+increase)%65536;
+ copied=copiedCS*16;
  if(copied<=loadBase || copied+copyBytes>0xa0000 || returnOffset>=copyBytes)throw "LZEXE copied decoder exceeds conventional memory";
- DEBUGGER.clearRelocations();DEBUGGER.onStep(copyStep);DEBUGGER.step();
+ DEBUGGER.clearRelocations();
+ DEBUGGER.onStep(copyStep);
+ DEBUGGER.step();
 }
 function copyStep(){
  if(++copySteps>MAX_COPY_STEPS)throw "LZEXE decoder copy exceeded MAX_COPY_STEPS";
- if((DEBUGGER.reg("cs")&65535)==initialCS){DEBUGGER.step();return;}
+ if((DEBUGGER.reg("cs")&65535)==initialCS) {
+     DEBUGGER.step();
+     return;
+ }
  DEBUGGER.onStep(null);
  if(DEBUGGER.reg("cs")!=copiedCS || DEBUGGER.ip()!=copied+returnOffset)throw "LZEXE copied-decoder entry mismatch";
  var post=DEBUGGER.findSignature("0E 1F BE ?? ?? 5B 83 C3 10 89 DA 31 FF",copied,copyBytes);
@@ -61,46 +106,68 @@ function copyStep(){
  if(post==null || tail==null || post>=tail)throw "unsupported LZEXE relocation/final-transfer postamble";
  relocationOffset=DEBUGGER.readU16(post+3);
  if(relocationOffset<tail-copied || relocationOffset>copyBytes-3)throw "invalid LZEXE relocation stream offset";
- DEBUGGER.setHardwareBreakpoint(post,captureRelocations,1);DEBUGGER.setHardwareBreakpoint(tail,afterRelocations,1);
+ DEBUGGER.setHardwareBreakpoint(post,captureRelocations,1);
+ DEBUGGER.setHardwareBreakpoint(tail,afterRelocations,1);
 }
 function captureRelocations(){
  imageSize=(DEBUGGER.reg("es")&65535)*16+(DEBUGGER.reg("di")&65535)-loadBase;
  if(imageSize<1 || imageSize>MAX_IMAGE_SIZE || loadBase+imageSize>copied)throw "invalid LZEXE decompressed image size";
- snapshot=DEBUGGER.dump(loadBase,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot LZEXE original module";
+ snapshot=DEBUGGER.dump(loadBase,imageSize);
+ if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot LZEXE original module";
  var cursor=relocationOffset,position=0;
  while(true){
   if(cursor>=copyBytes)throw "truncated LZEXE relocation span";
-  var span=DEBUGGER.readU8(copied+cursor);cursor++;
+  var span=DEBUGGER.readU8(copied+cursor);
+  cursor++;
   if(!span){
    if(cursor>copyBytes-2)throw "truncated LZEXE extended relocation span";
-   span=DEBUGGER.readU16(copied+cursor);cursor+=2;
-   if(!span){position+=0xfff0;if(position>MAX_IMAGE_SIZE)throw "LZEXE relocation segment gap exceeds image bound";continue;}
+   span=DEBUGGER.readU16(copied+cursor);
+   cursor+=2;
+   if(!span) {
+       position+=0xfff0;
+       if(position>MAX_IMAGE_SIZE)throw "LZEXE relocation segment gap exceeds image bound";
+       continue;
+   }
    if(span==1)break;
   }
   position+=span;
   if(position>imageSize-2 || sites.length>=MAX_RELOCATIONS || (sites.length && position<sites[sites.length-1]+2))throw "invalid/overlapping/excessive LZEXE SEG16 relocation";
-  sites.push(position);words.push(snapshot.read(position,2));DEBUGGER.addRelocation(position,16);
+  sites.push(position);
+  words.push(snapshot.read(position,2));
+  DEBUGGER.addRelocation(position,16);
  }
  if(cursor!=copyBytes || DEBUGGER.relocationCount()!=sites.length)throw "LZEXE relocation stream does not end at its declared boundary";
- DEBUGGER.setRelocationsComplete();ready=true;DEBUGGER.log("LZEXE captured all "+sites.length+" DOS segment relocations");
+ DEBUGGER.setRelocationsComplete();
+ ready=true;
+ DEBUGGER.log("LZEXE captured all "+sites.length+" DOS segment relocations");
 }
 function verifyImage(){
- var live=DEBUGGER.dump(loadBase,imageSize);if(live==null || live.size()!=imageSize)throw "cannot verify LZEXE original module";
+ var live=DEBUGGER.dump(loadBase,imageSize);
+ if(live==null || live.size()!=imageSize)throw "cannot verify LZEXE original module";
  var at=0,rel=0;
- while(at<imageSize){while(rel<sites.length && at>=sites[rel]+2)rel++;var expected=snapshot.read(at,1);
-  if(rel<sites.length && at>=sites[rel]){var word=(words[rel]+loadSegment)%65536;expected=at==sites[rel]?word%256:word>>8;}
-  if(live.read(at,1)!=expected)throw "LZEXE payload changed outside expected segment fixups";at++;
+ while(at<imageSize){while(rel<sites.length && at>=sites[rel]+2)rel++;
+ var expected=snapshot.read(at,1);
+  if(rel<sites.length && at>=sites[rel]) {
+      var word=(words[rel]+loadSegment)%65536;
+      expected=at==sites[rel]?word%256:word>>8;
+  }
+  if(live.read(at,1)!=expected)throw "LZEXE payload changed outside expected segment fixups";
+  at++;
  }
 }
 function afterRelocations(){
  if(!ready || (DEBUGGER.reg("bx")&65535)!=loadSegment)throw "LZEXE relocation base/count mismatch";
- verifyImage();originalEntry=((loadSegment+originalCS)%65536)*16+originalIP;
+ verifyImage();
+ originalEntry=((loadSegment+originalCS)%65536)*16+originalIP;
  if(originalEntry<loadBase || originalEntry>=loadBase+imageSize)throw "LZEXE original entry exceeds module";
  DEBUGGER.setHardwareBreakpoint(originalEntry,saveOriginal,1);
 }
 function saveOriginal(){
  if(!ready || DEBUGGER.ip()!=originalEntry || DEBUGGER.reg("cs")!=(loadSegment+originalCS)%65536 || DEBUGGER.reg("ss")!=(loadSegment+originalSS)%65536 || (DEBUGGER.reg("sp")&65535)!=originalSP || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp)throw "LZEXE restored entry/stack/PSP mismatch";
- verifyImage();var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);
+ verifyImage();
+ var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);
  if(output==null || !output.save(OUTFILE))throw "cannot save rebuilt LZEXE original module";
- saved=true;DEBUGGER.log("LZEXE wrote "+OUTFILE+" ("+imageSize+" module bytes), OEP="+hex(DEBUGGER.ip()));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("LZEXE wrote "+OUTFILE+" ("+imageSize+" module bytes), OEP="+hex(DEBUGGER.ip()));
+ DEBUGGER.stop();
 }

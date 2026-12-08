@@ -8,7 +8,7 @@ var sections = [];
 var stubStart = 0, stubEnd = 0, rebuilt = false;
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "ASDPack (Windows)", version: "1.0.0"};
+    return { name: "ASDPack (Windows)", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -21,7 +21,11 @@ function getDefaultOptions() {
 function fileValue(offset, width) {
     if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
     var value = 0, factor = 1, i = 0;
-    while (i < width) { value += Binary.readU8(offset+i)*factor; factor *= 256; i++; }
+    while (i < width) {
+        value += Binary.readU8(offset+i)*factor;
+        factor *= 256;
+        i++;
+    }
     return value;
 }
 function bounded(value, low, high, name) {
@@ -46,7 +50,8 @@ function init() {
     var size = fileValue(opt+56,4), table = opt+optSize;
     if (!base || size < 0x1000 || size > MAX_IMAGE_SIZE || base+size > 0x100000000 || table > Binary.size()-count*40)
         throw "invalid PE image or section bounds";
-    imageEnd = base+size; entry = base+fileValue(opt+16,4);
+    imageEnd = base+size;
+    entry = base+fileValue(opt+16,4);
     if (entry < base || entry >= imageEnd) throw "entry exceeds the PE image";
     var i = 0;
     while (i < count) {
@@ -58,18 +63,25 @@ function init() {
         if (size) sections.push({start:base+rva,end:base+rva+size});
         i++;
     }
-    DEBUGGER.onExit(function(){if(!rebuilt)throw "ASDPack exited before its final transfer";});
+    DEBUGGER.onExit(function() {
+        if(!rebuilt)throw "ASDPack exited before its final transfer";
+    });
     DEBUGGER.create(prepareLoader);
 }
 function sectionAt(address) {
     var i = 0;
-    while (i < sections.length) { if (address >= sections[i].start && address < sections[i].end) return sections[i]; i++; }
+    while (i < sections.length) {
+        if (address >= sections[i].start && address < sections[i].end) return sections[i];
+        i++;
+    }
     return null;
 }
 
 var tlsMode = false, tlsCallback = 0, tlsSeen = false, originalTls = 0;
 var transfer = 0, originalEntry = 0, tlsDirectoryField = 0, tlsComplete = 0;
-function signed32(value) { return value >= 0x80000000 ? value-0x100000000 : value; }
+function signed32(value) {
+    return value >= 0x80000000 ? value-0x100000000 : value;
+}
 function fileRva(rva,width) {
     var nt = fileValue(60,4), opt = nt+24, table = opt+fileValue(nt+20,2), count = fileValue(nt+6,2), i = 0;
     if (rva < fileValue(opt+60,4)) return fileValue(rva,width);
@@ -100,7 +112,8 @@ function prepareLoader() {
         var context = tlsCallback+10-DEBUGGER.readU32(target+3);
         var section = sectionAt(tlsCallback);
         if (section == null || target < section.start || target >= section.end) throw "ASDPack TLS loader exceeds its section";
-        stubStart = section.start; stubEnd = section.end;
+        stubStart = section.start;
+        stubEnd = section.end;
         var signature = "8B B3 ?? ?? ?? ?? 03 B3 ?? ?? ?? ?? 8B 76 0C AD";
         var at = DEBUGGER.findSignature(signature,target,stubEnd-target);
         if (!at || DEBUGGER.findSignature(signature,at+1,stubEnd-at-1)) throw "missing or ambiguous ASDPack original TLS metadata";
@@ -132,7 +145,8 @@ function atEntry() {
         throw "unsupported ASDPack 2.0 entry loader";
     var section = sectionAt(entry);
     if (section == null) throw "ASDPack entry is outside its loader section";
-    stubStart = section.start; stubEnd = section.end;
+    stubStart = section.start;
+    stubEnd = section.end;
     var signature = "5B 5F 5E 50 C3";
     var at = DEBUGGER.findSignature(signature,entry,stubEnd-entry);
     if (!at || DEBUGGER.findSignature(signature,at+1,stubEnd-at-1)) throw "missing or ambiguous ASDPack final return";

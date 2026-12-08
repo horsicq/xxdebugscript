@@ -27,7 +27,7 @@ var sectionTableAddr = 0, sectionCount = 0;
 var UPX_PASSWORD = "";
 
 function getScriptInfo() {
-    return { name:  "UPX (Windows)", version: "1.6.0"};
+    return { name: "UPX (Windows)", version: "1.6.0" };
 }
 
 function getDescription() {
@@ -52,10 +52,22 @@ function init() {
         throw "MAX_STREAM_BYTES must be an integer from 1 to 16777216";
     if (!PE.isPE()) throw "expected a Windows PE image";
     machine = PE.getMachine();
-    if (machine == 0x14c) { family = "x86"; wordSize = 4; }
-    else if (machine == 0x8664) { family = "x86"; wordSize = 8; }
-    else if (machine == 0x1c0 || machine == 0x1c2) { family = "arm32"; wordSize = 4; }
-    else if (machine == 0xaa64) { family = "arm64"; wordSize = 8; }
+    if (machine == 0x14c) {
+        family = "x86";
+        wordSize = 4;
+    }
+    else if (machine == 0x8664) {
+        family = "x86";
+        wordSize = 8;
+    }
+    else if (machine == 0x1c0 || machine == 0x1c2) {
+        family = "arm32";
+        wordSize = 4;
+    }
+    else if (machine == 0xaa64) {
+        family = "arm64";
+        wordSize = 8;
+    }
     else throw "unsupported Windows PE machine " + hex(machine);
     // Section names are unreliable: scramblers rename UPX0/UPX1 (aUSv0.5,
     // JeyJey, UPX Lock, ...). Genuineness is enforced by the stub signatures
@@ -65,7 +77,9 @@ function init() {
 
 function created() {
     DEBUGGER.setEntryPointBreakpoint(atEntry);
-    DEBUGGER.onExit(function () { if (!saved) throw "UPX stub never reached its final transfer"; });
+    DEBUGGER.onExit(function () {
+        if (!saved) throw "UPX stub never reached its final transfer";
+    });
 }
 
 function needImage(address, size) {
@@ -145,7 +159,10 @@ function atEntry() {
             while (vi < sectionCount) {
                 var vsize = imageU32(sectionTableAddr + vi * 40 + 8);
                 var rsize = imageU32(sectionTableAddr + vi * 40 + 16);
-                if (rsize == 0 && vsize > 0) { virtualOnly = true; break; }
+                if (rsize == 0 && vsize > 0) {
+                    virtualOnly = true;
+                    break;
+                }
                 vi++;
             }
             if (!virtualOnly) {
@@ -260,7 +277,6 @@ function locateX64WithoutRelocations() {
     return false;
 }
 
-
 // UPX Lock 1.0 wraps UPX in an encrypted delta-loader: pushad; call $+5;
 // pop ebp; sub ebp, image_base delta; pushad; call the decryptor chain;
 // popad, then encrypted bytes until the classic stub is rebuilt and jumps
@@ -296,7 +312,10 @@ function tryUpxLock() {
 // the UPX Lock path: first execution there after decryption is the OEP.
 function upxPasswordHook(call) {
     var pw = UPX_PASSWORD, i = 0;
-    while (i < pw.length) { DEBUGGER.writeU8(call.args[2] + i, pw.charCodeAt(i) & 0xff); i++; }
+    while (i < pw.length) {
+        DEBUGGER.writeU8(call.args[2] + i, pw.charCodeAt(i) & 0xff);
+        i++;
+    }
     DEBUGGER.writeU8(call.args[2] + pw.length, 0);
     DEBUGGER.log("password-dialog UPX: supplied scripted password '" + pw + "'");
     return pw.length;
@@ -307,7 +326,10 @@ function upxPasswordHook(call) {
 // buffer at ebp-0x60), and answer IDOK.
 function upxDialogHook(call) {
     var pw = UPX_PASSWORD, ebp = DEBUGGER.reg("ebp"), i = 0;
-    while (i < pw.length) { DEBUGGER.writeU8(ebp - 0x60 + i, pw.charCodeAt(i) & 0xff); i++; }
+    while (i < pw.length) {
+        DEBUGGER.writeU8(ebp - 0x60 + i, pw.charCodeAt(i) & 0xff);
+        i++;
+    }
     DEBUGGER.writeU8(ebp - 0x60 + pw.length, 0);
     DEBUGGER.log("password-dialog UPX: dialog bypassed with scripted password '" + pw + "'");
     return 1;
@@ -350,7 +372,10 @@ function loaderHostNote() {
         if (!nameRva) break;
         var name = "";
         var p = base + nameRva;
-        while (imageU8(p)) { name += String.fromCharCode(imageU8(p)); p++; }
+        while (imageU8(p)) {
+            name += String.fromCharCode(imageU8(p));
+            p++;
+        }
         var lower = name.toLowerCase();
         var known = ["kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "gdi32.dll",
                      "advapi32.dll", "shell32.dll", "shlwapi.dll", "ole32.dll", "oleaut32.dll",
@@ -361,7 +386,13 @@ function loaderHostNote() {
                      "mfc42.dll", "mfc42u.dll", "oledlg.dll", "winspool.drv", "dwmapi.dll"];
         var isKnown = false;
         var k = 0;
-        while (k < known.length) { if (lower == known[k]) { isKnown = true; break; } k++; }
+        while (k < known.length) {
+            if (lower == known[k]) {
+                isKnown = true;
+                break;
+            }
+            k++;
+        }
         if (!isKnown) return name;
         at += 20;
     }
@@ -754,30 +785,43 @@ function saveUnpacked() {
 // Capture before PETLSC invokes the restored application's TLS callbacks.
 var tlsWrapperDirectory=0, tlsWrapperHandler=0, tlsOriginalCallbacks=0;
 var tlsReadyAddress=0, tlsDirectoryField=0, tlsRestored=false;
-function tlsPointer(address){needImage(address,wordSize);return wordSize==8?DEBUGGER.readU64(address):DEBUGGER.readU32(address);}
-function tlsSigned(value){return value>=0x80000000?value-0x100000000:value;}
+function tlsPointer(address) {
+    needImage(address,wordSize);
+    return wordSize==8?DEBUGGER.readU64(address):DEBUGGER.readU32(address);
+}
+function tlsSigned(value) {
+    return value>=0x80000000?value-0x100000000:value;
+}
 function prepareDllTls(){
  if(!mainIsDLL || family!="x86")return;
  var optional=base+imageU32(base+0x3c)+24, directories=optional+(wordSize==8?112:96);
- tlsDirectoryField=directories+72;needImage(tlsDirectoryField,8);
- var rva=imageU32(tlsDirectoryField);if(!rva)return;
- tlsWrapperDirectory=base+rva;needImage(tlsWrapperDirectory,wordSize==8?40:24);
- var callbacks=tlsPointer(tlsWrapperDirectory+3*wordSize);if(!callbacks)return;
- tlsWrapperHandler=tlsPointer(callbacks);if(!tlsWrapperHandler)return;
+ tlsDirectoryField=directories+72;
+ needImage(tlsDirectoryField,8);
+ var rva=imageU32(tlsDirectoryField);
+ if(!rva)return;
+ tlsWrapperDirectory=base+rva;
+ needImage(tlsWrapperDirectory,wordSize==8?40:24);
+ var callbacks=tlsPointer(tlsWrapperDirectory+3*wordSize);
+ if(!callbacks)return;
+ tlsWrapperHandler=tlsPointer(callbacks);
+ if(!tlsWrapperHandler)return;
  if(tlsPointer(callbacks+wordSize))throw "unsupported UPX TLS wrapper callback list";
  var pattern=wordSize==4?
   "8D 9E ?? ?? ?? ?? 8D BB ?? ?? ?? ?? 57 31 C0 AA 59 49 50 6A 01 53 FF D1":
   "C6 05 ?? ?? ?? ?? FC 48 8D 8E ?? ?? ?? ?? 6A 01 5A 4D 31 C0 50 E8";
- var at=findStub(pattern);if(at==null)throw "unsupported UPX DLL TLS dispatch";
+ var at=findStub(pattern);
+ if(at==null)throw "unsupported UPX DLL TLS dispatch";
  if(DEBUGGER.findSignature(pattern,at+1,stubEnd-at-1)!=null)throw "ambiguous UPX DLL TLS dispatch";
  var handler;
  if(wordSize==4){
-  handler=base+imageU32(at+8)-1;tlsReadyAddress=at+22;
+  handler=base+imageU32(at+8)-1;
+  tlsReadyAddress=at+22;
   if(handler!=tlsWrapperHandler || imageU8(handler)!=0xeb || imageU8(handler+2)!=0x56 || imageU8(handler+3)!=0xbe || imageU8(handler+8)!=0xfc)
    throw "unsupported UPX x86 TLS callback router";
   tlsOriginalCallbacks=imageU32(handler+4);
  }else{
-  handler=at+7+tlsSigned(imageU32(at+2));tlsReadyAddress=at+21;
+  handler=at+7+tlsSigned(imageU32(at+2));
+  tlsReadyAddress=at+21;
   if(handler!=tlsWrapperHandler || imageU8(handler)!=0xc3 || imageU8(handler+1)!=0x56 || imageU8(handler+2)!=0x48 || imageU8(handler+3)!=0x8d || imageU8(handler+4)!=0x35)
    throw "unsupported UPX x64 TLS callback router";
   tlsOriginalCallbacks=handler+9+tlsSigned(imageU32(handler+5));
@@ -796,13 +840,19 @@ function tlsHeaderCandidate(header,expectedEntry){
  var relativeStream=streamAddress-normalizedBase, record=info;
  if(imageU32(record)!=relativeStream)record+=8;
  if(record>stubStart-11 || imageU32(record)!=relativeStream)return null;
- var flags=imageU8(record+4);if(flags>6 || flags%2)return null;
+ var flags=imageU8(record+4);
+ if(flags>6 || flags%2)return null;
  var relativeHeader=header-normalizedBase, footer=0;
  if(imageU32(record+5)==relativeHeader)footer=record+5;
- if(imageU32(record+7)==relativeHeader){if(footer)return null;footer=record+7;}
+ if(imageU32(record+7)==relativeHeader) {
+     if(footer)return null;
+     footer=record+7;
+ }
  if(!footer)return null;
  var rva=imageU32(directories+72), amount=imageU32(directories+76), required=wordSize==8?40:24;
- if(!rva){if(amount)return null;}
+ if(!rva) {
+     if(amount)return null;
+ }
  else if(rva>originalSize-required || (amount && amount<required) || amount>originalSize-rva)return null;
  return {rva:rva,size:amount,imageSize:originalSize,entryRva:imageU32(optional+16)};
 }
@@ -812,14 +862,19 @@ function readOriginalDllHeader(){
  var expected=dllEntrylessReturn?0:transferAddress+5+tlsSigned(imageU32(transferAddress+1));
  var cursor=streamAddress+streamCursor, metadata=null, found=0, attempts=0;
  while(cursor<stubStart-4){
-  var at=DEBUGGER.findSignature("50 45 00 00",cursor,stubStart-cursor);if(at==null)break;
+  var at=DEBUGGER.findSignature("50 45 00 00",cursor,stubStart-cursor);
+  if(at==null)break;
   if(++attempts>64)throw "too many UPX original-header candidates";
   var candidate=tlsHeaderCandidate(at,expected);
-  if(candidate!=null){metadata=candidate;found++;}
+  if(candidate!=null) {
+      metadata=candidate;
+      found++;
+  }
   cursor=at+4;
  }
  if(found!=1)throw "UPX original TLS header is absent or ambiguous";
- retainedDllHeader=metadata;return metadata;
+ retainedDllHeader=metadata;
+ return metadata;
 }
 function restoreDllTls(){
  if(!tlsWrapperDirectory || tlsRestored)return;
@@ -834,16 +889,20 @@ function restoreDllTls(){
   throw "UPX original TLS directory disagrees with wrapper metadata";
  if(tlsOriginalCallbacks && callbacks!=tlsOriginalCallbacks)throw "UPX original TLS callback address disagrees with router";
  if(callbacks){
-  var i=0;while(true){
+  var i=0;
+  while(true){
    if(i>64)throw "UPX original TLS callback list exceeds the supported limit";
    if(callbacks+i*wordSize>base+metadata.imageSize-wordSize)throw "UPX original TLS callback list exceeds the image";
-   var callback=tlsPointer(callbacks+i*wordSize);if(!callback)break;
+   var callback=tlsPointer(callbacks+i*wordSize);
+   if(!callback)break;
    if(!tlsOriginalCallbacks || callback<base || callback>=base+metadata.imageSize)throw "invalid UPX original TLS callback target";
    i++;
   }
  }
  if(imageU32(tlsDirectoryField)!=tlsWrapperDirectory-base)throw "UPX changed its advertised TLS directory unexpectedly";
- DEBUGGER.writeU32(tlsDirectoryField,metadata.rva);DEBUGGER.writeU32(tlsDirectoryField+4,metadata.size);tlsRestored=true;
+ DEBUGGER.writeU32(tlsDirectoryField,metadata.rva);
+ DEBUGGER.writeU32(tlsDirectoryField+4,metadata.size);
+ tlsRestored=true;
  DEBUGGER.log("restored original UPX DLL TLS metadata before application initialization");
 }
 function atDllTlsReady(){

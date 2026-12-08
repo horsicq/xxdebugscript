@@ -26,7 +26,7 @@ var SIG = "50 52 E8 ?? ?? ?? ?? 55 53 51 52 48 01 FE 56";
 var SCAN_SIZE = 0x1000;
 
 function getScriptInfo() {
-    return { name:  "UPX Linux ELF64 (test)", version: "1.0.0"};
+    return { name: "UPX Linux ELF64 (test)", version: "1.0.0" };
 }
 
 function getDescription() {

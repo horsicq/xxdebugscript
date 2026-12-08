@@ -5,7 +5,7 @@
  * CAPTIONS can supply additional titles for custom dialogs or legacy pages.
  */
 function getScriptInfo() {
-    return { name:  "Inno Setup Wizard", version: "2.3.0"};
+    return { name: "Inno Setup Wizard", version: "2.3.0" };
 }
 
 function getDescription() {
@@ -31,7 +31,9 @@ function readFinishChecklist(value) {
     if (!config || typeof config !== "object" || !Array.isArray(config.rows) ||
         !integer(config.rowHeight, 1) || !integer(config.checkboxX, 0))
         throw "FINISH_CHECKLIST requires rows, a positive rowHeight, and a nonnegative checkboxX";
-    if (config.rows.some(function (row, index) { return !integer(row, 0) || config.rows.indexOf(row) !== index; }))
+    if (config.rows.some(function (row, index) {
+        return !integer(row, 0) || config.rows.indexOf(row) !== index;
+    }))
         throw "FINISH_CHECKLIST rows must be unique nonnegative integers";
     return config;
 }
@@ -152,7 +154,9 @@ function navigationButton(scope, wizard) {
     });
     if (buttons.length !== 3 || buttons[0].y !== buttons[1].y || buttons[0].y !== buttons[2].y)
         return null;
-    buttons.sort(function (a, b) { return a.x - b.x; });
+    buttons.sort(function (a, b) {
+        return a.x - b.x;
+    });
     return buttons[0].x < buttons[1].x && buttons[1].x < buttons[2].x ? buttons[1] : null;
 }
 
@@ -161,10 +165,14 @@ function isLanguageDialog(object) {
 }
 
 function orderedRadios(scope) {
-    var radios = scope.filter(function (object) { return active(object) && isRadio(object); });
+    var radios = scope.filter(function (object) {
+        return active(object) && isRadio(object);
+    });
     if (radios.length !== 2 || radios[0].parentUuid !== radios[1].parentUuid || radios[0].y === radios[1].y)
         return [];
-    return radios.sort(function (a, b) { return a.y - b.y; });
+    return radios.sort(function (a, b) {
+        return a.y - b.y;
+    });
 }
 
 function hasActiveClass(scope, names) {
@@ -233,7 +241,9 @@ function init() {
             return true;
         }
         var byId = {}, wizard = null, dialog = null, installForm = null;
-        objects.forEach(function (object) { byId[object.uuid] = object; });
+        objects.forEach(function (object) {
+            byId[object.uuid] = object;
+        });
         objects.forEach(function (object) {
             if (!active(object) || (object.role !== "window" && object.role !== "dialog")) return;
             var title = normalize(object.title);
@@ -248,12 +258,18 @@ function init() {
             }
         });
         function descendants(root) {
-            return objects.filter(function (object) { return childOf(object, root, byId, objects.length); });
+            return objects.filter(function (object) {
+                return childOf(object, root, byId, objects.length);
+            });
         }
         if (dialog) {
             var caption = normalize(dialog.title), controls = descendants(dialog);
-            var message = controls.filter(function (object) { return visible(object) && isHeading(object); })
-                .map(function (object) { return object.title; }).join(" ").replace(/\s+/g, " ").trim();
+            var message = controls.filter(function (object) {
+                return visible(object) && isHeading(object);
+            })
+                .map(function (object) {
+                    return object.title;
+                }).join(" ").replace(/\s+/g, " ").trim();
             if (!installing && (isLanguageDialog(dialog) || captions.language.indexOf(caption) >= 0)) {
                 var ok = findControl(controls, captions.ok, isButton);
                 if (!ok && isLanguageDialog(dialog)) {
@@ -267,7 +283,9 @@ function init() {
             }
             if (!wizard && !installing && captions.setup.indexOf(caption) >= 0) {
                 var body = normalize(message);
-                function appears(text) { return body.indexOf(text) >= 0; }
+                function appears(text) {
+                    return body.indexOf(text) >= 0;
+                }
                 var confirmation = captions.confirmIntro.some(appears) && captions.confirm.some(appears);
                 if (confirmation && findControl(controls, captions.no, isButton)) {
                     var yes = findControl(controls, captions.yes, isButton);

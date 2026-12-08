@@ -1,6 +1,6 @@
 // Author: BJNFNE <bjnfne@web.de>
 function getScriptInfo() {
-    return {name: "QingQiz (Windows)", version: "1.0.0"};
+    return { name: "QingQiz (Windows)", version: "1.0.0" };
 }
 
 function getDescription() {

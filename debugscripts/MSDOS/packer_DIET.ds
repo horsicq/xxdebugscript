@@ -14,7 +14,7 @@ var RESTORE = "5D 0E 1F 01 2E ?? ?? 01 2E ?? ?? EB 00 B9 ?? ?? E3 1C BE ?? ?? AD
 
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "DIET (MS-DOS EXE)", version:  "1.0.0" };
+    return { name: "DIET (MS-DOS EXE)", version: "1.0.0" };
 }
 function getDescription() {
     return "Execute the supported DIET 1.45f decoder and save its restored EXE program at the original entry.";
@@ -26,7 +26,11 @@ function getDefaultOptions() {
 function fileValue(at, width) {
     if (at < 0 || at % 1 || width < 1 || at > Binary.size() - width) throw "DIET input metadata exceeds file bounds";
     var value = 0, multiplier = 1, i = 0;
-    while (i < width) { value += Binary.readU8(at + i) * multiplier; multiplier *= 256; i++; }
+    while (i < width) {
+        value += Binary.readU8(at + i) * multiplier;
+        multiplier *= 256;
+        i++;
+    }
     return value;
 }
 function requireInteger(v, low, high, name) {
@@ -34,11 +38,15 @@ function requireInteger(v, low, high, name) {
 }
 function requireFile(at, bytes) {
     var i = 0;
-    while (i < bytes.length) { if (fileValue(at + i, 1) != bytes[i]) throw "unsupported DIET 1.45f loader layout"; i++; }
+    while (i < bytes.length) {
+        if (fileValue(at + i, 1) != bytes[i]) throw "unsupported DIET 1.45f loader layout";
+        i++;
+    }
 }
 // Start the target-specific workflow.
 function init() {
-    OUTFILE = DEBUGGER.getOption("OUTFILE"); MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
     MAX_RELOCATIONS = DEBUGGER.getOption("MAX_RELOCATIONS");
     if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
     requireInteger(MAX_IMAGE_SIZE, 1, 0x90000, "MAX_IMAGE_SIZE");
@@ -57,11 +65,15 @@ function init() {
     requireFile(0x4d, [0x8e,0xdb,0x8e,0xc0,0x33,0xf6,0x33,0xff,0xb9,8,0,0xf3,0xa5,0x4b,0x48,0x4a,0x79,0xee,0x8e,0xc3,0x8e,0xd8,0xbe,0x67,0,0xad,0x8b,0xe8,0xb2,0x10,0xcb]);
     var size = fileValue(0x3a, 2) * 16;
     if (!size || size > MAX_IMAGE_SIZE + 15) throw "DIET restored-image size exceeds MAX_IMAGE_SIZE";
-    DEBUGGER.onExit(exited); DEBUGGER.create(created);
+    DEBUGGER.onExit(exited);
+    DEBUGGER.create(created);
 }
-function created() { DEBUGGER.setEntryPointBreakpoint(packedEntry); }
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(packedEntry);
+}
 function packedEntry() {
-    loadSegment = DEBUGGER.reg("cs"); loadBase = loadSegment * 16;
+    loadSegment = DEBUGGER.reg("cs");
+    loadBase = loadSegment * 16;
     decoderBase = loadBase + fileValue(0x3a, 2) * 16;
     if (DEBUGGER.ip() != loadBase || DEBUGGER.reg("ds") != loadSegment - 16 ||
         DEBUGGER.reg("es") != loadSegment - 16 || decoderBase + 0x10000 > 0x100000)
@@ -91,7 +103,8 @@ function decoded() {
     var last = DEBUGGER.readU16(decoderBase + 2) & 0x1ff;
     var pages = DEBUGGER.readU16(decoderBase + 4);
     var hdr = DEBUGGER.readU16(decoderBase + 8) * 16;
-    minAlloc = DEBUGGER.readU16(decoderBase + 0x0a); maxAlloc = DEBUGGER.readU16(decoderBase + 0x0c);
+    minAlloc = DEBUGGER.readU16(decoderBase + 0x0a);
+    maxAlloc = DEBUGGER.readU16(decoderBase + 0x0c);
     if (!pages || hdr < 0x1c || minAlloc > maxAlloc || count != DEBUGGER.readU16(decoderBase + 6) ||
         originalSS != DEBUGGER.readU16(decoderBase + 0x0e) || originalSP != DEBUGGER.readU16(decoderBase + 0x10) ||
         originalIP != DEBUGGER.readU16(decoderBase + 0x14) || originalCS != DEBUGGER.readU16(decoderBase + 0x16))
@@ -107,11 +120,13 @@ function decoded() {
     var segment = -1, offset = 0, i = 0;
     while (i < count) {
         if (decoderBase + cursor > streamEnd - 2) throw "truncated DIET relocation stream";
-        var word = DEBUGGER.readU16(decoderBase + cursor); cursor += 2;
+        var word = DEBUGGER.readU16(decoderBase + cursor);
+        cursor += 2;
         if (word < 0x8000) {
             segment = word;
             if (decoderBase + cursor > streamEnd - 2) throw "truncated DIET absolute relocation";
-            offset = DEBUGGER.readU16(decoderBase + cursor); cursor += 2;
+            offset = DEBUGGER.readU16(decoderBase + cursor);
+            cursor += 2;
         } else {
             if (segment < 0) throw "DIET relocation delta precedes an absolute location";
             var delta = word & 0x7fff;
@@ -125,7 +140,9 @@ function decoded() {
             if (rva >= sites[j] - 1 && rva <= sites[j] + 1) throw "duplicate or overlapping DIET relocation";
             j++;
         }
-        sites.push(rva); DEBUGGER.addRelocation(rva, 16); i++;
+        sites.push(rva);
+        DEBUGGER.addRelocation(rva, 16);
+        i++;
     }
     DEBUGGER.setRelocationsComplete();
     var cs = (loadSegment + originalCS) % 0x10000;
@@ -148,7 +165,10 @@ function restoredEntry() {
     }
     var output = DEBUGGER.dumpAndRebuildAsMZ(loadSegment, imageSize, minAlloc, maxAlloc);
     if (output == null || !output.save(OUTFILE)) throw "cannot save complete DIET restored output";
-    saved = true; DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", relocations=" + sites.length + ", OEP=" + hex(DEBUGGER.ip()));
+    saved = true;
+    DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", relocations=" + sites.length + ", OEP=" + hex(DEBUGGER.ip()));
     DEBUGGER.stop();
 }
-function exited() { if (!saved) throw "DIET target exited before restoring its original program"; }
+function exited() {
+    if (!saved) throw "DIET target exited before restoring its original program";
+}

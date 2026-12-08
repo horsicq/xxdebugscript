@@ -86,6 +86,10 @@ function observeProject() {
 
 function init() {
     verifyCarrier();
-    DEBUGGER.onExit(function () { throw "The guest exited before writing its Eschalon setup project"; });
-    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(observeProject); });
+    DEBUGGER.onExit(function () {
+        throw "The guest exited before writing its Eschalon setup project";
+    });
+    DEBUGGER.create(function () {
+        DEBUGGER.setEntryPointBreakpoint(observeProject);
+    });
 }

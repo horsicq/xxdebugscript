@@ -2,7 +2,7 @@
 var outputPath = "", saved = false;
 
 function getScriptInfo() {
-    return {name: "xor-packer (Windows)", version: "1.0.0"};
+    return { name: "xor-packer (Windows)", version: "1.0.0" };
 }
 
 function getDescription() {

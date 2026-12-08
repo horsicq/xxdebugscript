@@ -22,7 +22,7 @@ var SIG = "50 E8 ?? ?? ?? ?? 60 8B 74 24 24 8B 7C 24 2C 83 CD FF";
 var SCAN_SIZE = 0x1000;
 
 function getScriptInfo() {
-    return { name:  "UPX Linux ELF32 (test)", version: "1.0.0"};
+    return { name: "UPX Linux ELF32 (test)", version: "1.0.0" };
 }
 
 function getDescription() {

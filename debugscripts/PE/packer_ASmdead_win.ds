@@ -2,7 +2,7 @@
 var outputPath = "", saved = false;
 
 function getScriptInfo() {
-    return {name: "ASmdead (Windows)", version: "1.0.0"};
+    return { name: "ASmdead (Windows)", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -47,7 +47,6 @@ function atEntry() {
     if (!originalRva || originalRva >= stubRva) throw "invalid ASmdead original entry";
     DEBUGGER.setHardwareBreakpoint(base + originalRva, saveOriginal, 1);
 }
-
 
 function saveOriginal() {
     var address = DEBUGGER.ip();

@@ -9,7 +9,7 @@ var sections = [], initialSP = 0, watch = 0, bootSteps = 0, tailSteps = 0;
 var stubStart = 0, stubEnd = 0, rebuilt = false, savePC = 0;
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "AHPacker (Windows)", version: "1.0.0"};
+    return { name: "AHPacker (Windows)", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -22,7 +22,11 @@ function getDefaultOptions() {
 function fileValue(offset, width) {
     if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
     var value = 0, factor = 1, i = 0;
-    while (i < width) { value += Binary.readU8(offset+i)*factor; factor *= 256; i++; }
+    while (i < width) {
+        value += Binary.readU8(offset+i)*factor;
+        factor *= 256;
+        i++;
+    }
     return value;
 }
 function bounded(value, low, high, name) {
@@ -51,7 +55,8 @@ function init() {
     var size = fileValue(opt+56,4), table = opt+optSize;
     if (!base || size < 0x1000 || size > MAX_IMAGE_SIZE || base+size > 0x100000000 || table > Binary.size()-count*40)
         throw "invalid PE image or section bounds";
-    imageEnd = base+size; entry = base+fileValue(opt+16,4);
+    imageEnd = base+size;
+    entry = base+fileValue(opt+16,4);
     if (entry < base || entry >= imageEnd) throw "entry exceeds the PE image";
     var i = 0;
     while (i < count) {
@@ -63,12 +68,19 @@ function init() {
         if (size) sections.push({start:base+rva,end:base+rva+size});
         i++;
     }
-    DEBUGGER.onExit(function(){if(!rebuilt)throw "AHPacker exited before its final transfer";});
-    DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+    DEBUGGER.onExit(function() {
+        if(!rebuilt)throw "AHPacker exited before its final transfer";
+    });
+    DEBUGGER.create(function() {
+        DEBUGGER.setEntryPointBreakpoint(atEntry);
+    });
 }
 function sectionAt(address) {
     var i = 0;
-    while (i < sections.length) { if (address >= sections[i].start && address < sections[i].end) return sections[i]; i++; }
+    while (i < sections.length) {
+        if (address >= sections[i].start && address < sections[i].end) return sections[i];
+        i++;
+    }
     return null;
 }
 function atEntry() {
@@ -87,7 +99,8 @@ function findRegisterSave() {
         validateRegisterSave(pc);
         var section = sectionAt(pc);
         if (section == null) throw "AHPacker register save is outside its loader section";
-        stubStart = section.start; stubEnd = section.end;
+        stubStart = section.start;
+        stubEnd = section.end;
         savePC = pc;
         initialSP = DEBUGGER.reg("esp");
         if (initialSP < 32 || initialSP > 0xffffffff) throw "invalid PUSHAD stack frame";
@@ -115,7 +128,8 @@ function resumeRegisterSave() {
 }
 function registersRestored() {
     if (DEBUGGER.reg("esp") != initialSP) return;
-    DEBUGGER.removeBreakpoint(watch); watch = 0;
+    DEBUGGER.removeBreakpoint(watch);
+    watch = 0;
     DEBUGGER.onStep(finalTransfer);
     finalTransfer();
 }
@@ -129,7 +143,8 @@ function finalTransfer() {
         if (output == null || !output.save(OUTFILE)) throw "cannot save the rebuilt AHPacker PE";
         rebuilt = true;
         DEBUGGER.log("wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(pc));
-        DEBUGGER.stop(); return;
+        DEBUGGER.stop();
+        return;
     }
     if ((pc < stubStart || pc >= stubEnd) && !DEBUGGER.symbolName(pc))
         throw "AHPacker restored registers but did not transfer to the original image";

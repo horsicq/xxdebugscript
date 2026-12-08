@@ -6,7 +6,7 @@ var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000, MAX_RELOCATIONS=0x100000;
 var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0, packedRelocationsAbsent=false;
 var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
 function getScriptInfo() {
-    return { name:  "PECompact (Windows)", version: "1.3.0"};
+    return { name: "PECompact (Windows)", version: "1.3.0" };
 }
 
 function getDescription() {
@@ -18,7 +18,9 @@ function getDefaultOptions() {
 }
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE"); MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
  if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
  if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
  if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from16 to1048576";
@@ -26,33 +28,66 @@ function init() {
  if(!PE.isPE()) throw "expected a Windows PE image";
  var machine=PE.getMachine();
  if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported PECompact PE machine";
- checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+ checkFamily();
+ DEBUGGER.onExit(earlyExit);
+ DEBUGGER.create(created);
 }
-function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
-function earlyExit(){if(!saved) throw "PECompact target exited before its original entry was rebuilt";}
-function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "PECompact metadata outside image";}
-function u8(address){need(address,1);return DEBUGGER.readU8(address);}
-function u32(address){need(address,4);return DEBUGGER.readU32(address);}
-function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry);
+}
+function earlyExit() {
+    if(!saved) throw "PECompact target exited before its original entry was rebuilt";
+}
+function need(address,size) {
+    if(size<1 || address<base || address>imageEnd-size) throw "PECompact metadata outside image";
+}
+function u8(address) {
+    need(address,1);
+    return DEBUGGER.readU8(address);
+}
+function u32(address) {
+    need(address,4);
+    return DEBUGGER.readU32(address);
+}
+function signed32(value) {
+    return value>=0x80000000?value-0x100000000:value;
+}
 function atEntry(){
- base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ base=DEBUGGER.imageBase();
+ entry=DEBUGGER.ip();
  var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
  var size=DEBUGGER.readU32(optional+56);
  if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported PECompact image bounds";
- imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
- need(optional,144);packedRelocationsAbsent=DEBUGGER.readU32(optional+136)==0 && DEBUGGER.readU32(optional+140)==0;
+ imageEnd=base+size;
+ need(nt,24);
+ need(optional,wordSize==8?112:96);
+ need(optional,144);
+ packedRelocationsAbsent=DEBUGGER.readU32(optional+136)==0 && DEBUGGER.readU32(optional+140)==0;
  if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "PECompact execution width mismatch";
- sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
- if(!sectionCount || sectionCount>96) throw "invalid PECompact sections";need(table,sectionCount*40);
- var i=0;while(i<sectionCount){var p=table+i*40;var amount=u32(p+8),raw=u32(p+16);if(raw>amount)amount=raw;
- starts[i]=base+u32(p+12);ends[i]=starts[i]+amount;names[i]=PE.getSectionName(i);
+ sectionCount=DEBUGGER.readU16(nt+6);
+ var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid PECompact sections";
+ need(table,sectionCount*40);
+ var i=0;
+ while(i<sectionCount){var p=table+i*40;
+ var amount=u32(p+8),raw=u32(p+16);
+ if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);
+ ends[i]=starts[i]+amount;
+ names[i]=PE.getSectionName(i);
  if(starts[i]<base || ends[i]>imageEnd || ends[i]<starts[i]) throw "invalid PECompact section range";
- if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ if(entry>=starts[i] && entry<ends[i]) {
+     stubStart=starts[i];
+     stubEnd=ends[i];
+ }
+ i++;}
  locate();
 }
 function armEntry(address){
- need(address,1);if(address==entry) throw "PECompact handoff points back to packed entry";
- originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+ need(address,1);
+ if(address==entry) throw "PECompact handoff points back to packed entry";
+ originalEntry=address;
+ DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
 }
 function saveOriginal(){
  if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "PECompact did not reach its original entry";
@@ -62,7 +97,9 @@ function saveOriginal(){
  if(dump==null)throw "cannot rebuild PECompact image";
  markReachedEntryCode(dump,originalEntry);
  if(!dump.save(OUTFILE)) throw "cannot save PECompact rebuilt PE";
- saved=true;DEBUGGER.log("PECompact wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("PECompact wrote "+OUTFILE+" OEP="+hex(originalEntry));
+ DEBUGGER.stop();
 }
 function checkFamily(){
  if(wordSize!=4) throw "expected a PECompact PE32 image";
@@ -76,7 +113,8 @@ function locate(){
   var value=u32(entry+3), target=value;
   if(value<base) target=base+value;
   if(target<starts[0] || target>=ends[0] || target>=stubStart) throw "invalid PECompact embedded original entry";
-  armEntry(target);return;
+  armEntry(target);
+  return;
  }
  var modernPrefix="B8 ?? ?? ?? ?? 50 64 FF 35 00 00 00 00 64 89 25 00 00 00 00 33 C0 89 08";
  if(DEBUGGER.findSignature(modernPrefix,entry,24)!=entry ||
@@ -85,8 +123,11 @@ function locate(){
   throw "unsupported PECompact entry layout";
  // PECompact 2.x/3.x registers this unpacking handler before its deliberate
  // fault. Its final EAX handoff is unencrypted even when the payload is not.
- var handler=u32(entry+1);need(handler,1);
- var amount=imageEnd-handler;if(amount>0x400)amount=0x400;if(amount>MAX_SCAN_SIZE)amount=MAX_SCAN_SIZE;
+ var handler=u32(entry+1);
+ need(handler,1);
+ var amount=imageEnd-handler;
+ if(amount>0x400)amount=0x400;
+ if(amount>MAX_SCAN_SIZE)amount=MAX_SCAN_SIZE;
  var at=DEBUGGER.findSignature("8B C6 5A 5E 5F 59 5B 5D FF E0",handler,amount);
  if(at==null)throw "unsupported PECompact SEH final transfer";
  if(DEBUGGER.findSignature("8B C6 5A 5E 5F 59 5B 5D FF E0",at+1,handler+amount-at-1)!=null)throw "ambiguous PECompact SEH final transfer";
@@ -94,16 +135,20 @@ function locate(){
  var call=DEBUGGER.findSignature("89 4E 14 FF D7 89 85 ?? ?? ?? ?? 8B F0",handler,amount);
  if(call==null)throw "unsupported PECompact modern allocated-loader call";
  if(DEBUGGER.findSignature("89 4E 14 FF D7 89 85 ?? ?? ?? ?? 8B F0",call+1,handler+amount-call-1)!=null)throw "ambiguous PECompact allocated-loader call";
- modernOriginalImports=true;collectingRelocations=DEBUGGER.getOption("ADD_RELOCS");
+ modernOriginalImports=true;
+ collectingRelocations=DEBUGGER.getOption("ADD_RELOCS");
  DEBUGGER.setHardwareBreakpoint(call+3,atAllocatedLoader,2);
- transfer=at+8;DEBUGGER.setHardwareBreakpoint(transfer,atModernTransfer,1);
+ transfer=at+8;
+ DEBUGGER.setHardwareBreakpoint(transfer,atModernTransfer,1);
 }
 function atModernTransfer(){
  // These versions commonly reuse the packed entry address for the OEP;
  // equality is valid here, after the unpacker's distinct final jump.
- var target=DEBUGGER.reg("eax");need(target,1);
+ var target=DEBUGGER.reg("eax");
+ need(target,1);
  if(target<starts[0] || target>=ends[0])throw "PECompact SEH handoff is outside its payload";
- originalEntry=target;DEBUGGER.setHardwareBreakpoint(target,saveOriginal,1);
+ originalEntry=target;
+ DEBUGGER.setHardwareBreakpoint(target,saveOriginal,1);
 }
 
 var collectingRelocations=false, relocationsRecorded=false, relocationsAbsent=false;
@@ -112,14 +157,18 @@ function allocatedNeed(address,size){
  if(size<1 || address<allocatedStart || address>allocatedEnd-size)throw "PECompact decoded metadata exceeds its allocation";
 }
 function atAllocatedLoader(){
- var metadata=DEBUGGER.reg("ebx"), target=DEBUGGER.reg("edi");need(metadata,0x24);
+ var metadata=DEBUGGER.reg("ebx"), target=DEBUGGER.reg("edi");
+ need(metadata,0x24);
  var size=u32(metadata+4), offset=u32(metadata+8), start=target-offset;
  if(size<0x50 || size>MAX_SCAN_SIZE || offset<4 || offset>=size || start<imageEnd || start+size>0x100000000)
   throw "invalid PECompact allocated-loader bounds";
- allocatedStart=start;allocatedEnd=start+size;allocatedNeed(target-4,4);
+ allocatedStart=start;
+ allocatedEnd=start+size;
+ allocatedNeed(target-4,4);
  var back=DEBUGGER.readU32(target-4)+4;
  if(back<0x50 || back>target-start)throw "invalid PECompact decoded metadata offset";
- expectedHeader=target-back;allocatedNeed(expectedHeader,0x50);
+ expectedHeader=target-back;
+ allocatedNeed(expectedHeader,0x50);
  prepareOriginalImportCapture();
  if(!DEBUGGER.getOption("ADD_RELOCS"))return;
  var signature="55 8B EC 83 C4 F8 53 57 56 8B 7D 08 8B 47 04 8B 5F 08 3B C3 74 ?? 8B 77 38 85 F6 74 ?? 03 F3 8B D3 2B D8 89 5D F8 AD 8B D8 03 DA AD 85 C0 74 ?? 8B C8 83 E9 08 85 C9 74 ?? 66 C7 45 FE FF FF 66 AD 66 83 7D FE FF 74 ?? 66 03 45 FE 66 89 45 FE 8B F8 81 E7 FF 0F 00 00 03 FB 66 C1 E8 0C 66 83 F8 03 75 ?? 8B 45 F8 01 07 49 49 75 ?? EB ?? 5E 5F 5B C9 C2 04 00";
@@ -129,18 +178,21 @@ function atAllocatedLoader(){
   // Require both an empty packed relocation directory and the validated
   // decoded metadata's explicit absent stream. The output stays fixed base;
   // the packed file's RELOCS_STRIPPED bit alone is not authoritative.
-  acceptAbsentRelocationsMetadata();return;
+  acceptAbsentRelocationsMetadata();
+  return;
  }
  if(DEBUGGER.findSignature(signature,relocationFunction+1,allocatedEnd-relocationFunction-1)!=null)throw "ambiguous PECompact retained relocation decoder";
  DEBUGGER.setHardwareBreakpoint(relocationFunction,recordOriginalRelocations,2);
 }
 function acceptAbsentRelocationsMetadata(){
- var header=expectedHeader;allocatedNeed(header,0x50);
+ var header=expectedHeader;
+ allocatedNeed(header,0x50);
  if(DEBUGGER.readU16(header)!=0x50 || DEBUGGER.readU32(header+8)!=base)throw "unsupported PECompact decoded image metadata";
  if(DEBUGGER.readU32(header+0x38) || !packedRelocationsAbsent)throw "unsupported PECompact retained relocation decoder";
  var count=DEBUGGER.readU32(header+0x3c), decodedEntry=base+DEBUGGER.readU32(header+0x0c);
  if(!count || count>0x1000)throw "invalid PECompact decoded section count";
- allocatedNeed(header+0x50,count*0x1c);need(decodedEntry,1);
+ allocatedNeed(header+0x50,count*0x1c);
+ need(decodedEntry,1);
  if(decodedEntry<starts[0] || decodedEntry>=ends[0])throw "invalid PECompact decoded original entry";
  var i=0, entryCovered=false;
  while(i<count){
@@ -152,7 +204,8 @@ function acceptAbsentRelocationsMetadata(){
   i++;
  }
  if(!entryCovered)throw "PECompact decoded original entry has no section";
- relocationsAbsent=true;DEBUGGER.log("PECompact decoded metadata has no original relocation stream and the packed relocation directory is empty; output remains fixed base");
+ relocationsAbsent=true;
+ DEBUGGER.log("PECompact decoded metadata has no original relocation stream and the packed relocation directory is empty; output remains fixed base");
 }
 function recordOriginalRelocations(){
  var header=DEBUGGER.readU32(DEBUGGER.reg("esp")+4);
@@ -160,7 +213,11 @@ function recordOriginalRelocations(){
  allocatedNeed(header,0x50);
  if(DEBUGGER.readU16(header)!=0x50 || DEBUGGER.readU32(header+8)!=base)throw "unsupported PECompact decoded image metadata";
  var rva=DEBUGGER.readU32(header+0x38), count=DEBUGGER.readU32(header+0x3c);
- if(!rva){relocationsAbsent=true;DEBUGGER.log("PECompact loader has no retained original relocation stream");return;}
+ if(!rva) {
+     relocationsAbsent=true;
+     DEBUGGER.log("PECompact loader has no retained original relocation stream");
+     return;
+ }
  if(!count || count>0x1000)throw "invalid PECompact decoded section count";
  allocatedNeed(header+0x50,count*0x1c);
  var i=0, end=0;
@@ -168,7 +225,8 @@ function recordOriginalRelocations(){
   var record=header+0x50+i*0x1c, destination=DEBUGGER.readU32(record), size=DEBUGGER.readU32(record+8);
   if(destination==rva){
    if(end || !size || size>MAX_SCAN_SIZE)throw "ambiguous or oversized PECompact relocation section";
-   need(base+destination,size);end=base+destination+size;
+   need(base+destination,size);
+   end=base+destination+size;
   }
   i++;
  }
@@ -182,19 +240,27 @@ function recordOriginalRelocations(){
   var position=cursor+8, previous=-1;
   while(position<cursor+length){
    var encoded=DEBUGGER.readU16(position), value=previous<0?encoded:(encoded+previous)%0x10000;
-   previous=value;position+=2;
+   previous=value;
+   position+=2;
    var type=Math.floor(value/0x1000), target=page+value%0x1000;
    if(type==0)continue;
    if(type!=3 || target>imageEnd-base-4 || seen[target])throw "invalid PECompact original HIGHLOW entry";
    if(entries.length>=MAX_RELOCATIONS)throw "PECompact relocation count exceeds MAX_RELOCATIONS";
-   entries.push(target);seen[target]=true;
+   entries.push(target);
+   seen[target]=true;
   }
-  previousPage=page;cursor+=length;
+  previousPage=page;
+  cursor+=length;
  }
  if(cursor!=end || !entries.length)throw "incomplete PECompact relocation stream";
- DEBUGGER.clearRelocations();i=0;
- while(i<entries.length){DEBUGGER.addRelocation(entries[i],3);i++;}
- DEBUGGER.setRelocationsComplete();relocationsRecorded=true;
+ DEBUGGER.clearRelocations();
+ i=0;
+ while(i<entries.length) {
+     DEBUGGER.addRelocation(entries[i],3);
+     i++;
+ }
+ DEBUGGER.setRelocationsComplete();
+ relocationsRecorded=true;
  DEBUGGER.log("PECompact recorded "+entries.length+" retained original HIGHLOW relocations");
 }
 
@@ -215,7 +281,8 @@ function markReachedEntryCode(dump,address){
   var p=table+i*40,start=dump.read(p+12,4),vs=dump.read(p+8,4),raw=dump.read(p+16,4),offset=dump.read(p+20,4);
   if(start>imageSize || vs>imageSize-start || offset>size || raw>size-offset)
    throw "invalid rebuilt PECompact section extent";
-  var extent=vs>raw?vs:raw;if(extent>imageSize-start)extent=imageSize-start;
+  var extent=vs>raw?vs:raw;
+  if(extent>imageSize-start)extent=imageSize-start;
   if(rva>=start && rva<start+extent){
    if(found>=0 || rva-start>=raw)throw "ambiguous or non-file-backed PECompact entry";
    found=p;
@@ -235,7 +302,10 @@ var MAX_ORIGINAL_IMPORTS=0x400, MAX_ORIGINAL_DESCRIPTORS=0x60;
 var originalFunctionPattern="55 8B EC 53 57 56 8B 75 0C 8B 5D 08 33 C0 39 46 10 75 04 39 06 74 ?? 03 06 74 03 03 43 08 8B 4E 0C 03 4B 08 8B 7E 10 85 FF 74 03 03 7B 08 50 57 51 53 E8 ?? ?? ?? ?? 40 75 ?? 48 5E 5F 5B C9 C2 08 00 83 C6 14 EB ??";
 var originalCallPattern="8B 4E 34 85 C9 0F 84 ?? ?? ?? ?? 03 4E 08 51 56 E8 ?? ?? ?? ?? 85 C0 74 ??";
 var originalShortCallPattern="8B 4E 34 85 C9 74 ?? 03 4E 08 51 56 E8 ?? ?? ?? ?? 85 C0 74 ??";
-function allocated32(address){allocatedNeed(address,4);return DEBUGGER.readU32(address);}
+function allocated32(address) {
+    allocatedNeed(address,4);
+    return DEBUGGER.readU32(address);
+}
 function allocatedUnique(pattern,start,end){
  if(start<allocatedStart || end>allocatedEnd || start>=end)throw "invalid PECompact import-code search bounds";
  var at=DEBUGGER.findSignature(pattern,start,end-start);
@@ -243,11 +313,13 @@ function allocatedUnique(pattern,start,end){
  return at;
 }
 function allocatedPattern(at,pattern,size){
- allocatedNeed(at,size);if(DEBUGGER.findSignature(pattern,at,size)!==at)throw "PECompact original import consumer changed";
+ allocatedNeed(at,size);
+ if(DEBUGGER.findSignature(pattern,at,size)!==at)throw "PECompact original import consumer changed";
 }
 function prepareOriginalImportCapture(){
  if(DEBUGGER.readU16(expectedHeader)!=0x50 || allocated32(expectedHeader+8)!=base)throw "unsupported PECompact original import header";
- originalHeaderEntry=base+allocated32(expectedHeader+0x0c);need(originalHeaderEntry,1);
+ originalHeaderEntry=base+allocated32(expectedHeader+0x0c);
+ need(originalHeaderEntry,1);
  if(originalHeaderEntry<starts[0] || originalHeaderEntry>=ends[0])throw "PECompact original import header has an invalid entry";
  originalImportRva=allocated32(expectedHeader+0x34);
  if(!originalImportRva)throw "PECompact modern loader has no supported original import table";
@@ -265,20 +337,29 @@ function prepareOriginalImportCapture(){
   }
  }
  if(callers.length!=1)throw "unsupported or ambiguous PECompact original import caller";
- var caller=callers[0],call=caller.at;allocatedNeed(call,caller.size);
+ var caller=callers[0],call=caller.at;
+ allocatedNeed(call,caller.size);
  originalCallerReturn=call+caller.call+5;
  if(originalCallerReturn+signed32(allocated32(call+caller.call+1))!=originalImportFunction)throw "PECompact original import caller does not match its consumer";
- var last=DEBUGGER.readU8(call+caller.size-1);if(last>=0x80)last-=0x100;
+ var last=DEBUGGER.readU8(call+caller.size-1);
+ if(last>=0x80)last-=0x100;
  var skip=call+caller.size+last,first;
  if(caller.kind==0)first=call+11+signed32(allocated32(call+7));
- else{var shortSkip=DEBUGGER.readU8(call+6);if(shortSkip>=0x80)shortSkip-=0x100;first=call+7+shortSkip;}
- allocatedNeed(skip,1);if(first!=skip || skip<call+caller.size)throw "PECompact original import caller branches differ";
+ else{
+     var shortSkip=DEBUGGER.readU8(call+6);
+     if(shortSkip>=0x80)shortSkip-=0x100;
+     first=call+7+shortSkip;
+ }
+ allocatedNeed(skip,1);
+ if(first!=skip || skip<call+caller.size)throw "PECompact original import caller branches differ";
  originalWorker=originalImportFunction+55+signed32(allocated32(originalImportFunction+51));
  allocatedPattern(originalWorker,"55 8B EC 83 C4 E8 53 57 56",9);
- var end=originalWorker+0x300;if(end>allocatedEnd)end=allocatedEnd;
+ var end=originalWorker+0x300;
+ if(end>allocatedEnd)end=allocatedEnd;
  var args=allocatedUnique("8B 75 10 8B 7D 08 8B 55 14 85 D2 75 02 8B D6 85 F6 75 02 8B F2",originalWorker,end);
  originalPairStore=allocatedUnique("89 06 89 02 83 C2 04 83 C6 04 EB ??",args,end);
- var offset=DEBUGGER.readU8(originalPairStore+11);if(offset>=0x80)offset-=0x100;
+ var offset=DEBUGGER.readU8(originalPairStore+11);
+ if(offset>=0x80)offset-=0x100;
  originalSelectorLoop=args+21;
  if(originalPairStore+12+offset!=originalSelectorLoop)throw "PECompact original import stores do not return to the selector loop";
  // The simpler producer starts with MOV EAX,[EDX];TEST EAX,EAX. The
@@ -288,12 +369,19 @@ function prepareOriginalImportCapture(){
  else allocatedPattern(originalSelectorLoop,"8B 02 85 C0",4);
  DEBUGGER.setHardwareBreakpoint(originalImportFunction,captureOriginalImports,1);
 }
-function importImage32(address){need(address,4);return DEBUGGER.readU32(address);}
+function importImage32(address) {
+    need(address,4);
+    return DEBUGGER.readU32(address);
+}
 function originalImportString(rva,limit){
  var text="";
  for(var i=0;i<=limit;i++){
-  need(base+rva+i,1);var ch=DEBUGGER.readU8(base+rva+i);
-  if(!ch){if(!i)throw "empty PECompact original import name";return text;}
+  need(base+rva+i,1);
+  var ch=DEBUGGER.readU8(base+rva+i);
+  if(!ch) {
+      if(!i)throw "empty PECompact original import name";
+      return text;
+  }
   if(i==limit || ch<0x21 || ch>0x7e || ch==0x21 || ch==0x2f || ch==0x5c || ch==0x3a)throw "unsupported PECompact original import name";
   text+=String.fromCharCode(ch);
  }
@@ -315,21 +403,39 @@ function captureOriginalImports(){
  allocatedPattern(originalPairStore,"89 06 89 02 83 C2 04 83 C6 04 EB ??",12);
  var slots={},lookups={},done=false;
  for(var d=0;d<MAX_ORIGINAL_DESCRIPTORS;d++){
-  var at=table+d*20;need(at,20);
+  var at=table+d*20;
+  need(at,20);
   var lookup=importImage32(at),stamp=importImage32(at+4),chain=importImage32(at+8),name=importImage32(at+12),iat=importImage32(at+16);
-  if(!(lookup || stamp || chain || name || iat)){done=true;break;}
+  if(!(lookup || stamp || chain || name || iat)) {
+      done=true;
+      break;
+  }
   if(stamp || chain || !name || !iat || lookup%4 || iat%4)throw "unsupported PECompact original import descriptor";
   var originalModule=originalImportString(name,47),module=originalModuleName(originalModule),count=0,terminated=false;
   if(!lookup)lookup=iat;
   for(var j=0;j<=MAX_ORIGINAL_IMPORTS;j++){
-   var lookupRva=lookup+j*4,iatRva=iat+j*4,raw=importImage32(base+lookupRva);need(base+iatRva,4);
-   if(!raw){if(importImage32(base+iatRva))throw "PECompact original IAT terminator is not zero";terminated=true;break;}
+   var lookupRva=lookup+j*4,iatRva=iat+j*4,raw=importImage32(base+lookupRva);
+   need(base+iatRva,4);
+   if(!raw) {
+       if(importImage32(base+iatRva))throw "PECompact original IAT terminator is not zero";
+       terminated=true;
+       break;
+   }
    if(originalImportRows.length>=MAX_ORIGINAL_IMPORTS || slots["r"+iatRva] || lookups["r"+lookupRva])throw "PECompact original import count or slot geometry is invalid";
-   slots["r"+iatRva]=true;lookups["r"+lookupRva]=true;
+   slots["r"+iatRva]=true;
+   lookups["r"+lookupRva]=true;
    var symbol,hint=null;
-   if(raw>=0x80000000){if(raw>0x8000ffff)throw "invalid PECompact original import ordinal";symbol="#"+(raw-0x80000000);}
-   else{need(base+raw,2);hint=DEBUGGER.readU16(base+raw);symbol=originalImportString(raw+2,127);}
-   originalImportRows.push({rva:iatRva,lookupRva:lookupRva,lookupValue:raw,module:module,originalModule:originalModule,symbol:symbol,hint:hint});count++;
+   if(raw>=0x80000000) {
+       if(raw>0x8000ffff)throw "invalid PECompact original import ordinal";
+       symbol="#"+(raw-0x80000000);
+   }
+   else{
+       need(base+raw,2);
+       hint=DEBUGGER.readU16(base+raw);
+       symbol=originalImportString(raw+2,127);
+   }
+   originalImportRows.push({rva:iatRva,lookupRva:lookupRva,lookupValue:raw,module:module,originalModule:originalModule,symbol:symbol,hint:hint});
+   count++;
   }
   if(!terminated)throw "unterminated PECompact original import lookup";
   originalImportDescriptors.push({rva:originalImportRva+d*20,module:module,originalModule:originalModule,count:count,iatTerminatorRva:iat+count*4,lookupTerminatorRva:lookup+count*4});
@@ -358,7 +464,8 @@ function provideOriginalImports(){
  }
  DEBUGGER.clearImports();
  for(var i=0;i<originalImportRows.length;i++){
-  var row=originalImportRows[i];DEBUGGER.addImportFromMetadata(row.rva,row.module,row.symbol);
+  var row=originalImportRows[i];
+  DEBUGGER.addImportFromMetadata(row.rva,row.module,row.symbol);
  }
  if(DEBUGGER.setImportsComplete()!==originalImportRows.length)throw "PECompact native original import count differs";
 }

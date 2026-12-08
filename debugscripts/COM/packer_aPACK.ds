@@ -7,7 +7,7 @@ var post = 0, postLength = 0, filterWriteOffset = 0, expectedFilters = 0, filter
 var psp = 0, base = 0, initialSP = 0, postAddress = 0, imageSize = 0, image = null, filterBreakpoint = 0, saved = false;
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "aPACK / XE (MS-DOS COM)", version:  "1.0.0" };
+    return { name: "aPACK / XE (MS-DOS COM)", version: "1.0.0" };
 }
 function getDescription() {
     return "Execute supported aPACK1.00 and XE LZx COM loaders, validate the complete decoder/filter extent and original entry/stack, and preserve every restored file byte.";
@@ -17,14 +17,30 @@ function getDefaultOptions() {
 }
 function file(at, width) {
     if (at < 0 || at > Binary.size() - width) throw "aPACK COM metadata exceeds file";
-    var value = 0, mul = 1, i = 0; while (i < width) { value += Binary.readU8(at + i) * mul; mul *= 256; i++; } return value;
+    var value = 0, mul = 1, i = 0;
+    while (i < width) {
+        value += Binary.readU8(at + i) * mul;
+        mul *= 256;
+        i++;
+    }
+    return value;
 }
-function bytes(at, data) { var i = 0; while (i < data.length) { if (data[i] != null && file(at + i, 1) != data[i]) throw "unsupported aPACK/XE COM loader"; i++; } }
+function bytes(at, data) {
+    var i = 0;
+    while (i < data.length) {
+        if (data[i] != null && file(at + i, 1) != data[i]) throw "unsupported aPACK/XE COM loader";
+        i++;
+    }
+}
 function unique(data) {
     var at = 0, found = -1;
     while (at <= Binary.size() - data.length) {
-        var i = 0; while (i < data.length && (data[i] == null || file(at + i, 1) == data[i])) i++;
-        if (i == data.length) { if (found >= 0) throw "ambiguous aPACK COM finalizer"; found = at; }
+        var i = 0;
+        while (i < data.length && (data[i] == null || file(at + i, 1) == data[i])) i++;
+        if (i == data.length) {
+            if (found >= 0) throw "ambiguous aPACK COM finalizer";
+            found = at;
+        }
         at++;
     }
     if (found < 0) throw "missing aPACK COM finalizer";
@@ -32,40 +48,58 @@ function unique(data) {
 }
 // Start the target-specific workflow.
 function init() {
-    OUTFILE = DEBUGGER.getOption("OUTFILE"); MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
     if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
     if (typeof MAX_IMAGE_SIZE != "number" || MAX_IMAGE_SIZE % 1 || MAX_IMAGE_SIZE < 1 || MAX_IMAGE_SIZE > 0xff00) throw "MAX_IMAGE_SIZE must be an integer in1..0xff00";
     if (Binary.size() < 0x60 || Binary.size() > 0xff00 || file(0, 1) != 0xbe) throw "expected a supported aPACK/XE COM input";
     if (file(1, 2) == 0x100) {
-        profile = "XE"; sourceBias = 0; copiedEntryOffset = 0x12;
+        profile = "XE";
+        sourceBias = 0;
+        copiedEntryOffset = 0x12;
         bytes(0, [0xbe,0,1,0x56,0xbf,null,null,0xb9,null,null,0xfc,0x56,0xf3,0xa5,0x5f,0xe9]);
-        destination = file(5, 2); copyBytes = file(8, 2) * 2;
-        var jump = file(0x10, 2); if (jump >= 0x8000) jump -= 0x10000;
+        destination = file(5, 2);
+        copyBytes = file(8, 2) * 2;
+        var jump = file(0x10, 2);
+        if (jump >= 0x8000) jump -= 0x10000;
         if (0x112 + jump != destination + copiedEntryOffset) throw "XE COM transfer differs from its copied entry";
         bytes(0x12, [0xbe,null,null,0x57,0xb2,0x80,0xbd,null,null,0x50,0xa4,0xff,0xd5]);
         var pattern = [0x58,0x5e,0xb9,null,null,0xac,0x3c,0xe8,0x74,4,0x3c,0xe9,0x75,7,0x29,0x34,0xad,0x49,0x74,3,0x49,0xe0,0xee,0xc3];
-        post = unique(pattern); postLength = pattern.length; filterWriteOffset = 14;
+        post = unique(pattern);
+        postLength = pattern.length;
+        filterWriteOffset = 14;
         expectedSize = file(post + 3, 2) + 2;
         if (Math.ceil(expectedSize / 2) * 2 != copyBytes || expectedSize > MAX_IMAGE_SIZE || file(0x13, 2) != destination + post + postLength)
             throw "XE COM original length/source metadata is inconsistent";
     } else if (file(1, 2) == 0x10d) {
-        profile = "aPACK"; sourceBias = 0x0d;
+        profile = "aPACK";
+        sourceBias = 0x0d;
         bytes(0, [0xbe,0x0d,1,0xbf,null,null,0x8b,0xcf,0xfc,0x57,0xf3,0xa4,0xc3]);
-        destination = file(4, 2); copyBytes = destination;
+        destination = file(4, 2);
+        copyBytes = destination;
         bytes(0x0d, [0xbf,0,1,0x57,0x57,0xbe,null,null,0xb2,0x80,0xbd,null,null,0x50,0xa4,0xff,0xd5]);
         var pattern2 = [0x58,0x5e,0xb1,null,0xac,0x3c,0xe9,0x75,0xfb,0x29,0x34,0xad,0xe2,0xf6,0xc3];
-        post = unique(pattern2); postLength = pattern2.length; filterWriteOffset = 9; expectedFilters = file(post + 3, 1);
+        post = unique(pattern2);
+        postLength = pattern2.length;
+        filterWriteOffset = 9;
+        expectedFilters = file(post + 3, 1);
         if (!expectedFilters || file(0x13, 2) != destination + post - sourceBias + postLength)
             throw "unsupported aPACK COM filter/source metadata";
     } else throw "unsupported aPACK/XE original COM layout";
     if (destination < 0x200 || destination + copyBytes > 0xffff || copyBytes < Binary.size() - sourceBias ||
         destination + Binary.size() - sourceBias > 0x10000 || post < copiedEntryOffset + sourceBias)
         throw "aPACK COM copied workspace exceeds real-mode bounds";
-    DEBUGGER.onExit(function() { if (!saved) throw "aPACK target exited before complete original COM entry"; });
-    DEBUGGER.create(function() { DEBUGGER.setEntryPointBreakpoint(packedEntry); });
+    DEBUGGER.onExit(function() {
+        if (!saved) throw "aPACK target exited before complete original COM entry";
+    });
+    DEBUGGER.create(function() {
+        DEBUGGER.setEntryPointBreakpoint(packedEntry);
+    });
 }
 function packedEntry() {
-    psp = DEBUGGER.reg("cs"); base = psp * 16; initialSP = DEBUGGER.reg("sp");
+    psp = DEBUGGER.reg("cs");
+    base = psp * 16;
+    initialSP = DEBUGGER.reg("sp");
     if (DEBUGGER.reg("ip_offset") != 0x100 || DEBUGGER.reg("ds") != psp || DEBUGGER.reg("es") != psp || DEBUGGER.reg("ss") != psp || base + destination + copyBytes > 0xa0000)
         throw "unsupported aPACK COM launch/workspace";
     postAddress = base + destination + post - sourceBias;
@@ -73,11 +107,15 @@ function packedEntry() {
 }
 function copied() {
     var i = sourceBias;
-    while (i < Binary.size()) { if (DEBUGGER.readU8(base + destination + i - sourceBias) != file(i, 1)) throw "aPACK copied COM bytes differ from source"; i++; }
+    while (i < Binary.size()) {
+        if (DEBUGGER.readU8(base + destination + i - sourceBias) != file(i, 1)) throw "aPACK copied COM bytes differ from source";
+        i++;
+    }
     DEBUGGER.setHardwareBreakpoint(postAddress, decoded, 1);
 }
 function decoded() {
-    var end = DEBUGGER.reg("di"); imageSize = end ? end - 0x100 : 0xff00;
+    var end = DEBUGGER.reg("di");
+    imageSize = end ? end - 0x100 : 0xff00;
     if (DEBUGGER.reg("cs") != psp || DEBUGGER.reg("ds") != psp || DEBUGGER.reg("es") != psp || imageSize < 1 || imageSize > MAX_IMAGE_SIZE ||
         0x100 + imageSize > destination || (expectedSize && imageSize != expectedSize) || (profile == "aPACK" && (DEBUGGER.reg("cx") & 0xff00)))
         throw "aPACK COM actual decoded extent exceeds metadata/workspace bounds";
@@ -87,7 +125,8 @@ function decoded() {
         while (cursor < imageSize) {
             if (encoded.read(cursor, 1) == 0xe9) {
                 if (cursor > imageSize - 3) throw "aPACK COM filter operand exceeds image";
-                observed++; cursor += 3;
+                observed++;
+                cursor += 3;
             } else cursor++;
         }
         if (observed != expectedFilters) throw "aPACK COM filter count omits or exceeds decoded E9 fields";
@@ -100,7 +139,8 @@ function filterWrite() {
     var at = DEBUGGER.reg("si");
     if (at <= previousFilter || at < 0x101 || at + 1 >= 0x100 + imageSize || DEBUGGER.reg("ds") != psp)
         throw "aPACK COM address filter exceeds the decoded image or wraps";
-    previousFilter = at; filters++;
+    previousFilter = at;
+    filters++;
     if (filters > Math.floor(imageSize / 3) || (expectedFilters && filters > expectedFilters)) throw "aPACK COM address filter exceeds its count";
 }
 function filtered() {
@@ -116,7 +156,12 @@ function originalEntry() {
         DEBUGGER.reg("ss") != psp || DEBUGGER.reg("sp") != initialSP) throw "aPACK COM original entry/stack differs";
     var current = DEBUGGER.dump(base + 0x100, imageSize), i = 0;
     if (current == null || current.size() != imageSize) throw "cannot verify aPACK COM entry";
-    while (i < imageSize) { if (current.read(i, 1) != image.read(i, 1)) throw "aPACK COM final transfer changed original bytes"; i++; }
+    while (i < imageSize) {
+        if (current.read(i, 1) != image.read(i, 1)) throw "aPACK COM final transfer changed original bytes";
+        i++;
+    }
     if (!image.save(OUTFILE)) throw "cannot save full aPACK COM reconstruction";
-    saved = true; DEBUGGER.log("wrote " + OUTFILE + ", variant=" + profile + ", size=" + imageSize + ", OEP=" + hex(DEBUGGER.ip())); DEBUGGER.stop();
+    saved = true;
+    DEBUGGER.log("wrote " + OUTFILE + ", variant=" + profile + ", size=" + imageSize + ", OEP=" + hex(DEBUGGER.ip()));
+    DEBUGGER.stop();
 }

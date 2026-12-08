@@ -2,7 +2,7 @@
 // Author: hors <horsicq@gmail.com>
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "Win16 owned installer fixture", version: "1.0"};
+    return { name: "Win16 owned installer fixture", version: "1.0" };
 }
 
 function getDescription() {

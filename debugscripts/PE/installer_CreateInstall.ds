@@ -3,7 +3,7 @@
 
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "CreateInstall", version: "1.0.0"};
+    return { name: "CreateInstall", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -32,11 +32,17 @@ function init() {
             return true;
         }
 
-        var visible = objects.filter(function (object) { return object.active && object.visible; });
-        var dialogs = visible.filter(function (object) { return object.role === "dialog"; });
+        var visible = objects.filter(function (object) {
+            return object.active && object.visible;
+        });
+        var dialogs = visible.filter(function (object) {
+            return object.role === "dialog";
+        });
         for (var i = 0; i < dialogs.length; i++) {
             var dialog = dialogs[i];
-            var controls = visible.filter(function (object) { return object.parentUuid === dialog.uuid; });
+            var controls = visible.filter(function (object) {
+                return object.parentUuid === dialog.uuid;
+            });
             function findControl(id, role) {
                 return controls.filter(function (object) {
                     return object.controlId === id && object.role === role;
@@ -48,7 +54,9 @@ function init() {
             if (path && ok && findControl(1000, "group") && findControl(1007, "button")) {
                 if (destination || !ok.enabled || !path.title) continue;
                 if (!/^[Cc]:[\\/]/.test(path.title) || /[:*?"<>|\x00-\x1f]/.test(path.title.slice(2)) ||
-                    path.title.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; }))
+                    path.title.slice(3).split(/[\\/]+/).some(function (part) {
+                        return part === "." || part === "..";
+                    }))
                     throw "CreateInstall requires a destination inside guest drive C";
                 destination = path.title;
                 return ok.uuid;

@@ -2,7 +2,7 @@
 var file = null, table = 0, count = 0, resources = 0, resourceSize = 0;
 
 function getScriptInfo() {
-    return {name: "Fatpack (Windows)", version: "1.0.0"};
+    return { name: "Fatpack (Windows)", version: "1.0.0" };
 }
 
 function getDescription() {

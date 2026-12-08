@@ -2,7 +2,7 @@
 var outputPath = "", saved = false;
 
 function getScriptInfo() {
-    return {name: "Eronana Packer (Windows)", version: "1.0.0"};
+    return { name: "Eronana Packer (Windows)", version: "1.0.0" };
 }
 
 function getDescription() {

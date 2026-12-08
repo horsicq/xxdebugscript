@@ -14,39 +14,96 @@ function getDescription() {
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";ADD_OVERLAY=false;MAX_IMAGE_SIZE=0x90000;MAX_RELOCATIONS=0xffff;MAX_DECODER_SIZE=0x10000;';
 }
-function integer(v,lo,hi,name){if(typeof v!="number"||v%1||v<lo||v>hi)throw name+" is outside its integer bounds";}
-function file(at,n){if(at<0||at>Binary.size()-n)throw "PACK metadata exceeds the input file";var v=0,m=1,i=0;while(i<n){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
-function requireFile(at,bytes){var i=0;while(i<bytes.length){if(file(at+i,1)!=bytes[i])throw "unsupported PACK2.01 MZ bootstrap";i++;}}
-function unique(pattern,base,size){var at=DEBUGGER.findSignature(pattern,base,size);if(at==null||DEBUGGER.findSignature(pattern,at+1,base+size-at-1)!=null)throw "missing or ambiguous PACK2.01 MZ finalizer";return at;}
+function integer(v,lo,hi,name) {
+    if(typeof v!="number"||v%1||v<lo||v>hi)throw name+" is outside its integer bounds";
+}
+function file(at,n) {
+    if(at<0||at>Binary.size()-n)throw "PACK metadata exceeds the input file";
+    var v=0,m=1,i=0;
+    while(i<n) {
+        v+=Binary.readU8(at+i)*m;
+        m*=256;
+        i++;
+    }
+    return v;
+}
+function requireFile(at,bytes) {
+    var i=0;
+    while(i<bytes.length) {
+        if(file(at+i,1)!=bytes[i])throw "unsupported PACK2.01 MZ bootstrap";
+        i++;
+    }
+}
+function unique(pattern,base,size) {
+    var at=DEBUGGER.findSignature(pattern,base,size);
+    if(at==null||DEBUGGER.findSignature(pattern,at+1,base+size-at-1)!=null)throw "missing or ambiguous PACK2.01 MZ finalizer";
+    return at;
+}
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");MAX_DECODER_SIZE=DEBUGGER.getOption("MAX_DECODER_SIZE");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");
+ MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ MAX_DECODER_SIZE=DEBUGGER.getOption("MAX_DECODER_SIZE");
  if(typeof OUTFILE!="string"||!OUTFILE.length)throw "OUTFILE must be a nonempty string";
  if(typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean")throw "ADD_OVERLAY must be a boolean";
- integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");integer(MAX_RELOCATIONS,0,0xffff,"MAX_RELOCATIONS");integer(MAX_DECODER_SIZE,0x40,0x10000,"MAX_DECODER_SIZE");
+ integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");
+ integer(MAX_RELOCATIONS,0,0xffff,"MAX_RELOCATIONS");
+ integer(MAX_DECODER_SIZE,0x40,0x10000,"MAX_DECODER_SIZE");
  if(Binary.size()<0x80||file(0,2)!=0x5a4d||file(6,2)!=1||file(8,2)!=2||file(0x14,2)!=3||file(0x16,2)||file(0x18,2)!=0x1c||file(0x1a,2)!=4)throw "expected an executable PACK2.01 DOS MZ wrapper";
- var pages=file(4,2),last=file(2,2);header=0x20;extent=(pages-1)*512+(last?last:512);moduleSize=extent-header;
+ var pages=file(4,2),last=file(2,2);
+ header=0x20;
+ extent=(pages-1)*512+(last?last:512);
+ moduleSize=extent-header;
  if(!pages||last>512||extent>Binary.size()||moduleSize<0x80||moduleSize>0x90000)throw "invalid PACK MZ extent";
  requireFile(header+3,[0xfc,6,0x1e,0x0e,0x8c,0xc8,1,6,0x38,1,0xba]);
  requireFile(header+0x10,[3,0xc2,0x8b,0xd8,5]);
  requireFile(header+0x17,[0x8e,0xdb,0x8e,0xc0,0x33,0xf6,0x33,0xff,0xb9,8,0,0xf3,0xa5,0x4b,0x48,0x4a,0x79,0xee,0x8e,0xc3,0x8e,0xd8,0xbe,0x4a,0,0xad,0x8b,0xe8,0xb2,0x10,0xea]);
- decoderFile=0x3a+file(header,2);copySpan=(file(header+0x0e,2)+1)*16;copyDelta=file(header+0x15,2);decoderIP=file(header+0x36,2);decoderRelative=file(header+0x38,2);nativeFixup=file(0x1c,2)+file(0x1e,2)*16;
+ decoderFile=0x3a+file(header,2);
+ copySpan=(file(header+0x0e,2)+1)*16;
+ copyDelta=file(header+0x15,2);
+ decoderIP=file(header+0x36,2);
+ decoderRelative=file(header+0x38,2);
+ nativeFixup=file(0x1c,2)+file(0x1e,2)*16;
  codeSize=moduleSize-decoderFile;
  if(file(header+2,1)||decoderFile<0x3c||codeSize<0x40||codeSize>MAX_DECODER_SIZE||copySpan<moduleSize||copySpan>0x80000||!copyDelta||nativeFixup<decoderFile||nativeFixup>moduleSize-2)throw "invalid PACK copied decoder or native fixup geometry";
- DEBUGGER.onExit(function(){if(!saved)throw "PACK target exited before its complete original MZ entry";});DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(packedEntry);});
+ DEBUGGER.onExit(function() {
+     if(!saved)throw "PACK target exited before its complete original MZ entry";
+ });
+ DEBUGGER.create(function() {
+     DEBUGGER.setEntryPointBreakpoint(packedEntry);
+ });
 }
 function packedEntry(){
- loadSegment=DEBUGGER.reg("cs");loadBase=loadSegment*16;psp=loadSegment-16;copyBase=(loadSegment+copyDelta)*16;decoderSegment=loadSegment+decoderRelative;decoderBase=decoderSegment*16;codeBase=copyBase+decoderFile;
+ loadSegment=DEBUGGER.reg("cs");
+ loadBase=loadSegment*16;
+ psp=loadSegment-16;
+ copyBase=(loadSegment+copyDelta)*16;
+ decoderSegment=loadSegment+decoderRelative;
+ decoderBase=decoderSegment*16;
+ codeBase=copyBase+decoderFile;
  if(DEBUGGER.reg("ip_offset")!=3||DEBUGGER.reg("ds")!=psp||DEBUGGER.reg("es")!=psp||decoderSegment>0xffff||copyBase<=loadBase||copyBase+copySpan>0xa0000||decoderBase+decoderIP<codeBase||decoderBase+decoderIP>=codeBase+codeSize)throw "invalid PACK launch/copied-decoder mapping";
- DEBUGGER.clearRelocations();DEBUGGER.setHardwareBreakpoint(decoderBase+decoderIP,copiedEntry,1);
+ DEBUGGER.clearRelocations();
+ DEBUGGER.setHardwareBreakpoint(decoderBase+decoderIP,copiedEntry,1);
 }
 function copiedEntry(){
  if(DEBUGGER.reg("cs")!=decoderSegment)throw "PACK copied decoder entered an unexpected segment";
- var i=0;while(i<moduleSize){var b=file(header+i,1);if(i==0x38||i==nativeFixup)b=((file(header+i,2)+loadSegment)&0xffff)%256;else if(i==0x39||i==nativeFixup+1)b=((file(header+i-1,2)+loadSegment)&0xffff)>>8;if(DEBUGGER.readU8(copyBase+i)!=b)throw "PACK copied image differs from its loaded input";i++;}
+ var i=0;
+ while(i<moduleSize) {
+     var b=file(header+i,1);
+     if(i==0x38||i==nativeFixup)b=((file(header+i,2)+loadSegment)&0xffff)%256;else if(i==0x39||i==nativeFixup+1)b=((file(header+i-1,2)+loadSegment)&0xffff)>>8;
+     if(DEBUGGER.readU8(copyBase+i)!=b)throw "PACK copied image differs from its loaded input";
+     i++;
+ }
  var relocationPattern="5D 0E 1F BE ?? ?? B9 ?? ?? AD 0B C0 78 09 03 C5 8E C0 AD 8B D8 EB 06 D1 E0 D1 F8 03 D8 26 01 2F E2 E7";
  if(DEBUGGER.findSignature(relocationPattern,codeBase,codeSize)==null){
-  hasRelocationLoop=false;post=unique("5D 07 1F 81 C5 ?? ?? 8E D5 BC ?? ?? 34 ED 33 FF 34 F6 33 D2 34 DB 33 C0 EA ?? ?? ?? ??",codeBase,codeSize);finish=post+1;
- }else{post=unique(relocationPattern,codeBase,codeSize);finish=post+34;}
+  hasRelocationLoop=false;
+  post=unique("5D 07 1F 81 C5 ?? ?? 8E D5 BC ?? ?? 34 ED 33 FF 34 F6 33 D2 34 DB 33 C0 EA ?? ?? ?? ??",codeBase,codeSize);
+  finish=post+1;
+ }else{
+     post=unique(relocationPattern,codeBase,codeSize);
+     finish=post+34;
+ }
  if(unique("07 1F 81 C5 ?? ?? 8E D5 BC ?? ?? 34 ED 33 FF 34 F6 33 D2 34 DB 33 C0 EA ?? ?? ?? ??",codeBase,codeSize)!=finish)throw "PACK final transfer does not follow its complete fixup loop";
  if(DEBUGGER.readU8(finish)!=7||DEBUGGER.readU8(finish+1)!=0x1f||DEBUGGER.readU8(finish+2)!=0x81||DEBUGGER.readU8(finish+3)!=0xc5||DEBUGGER.readU16(finish+6)!=0xd58e||DEBUGGER.readU8(finish+8)!=0xbc)throw "unsupported PACK final register restoration";
  DEBUGGER.setHardwareBreakpoint(post,decoded,1);
@@ -68,44 +125,91 @@ function decoded(){
    var at=decoderBase+k;
    if(at+25<=outputEnd&&DEBUGGER.readU16(at)==0x5a4d){
     var cp=retainedWord(at,outputEnd,4),cl=retainedWord(at,outputEnd,2)&0x1ff,ch=retainedWord(at,outputEnd,8)*16;
-    if(cp&&ch>=28&&ch<=0x10000&&(cp-1)*512+(cl?cl:512)-ch==at-loadBase){if(candidate>=0)throw "ambiguous PACK zero-relocation original header";candidate=at;}
+    if(cp&&ch>=28&&ch<=0x10000&&(cp-1)*512+(cl?cl:512)-ch==at-loadBase) {
+        if(candidate>=0)throw "ambiguous PACK zero-relocation original header";
+        candidate=at;
+    }
    }
    k++;
   }
-  if(candidate<0)throw "missing PACK zero-relocation original header";old=candidate;
+  if(candidate<0)throw "missing PACK zero-relocation original header";
+  old=candidate;
  }
  if(DEBUGGER.reg("cs")!=decoderSegment||old<loadBase||old+25>outputEnd||old+32>codeBase||outputEnd>codeBase||DEBUGGER.readU16(DEBUGGER.reg("ss")*16+DEBUGGER.reg("sp"))!=loadSegment)throw "invalid PACK decoded header/output/stack bounds";
  /* PACK does not preserve the upper7 bits of e_cblp. Its defined low9
   * bits and page count must independently match the observed exact EOF. */
  var pages=retainedWord(old,outputEnd,4),lastRaw=retainedWord(old,outputEnd,2),last=lastRaw&0x1ff,oldHeader=retainedWord(old,outputEnd,8)*16,total=(pages-1)*512+(last?last:512);
- imageSize=total-oldHeader;count=retainedWord(old,outputEnd,6);originalCS=retainedWord(old,outputEnd,22);originalIP=retainedWord(old,outputEnd,20);originalSS=retainedWord(old,outputEnd,14);originalSP=retainedWord(old,outputEnd,16);minAlloc=retainedWord(old,outputEnd,10);maxAlloc=retainedWord(old,outputEnd,12);
+ imageSize=total-oldHeader;
+ count=retainedWord(old,outputEnd,6);
+ originalCS=retainedWord(old,outputEnd,22);
+ originalIP=retainedWord(old,outputEnd,20);
+ originalSS=retainedWord(old,outputEnd,14);
+ originalSP=retainedWord(old,outputEnd,16);
+ minAlloc=retainedWord(old,outputEnd,10);
+ maxAlloc=retainedWord(old,outputEnd,12);
  if(retainedWord(old,outputEnd,0)!=0x5a4d||!pages||oldHeader<28||oldHeader>0x10000||oldHeader>total||imageSize<1||imageSize>MAX_IMAGE_SIZE||loadBase+imageSize!=old||count>MAX_RELOCATIONS||(hasRelocationLoop?DEBUGGER.readU16(post+7)!=count:count!=0)||minAlloc>maxAlloc||retainedWord(old,outputEnd,26)||(count&&(retainedWord(old,outputEnd,24)<28||retainedWord(old,outputEnd,24)>oldHeader-count*4))||originalCS*16+originalIP>=imageSize||loadSegment+originalCS>0xffff||loadSegment+originalSS>0xffff)throw "invalid PACK retained original MZ header/count";
  if(DEBUGGER.readU16(finish+4)!=originalSS||DEBUGGER.readU16(finish+9)!=originalSP||DEBUGGER.readU16(finish+24)!=originalIP||DEBUGGER.readU16(finish+26)!=loadSegment+originalCS)throw "PACK original stack differs from its retained header";
- rawImage=DEBUGGER.dump(loadBase,imageSize);if(rawImage==null||rawImage.size()!=imageSize)throw "cannot read the complete PACK unrelocated module";
+ rawImage=DEBUGGER.dump(loadBase,imageSize);
+ if(rawImage==null||rawImage.size()!=imageSize)throw "cannot read the complete PACK unrelocated module";
  var segment=-1,offset=0,seen={},i=0;
  while(i<count){
   if(metadata>outputEnd-2)throw "PACK relocation stream is truncated";
-  var word=DEBUGGER.readU16(metadata);metadata+=2;
-  if(word<0x8000){segment=word;if(metadata>outputEnd-2)throw "PACK absolute relocation is truncated";offset=DEBUGGER.readU16(metadata);metadata+=2;}
-  else{var delta=word&0x7fff;if(delta&0x4000)delta-=0x8000;offset=(offset+delta)&0xffff;}
+  var word=DEBUGGER.readU16(metadata);
+  metadata+=2;
+  if(word<0x8000) {
+      segment=word;
+      if(metadata>outputEnd-2)throw "PACK absolute relocation is truncated";
+      offset=DEBUGGER.readU16(metadata);
+      metadata+=2;
+  }
+  else{
+      var delta=word&0x7fff;
+      if(delta&0x4000)delta-=0x8000;
+      offset=(offset+delta)&0xffff;
+  }
   var rva=segment*16+offset;
   if(segment<0||loadSegment+segment>0xffff||rva<0||rva>imageSize-2||seen["r"+rva]||seen["r"+(rva-1)]||seen["r"+(rva+1)])throw "PACK relocation is outside its module, missing a segment, or overlaps";
-  seen["r"+rva]=true;fixups.push({rva:rva,original:rawImage.read(rva,2)});DEBUGGER.addRelocation(rva,16);i++;
+  seen["r"+rva]=true;
+  fixups.push({rva:rva,original:rawImage.read(rva,2)});
+  DEBUGGER.addRelocation(rva,16);
+  i++;
  }
  if((hasRelocationLoop&&metadata!=outputEnd)||(!hasRelocationLoop&&(outputEnd<old+25||outputEnd>old+32)))throw "PACK complete relocation stream/header differs from decoded output extent";
- streamEnd=metadata;DEBUGGER.setHardwareBreakpoint(finish,relocated,1);
+ streamEnd=metadata;
+ DEBUGGER.setHardwareBreakpoint(finish,relocated,1);
 }
 function relocated(){
  if(DEBUGGER.reg("bp")!=loadSegment||(hasRelocationLoop&&(DEBUGGER.reg("cx")||decoderBase+DEBUGGER.reg("si")!=streamEnd)))throw "PACK relocation phase did not consume its complete stream";
- var expected={},i=0;while(i<fixups.length){var v=(fixups[i].original+loadSegment)&0xffff;expected["b"+fixups[i].rva]=v%256;expected["b"+(fixups[i].rva+1)]=v>>8;i++;}
- fixedImage=DEBUGGER.dump(loadBase,imageSize);if(fixedImage==null||fixedImage.size()!=imageSize)throw "cannot read the complete PACK relocated module";
- i=0;while(i<imageSize){var b=expected["b"+i];if(typeof b=="undefined")b=rawImage.read(i,1);if(fixedImage.read(i,1)!=b)throw "PACK changed bytes outside its complete SEG16 fixup set";i++;}
- DEBUGGER.setRelocationsComplete();DEBUGGER.setHardwareBreakpoint((loadSegment+originalCS)*16+originalIP,originalEntry,1);
+ var expected={},i=0;
+ while(i<fixups.length) {
+     var v=(fixups[i].original+loadSegment)&0xffff;
+     expected["b"+fixups[i].rva]=v%256;
+     expected["b"+(fixups[i].rva+1)]=v>>8;
+     i++;
+ }
+ fixedImage=DEBUGGER.dump(loadBase,imageSize);
+ if(fixedImage==null||fixedImage.size()!=imageSize)throw "cannot read the complete PACK relocated module";
+ i=0;
+ while(i<imageSize) {
+     var b=expected["b"+i];
+     if(typeof b=="undefined")b=rawImage.read(i,1);
+     if(fixedImage.read(i,1)!=b)throw "PACK changed bytes outside its complete SEG16 fixup set";
+     i++;
+ }
+ DEBUGGER.setRelocationsComplete();
+ DEBUGGER.setHardwareBreakpoint((loadSegment+originalCS)*16+originalIP,originalEntry,1);
 }
 function originalEntry(){
  if(DEBUGGER.reg("cs")!=loadSegment+originalCS||DEBUGGER.reg("ip_offset")!=originalIP||DEBUGGER.reg("ss")!=loadSegment+originalSS||DEBUGGER.reg("sp")!=originalSP||DEBUGGER.reg("ds")!=psp||DEBUGGER.reg("es")!=psp)throw "PACK original entry/stack/PSP mismatch";
- var live=DEBUGGER.dump(loadBase,imageSize),i=0;if(live==null||live.size()!=imageSize)throw "cannot read PACK original-entry module";
- while(i<imageSize){if(live.read(i,1)!=fixedImage.read(i,1))throw "PACK module changed after relocation completion";i++;}
- var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);if(output==null||!output.save(OUTFILE))throw "cannot save the complete PACK MZ reconstruction";
- saved=true;DEBUGGER.log("wrote "+OUTFILE+", size="+imageSize+", relocations="+count+", OEP="+hex(DEBUGGER.ip()));DEBUGGER.stop();
+ var live=DEBUGGER.dump(loadBase,imageSize),i=0;
+ if(live==null||live.size()!=imageSize)throw "cannot read PACK original-entry module";
+ while(i<imageSize) {
+     if(live.read(i,1)!=fixedImage.read(i,1))throw "PACK module changed after relocation completion";
+     i++;
+ }
+ var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);
+ if(output==null||!output.save(OUTFILE))throw "cannot save the complete PACK MZ reconstruction";
+ saved=true;
+ DEBUGGER.log("wrote "+OUTFILE+", size="+imageSize+", relocations="+count+", OEP="+hex(DEBUGGER.ip()));
+ DEBUGGER.stop();
 }

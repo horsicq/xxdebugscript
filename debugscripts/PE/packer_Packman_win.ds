@@ -15,47 +15,92 @@ function getDescription() {
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x10000;';
 }
-function bounded(v,lo,hi,n){if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;}
-function need(a,n){if(n<1||a<base||a>imageEnd-n)throw "PackMan metadata outside image";}
-function u32(a){need(a,4);return DEBUGGER.readU32(a);}
-function signed32(v){return v>=0x80000000?v-0x100000000:v;}
-function sectionAt(a){var i=0;while(i<sections.length){if(a>=sections[i].start&&a<sections[i].end)return sections[i];i++;}return null;}
+function bounded(v,lo,hi,n) {
+    if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;
+}
+function need(a,n) {
+    if(n<1||a<base||a>imageEnd-n)throw "PackMan metadata outside image";
+}
+function u32(a) {
+    need(a,4);
+    return DEBUGGER.readU32(a);
+}
+function signed32(v) {
+    return v>=0x80000000?v-0x100000000:v;
+}
+function sectionAt(a) {
+    var i=0;
+    while(i<sections.length) {
+        if(a>=sections[i].start&&a<sections[i].end)return sections[i];
+        i++;
+    }
+    return null;
+}
 function checkRegisters(){
  if(DEBUGGER.reg("esp")!=initialSP)throw "PackMan did not restore entry stack";
- var i=0;while(i<preserved.length){if(DEBUGGER.reg(preserved[i])!=initialRegisters[i])throw "PackMan did not restore "+preserved[i];i++;}
+ var i=0;
+ while(i<preserved.length) {
+     if(DEBUGGER.reg(preserved[i])!=initialRegisters[i])throw "PackMan did not restore "+preserved[i];
+     i++;
+ }
 }
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
  if(typeof OUTFILE!="string"||!OUTFILE.length)throw "OUTFILE must be a nonempty string";
  if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean"||typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean")throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
  bounded(MAX_SCAN_SIZE,0x10,0x100000,"MAX_SCAN_SIZE");
  if(!PE.isPE()||PE.getMachine()!=0x14c)throw "PackMan requires an x86 PE32 image";
- DEBUGGER.onExit(function(){if(!saved)throw "PackMan exited before final handoff";});
- DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+ DEBUGGER.onExit(function() {
+     if(!saved)throw "PackMan exited before final handoff";
+ });
+ DEBUGGER.create(function() {
+     DEBUGGER.setEntryPointBreakpoint(atEntry);
+ });
 }
 function atEntry(){
- base=DEBUGGER.imageBase();entry=DEBUGGER.ip();initialSP=DEBUGGER.reg("esp");
- var i=0;while(i<preserved.length){initialRegisters[i]=DEBUGGER.reg(preserved[i]);i++;}
+ base=DEBUGGER.imageBase();
+ entry=DEBUGGER.ip();
+ initialSP=DEBUGGER.reg("esp");
+ var i=0;
+ while(i<preserved.length) {
+     initialRegisters[i]=DEBUGGER.reg(preserved[i]);
+     i++;
+ }
  var nt=base+DEBUGGER.readU32(base+0x3c),opt=nt+24;
  if(DEBUGGER.pointerSize()!=4||DEBUGGER.readU16(opt)!=0x10b)throw "PackMan execution width mismatch";
- var size=DEBUGGER.readU32(opt+56);bounded(size,0x1000,0x10000000,"image size");
- if(base+size>0x100000000)throw "PackMan image address overflow";imageEnd=base+size;
- need(nt,24);need(opt,96);var count=DEBUGGER.readU16(nt+6),table=opt+DEBUGGER.readU16(nt+20);
- bounded(count,1,96,"section count");need(table,count*40);i=0;
+ var size=DEBUGGER.readU32(opt+56);
+ bounded(size,0x1000,0x10000000,"image size");
+ if(base+size>0x100000000)throw "PackMan image address overflow";
+ imageEnd=base+size;
+ need(nt,24);
+ need(opt,96);
+ var count=DEBUGGER.readU16(nt+6),table=opt+DEBUGGER.readU16(nt+20);
+ bounded(count,1,96,"section count");
+ need(table,count*40);
+ i=0;
  while(i<count){var p=table+i*40,rva=u32(p+12),vs=u32(p+8),rs=u32(p+16),n=vs>rs?vs:rs;
   if(rva>size||n>size-rva)throw "invalid PackMan section extent";
-  sections.push({start:base+rva,end:base+rva+n,name:PE.getSectionName(i)});i++;}
+  sections.push({start:base+rva,end:base+rva+n,name:PE.getSectionName(i)});
+  i++;}
  var loader=sectionAt(entry);
  if(loader==null||loader.name!=".PACKMAN")throw "unsupported PackMan loader section";
- loaderStart=loader.start;loaderEnd=loader.end;
+ loaderStart=loader.start;
+ loaderEnd=loader.end;
  var old=DEBUGGER.findSignature("60 E8 00 00 00 00 58 8D A8 ?? ?? ?? ?? 8D 98 ?? ?? ?? ?? 8D B0",entry,21)==entry;
  var modern=DEBUGGER.findSignature("60 E8 00 00 00 00 5B 8D 5B C6 01 1B 8B 13 8D 73 14 6A 08 59 01 16 AD 49 75 FA",entry,26)==entry;
  if(!old&&!modern)throw "unsupported PackMan decoder startup";
- var end=entry+MAX_SCAN_SIZE;if(end>loaderEnd)end=loaderEnd;
- var at=entry,candidates=0;tail=0;
- while(at<end-5){var found=DEBUGGER.findSignature("61 E9 ?? ?? ?? ??",at,end-at);if(!found)break;
-  if(found+6+signed32(u32(found+2))==entry){tail=found+1;candidates++;}
+ var end=entry+MAX_SCAN_SIZE;
+ if(end>loaderEnd)end=loaderEnd;
+ var at=entry,candidates=0;
+ tail=0;
+ while(at<end-5){var found=DEBUGGER.findSignature("61 E9 ?? ?? ?? ??",at,end-at);
+ if(!found)break;
+  if(found+6+signed32(u32(found+2))==entry) {
+      tail=found+1;
+      candidates++;
+  }
   at=found+1;
  }
  if(candidates!=1)throw "missing or ambiguous PackMan return to patched entry";
@@ -64,9 +109,11 @@ function atEntry(){
 }
 function atTail(){
  if(DEBUGGER.ip()!=tail||DEBUGGER.readU8(tail)!=0xe9||tail+5+signed32(u32(tail+1))!=entry)throw "PackMan final return changed";
- checkRegisters();need(entry,5);
+ checkRegisters();
+ need(entry,5);
  if(DEBUGGER.readU8(entry)!=0xe9)throw "PackMan entry was not rewritten to its original-entry jump";
- oep=entry+5+signed32(u32(entry+1));var target=sectionAt(oep);
+ oep=entry+5+signed32(u32(entry+1));
+ var target=sectionAt(oep);
  if(target==null||oep>=loaderStart&&oep<loaderEnd||oep<base||oep>=imageEnd)throw "invalid PackMan original-entry target";
  DEBUGGER.log("PackMan completed POPAD, ESP="+hex(initialSP)+", patched-entry target="+hex(oep));
  DEBUGGER.setHardwareBreakpoint(entry,atPatchedEntry,1);
@@ -74,11 +121,15 @@ function atTail(){
 function atPatchedEntry(){
  if(DEBUGGER.ip()!=entry||DEBUGGER.readU8(entry)!=0xe9||entry+5+signed32(u32(entry+1))!=oep)throw "PackMan did not reach its patched entry";
  DEBUGGER.log("PackMan reached the executed patched entry at "+hex(entry));
- checkRegisters();DEBUGGER.setHardwareBreakpoint(oep,atOriginalEntry,1);
+ checkRegisters();
+ DEBUGGER.setHardwareBreakpoint(oep,atOriginalEntry,1);
 }
 function atOriginalEntry(){
  if(DEBUGGER.ip()!=oep)throw "PackMan did not execute its original-entry handoff";
- checkRegisters();var output=DEBUGGER.dumpAndRebuildAsPE(oep);
+ checkRegisters();
+ var output=DEBUGGER.dumpAndRebuildAsPE(oep);
  if(output==null||!output.save(OUTFILE))throw "cannot save rebuilt PackMan image";
- saved=true;DEBUGGER.log("PackMan wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(oep));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("PackMan wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(oep));
+ DEBUGGER.stop();
 }

@@ -20,7 +20,7 @@ var relocationsReady = false, rebuilt = false;
 var RELOCATION_LEA = "8D B5 ?? ?? AD 5B 91 AD 92";
 
 function getScriptInfo() {
-    return { name:  "UPX (MS-DOS MZ)", version: "1.0.0"};
+    return { name: "UPX (MS-DOS MZ)", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -105,10 +105,22 @@ function init() {
     var cursor = declaredSize - 1;
     flags = fileValue(cursor, 1);
     if (flags >= 64) throw "unsupported UPX MZ footer flags";
-    if (flags & 32) { cursor -= 2; maxAlloc = fileValue(cursor, 2); }
-    if (flags & 16) { cursor -= 2; minAlloc = fileValue(cursor, 2); }
-    if (flags & 8) { cursor -= 2; originalSP = fileValue(cursor, 2); }
-    if (flags & 4) { cursor -= 2; originalSS = fileValue(cursor, 2); }
+    if (flags & 32) {
+        cursor -= 2;
+        maxAlloc = fileValue(cursor, 2);
+    }
+    if (flags & 16) {
+        cursor -= 2;
+        minAlloc = fileValue(cursor, 2);
+    }
+    if (flags & 8) {
+        cursor -= 2;
+        originalSP = fileValue(cursor, 2);
+    }
+    if (flags & 4) {
+        cursor -= 2;
+        originalSS = fileValue(cursor, 2);
+    }
     if (cursor < headerBytes + 5 || maxAlloc < minAlloc) throw "invalid UPX MZ footer metadata";
     if (flags & 2) {
         if (fileValue(6, 2) != 1 || fileValue(24, 2) != 28 || fileValue(cursor - 5, 1) != 0xea)
@@ -143,7 +155,10 @@ function init() {
         throw "unsupported UPX MZ version, method or filter";
     var sum = 0;
     i = 4;
-    while (i < 26) { sum += fileValue(headerOffset + i, 1); i++; }
+    while (i < 26) {
+        sum += fileValue(headerOffset + i, 1);
+        i++;
+    }
     if (sum % 251 != fileValue(headerOffset + 26, 1)) throw "invalid UPX MZ header checksum";
     uncompressedLength = fileValue(headerOffset + 16, 3);
     var compressedLength = fileValue(headerOffset + 19, 3);
@@ -164,7 +179,9 @@ function init() {
     DEBUGGER.create(created);
 }
 
-function created() { DEBUGGER.setEntryPointBreakpoint(atPackedEntry); }
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atPackedEntry);
+}
 
 function targetExited() {
     if (!rebuilt) throw "UPX MZ target exited before its original entry was rebuilt";
@@ -188,7 +205,10 @@ function atPackedEntry() {
 function copyStep() {
     copySteps++;
     if (copySteps > MAX_COPY_STEPS) throw "UPX MZ decoder copy exceeded MAX_COPY_STEPS";
-    if ((DEBUGGER.reg("cs") & 65535) != copiedCS) { DEBUGGER.step(); return; }
+    if ((DEBUGGER.reg("cs") & 65535) != copiedCS) {
+        DEBUGGER.step();
+        return;
+    }
     DEBUGGER.onStep(null);
     var start = DEBUGGER.ip();
     var size = method == 14 ? 65536 - (start - copiedCS * 16) : decoderLength;
@@ -331,7 +351,10 @@ function verifyRuntimeImage(allowFarReturn) {
         var stackByte = allowFarReturn ? farReturnByte(loadBase + offset) : -1;
         if (stackByte >= 0) {
             if (actual != stackByte) throw "UPX MZ far-return stack bytes disagree with the restored entry";
-            if (actual != expected) { patchAddresses.push(loadBase + offset); patchBytes.push(expected); }
+            if (actual != expected) {
+                patchAddresses.push(loadBase + offset);
+                patchBytes.push(expected);
+            }
         } else if (actual != expected) {
             throw "UPX MZ runtime payload differs from its verified image at " + hex(offset);
         }

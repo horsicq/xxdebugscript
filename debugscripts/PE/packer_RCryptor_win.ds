@@ -21,7 +21,9 @@ function init() {
         recoverLegacy();
         return;
     }
-    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+    DEBUGGER.create(function () {
+        DEBUGGER.setEntryPointBreakpoint(atEntry);
+    });
 }
 function atEntry() {
     base = DEBUGGER.imageBase();
@@ -72,7 +74,10 @@ function recoverLegacy() {
     for (var i = 0; i < profiles.length; ++i) {
         var test = profiles[i];
         if (matches(raw, test.head) && matches(raw + test.push, [0x68]) &&
-            matches(raw + test.push + 5, test.handoff)) { profile = test; break; }
+            matches(raw + test.push + 5, test.handoff)) {
+                profile = test;
+                break;
+            }
     }
     need(profile != null, "unsupported 1.x entry sequence");
     var original = file.read(raw + profile.push + 1, 4) - imageBase;
@@ -107,7 +112,10 @@ function recoverLegacy() {
             file.write(at, (file.read(at, 4) ^ word) >>> 0, 4);
             at += 4;
         }
-        while (at < range.end) { file.write(at, file.read(at, 1) ^ range.key, 1); ++at; }
+        while (at < range.end) {
+            file.write(at, file.read(at, 1) ^ range.key, 1);
+            ++at;
+        }
     }
     need(file.read(oep, 4) == 0x6aec8b55 && file.read(oep + 4, 2) == 0x68ff &&
          file.write(opt + 16, original, 4), "1.x payload entry did not recover");

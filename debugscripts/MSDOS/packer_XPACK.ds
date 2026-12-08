@@ -15,41 +15,83 @@ function getDescription() {
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";MAX_IMAGE_SIZE=0x90000;MAX_RELOCATIONS=0xffff;';
 }
-function integer(v,lo,hi,n){if(typeof v!="number" || v%1 || v<lo || v>hi)throw n+" is outside its integer bounds";}
-function value(at,n){if(at<0 || at>Binary.size()-n)throw "XPACK metadata exceeds file";var v=0,m=1,i=0;while(i<n){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
-function word(at){if(at<0 || at>0x9fffe)throw "XPACK word exceeds conventional memory";return DEBUGGER.readU16(at);}
-function match(pattern,at,size){if(DEBUGGER.findSignature(pattern,at,size)!=at)throw "unsupported XPACK MZ decoder layout";}
+function integer(v,lo,hi,n) {
+    if(typeof v!="number" || v%1 || v<lo || v>hi)throw n+" is outside its integer bounds";
+}
+function value(at,n) {
+    if(at<0 || at>Binary.size()-n)throw "XPACK metadata exceeds file";
+    var v=0,m=1,i=0;
+    while(i<n) {
+        v+=Binary.readU8(at+i)*m;
+        m*=256;
+        i++;
+    }
+    return v;
+}
+function word(at) {
+    if(at<0 || at>0x9fffe)throw "XPACK word exceeds conventional memory";
+    return DEBUGGER.readU16(at);
+}
+function match(pattern,at,size) {
+    if(DEBUGGER.findSignature(pattern,at,size)!=at)throw "unsupported XPACK MZ decoder layout";
+}
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");
+ MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
  if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
- integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");integer(MAX_RELOCATIONS,0,65535,"MAX_RELOCATIONS");
+ integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");
+ integer(MAX_RELOCATIONS,0,65535,"MAX_RELOCATIONS");
  if(Binary.size()<1024 || value(0,2)!=0x5a4d || value(6,2) || value(26,2) || value(28,4)!=0x63617078 || value(32,2)!=0x7661)throw "expected a supported XPACK DOS MZ wrapper";
- header=value(8,2)*16;var pages=value(4,2),last=value(2,2);extent=(pages-1)*512+(last?last:512);
+ header=value(8,2)*16;
+ var pages=value(4,2),last=value(2,2);
+ extent=(pages-1)*512+(last?last:512);
  if(!pages || last>512 || header<36 || extent!=Binary.size() || value(20,2)!=0x398 || value(12,2)<value(10,2))throw "invalid XPACK MZ extent/entry/allocation";
- var code=value(22,2)*16;if(code+0x509>extent-header)throw "XPACK decoder exceeds its file";
- minAlloc=value(10,2);maxAlloc=value(12,2);
- DEBUGGER.onExit(function(){if(!saved)throw "XPACK exited before original MZ capture";});DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(entry);});
+ var code=value(22,2)*16;
+ if(code+0x509>extent-header)throw "XPACK decoder exceeds its file";
+ minAlloc=value(10,2);
+ maxAlloc=value(12,2);
+ DEBUGGER.onExit(function() {
+     if(!saved)throw "XPACK exited before original MZ capture";
+ });
+ DEBUGGER.create(function() {
+     DEBUGGER.setEntryPointBreakpoint(entry);
+ });
 }
 function entry(){
- psp=DEBUGGER.reg("ds")&65535;loadSegment=psp+16;loadBase=loadSegment*16;entryCS=DEBUGGER.reg("cs")&65535;var at=entryCS*16;
+ psp=DEBUGGER.reg("ds")&65535;
+ loadSegment=psp+16;
+ loadBase=loadSegment*16;
+ entryCS=DEBUGGER.reg("cs")&65535;
+ var at=entryCS*16;
  if(DEBUGGER.reg("es")!=psp || entryCS!=loadSegment+value(22,2) || DEBUGGER.ip()!=at+0x398 || loadBase+extent-header>0xa0000)throw "unsupported XPACK MZ launch mapping";
  match("B8 ?? ?? 15 ?? ?? 81 3E ?? ?? ?? ?? E8 F9 FF",at+0x398,15);
  match("0E 1F BE 20 01 B9 78 02 FC B2 ?? 80 C2 7F 30 14 46 49 75 F7",at+0x3fc,20);
  DEBUGGER.setHardwareBreakpoint(at+0x1e2,metadata,1);
 }
 function metadata(){
- var at=entryCS*16;if(DEBUGGER.reg("cs")!=entryCS || DEBUGGER.reg("ds")!=psp)throw "XPACK decoded metadata mapping differs";
+ var at=entryCS*16;
+ if(DEBUGGER.reg("cs")!=entryCS || DEBUGGER.reg("ds")!=psp)throw "XPACK decoded metadata mapping differs";
  match("8C D8 50 48 8E D8 A1 03 00 0E 1F A3 53 03 58 A3 A6 01",at+0x1e2,18);
  match("2E 8B 1E 22 01 53 03 DB 2E 8B 8F 24 01 2E 8B 97 84 01 03 DB 2E C5 B7 44 01",at+0x26b,25);
  match("8B 0C 85 C9 74 20 8B 44 02 83 C6 04 03 C5 8E C0 8B 1C 46 46 26 01 2F 41 74 E6 49 03 1C 46 46 26 01 2F E2 F7 EB DA",at+0x315,38);
  match("B8 ?? ?? 8E D0 BC ?? ?? FB 1E BF 10 00 33 C9 8E D9 8C 4D 02 C7 05 8A 03 2E C5 3E 84 03 B0 CE 86 05",at+0x35c,33);
  match("9A ?? ?? ?? ?? EB F9 1E 8E C6 AA 07 5A 4A 52 33 C0 B1 CF EB FD",at+0x383,21);
- originalSS=word(at+0x35d);originalSP=word(at+0x362);originalIP=word(at+0x384);originalCS=word(at+0x386);originalEntry=(loadSegment+originalCS)*16+originalIP;
- count=word(at+0x1b0)/4;firstBlock=word(at+0x122);nextBlock=firstBlock;
- copyBytes=word(at+0x436)+word(at+0x432);decoderCS=loadSegment+word(at+0x1a8)-16;decoder=decoderCS*16;
+ originalSS=word(at+0x35d);
+ originalSP=word(at+0x362);
+ originalIP=word(at+0x384);
+ originalCS=word(at+0x386);
+ originalEntry=(loadSegment+originalCS)*16+originalIP;
+ count=word(at+0x1b0)/4;
+ firstBlock=word(at+0x122);
+ nextBlock=firstBlock;
+ copyBytes=word(at+0x436)+word(at+0x432);
+ decoderCS=loadSegment+word(at+0x1a8)-16;
+ decoder=decoderCS*16;
  if(count%1 || count>MAX_RELOCATIONS || firstBlock>15 || copyBytes<0x409 || copyBytes>0xff00 || at+0x100+copyBytes>loadBase+extent-header || decoderCS<loadSegment || decoder+0x100+copyBytes>0xa0000 || (loadSegment+originalSS)*16>=0xa0000 || (loadSegment+originalSS)*16+originalSP>0xa0000)throw "invalid XPACK MZ metadata bounds";
- DEBUGGER.clearRelocations();DEBUGGER.setHardwareBreakpoint(decoder+0x258,copied,1);
+ DEBUGGER.clearRelocations();
+ DEBUGGER.setHardwareBreakpoint(decoder+0x258,copied,1);
 }
 function copied(){
  if(DEBUGGER.reg("cs")!=decoderCS)throw "XPACK copied decoder mapping differs";
@@ -62,41 +104,77 @@ function copied(){
   var tail=DEBUGGER.findSignature("1F 07 8B E5 5D 58 2E 8B 0E BE 01 C3",decoder+0x455,copyBytes-0x355);
   if(tail==null || DEBUGGER.findSignature("1F 07 8B E5 5D 58 2E 8B 0E BE 01 C3",tail+1,decoder+0x100+copyBytes-tail-1)!=null)throw "unsupported XPACK method-4 return";
  }
- blockStartBP=DEBUGGER.setHardwareBreakpoint(decoder+0x2a2,blockStart);blockEndBP=DEBUGGER.setHardwareBreakpoint(decoder+0x2ce,blockEnd);
- fixBP1=DEBUGGER.setHardwareBreakpoint(decoder+0x329,fixup);fixBP2=DEBUGGER.setHardwareBreakpoint(decoder+0x334,fixup);
- DEBUGGER.setHardwareBreakpoint(decoder+0x2df,decoded,1);DEBUGGER.setHardwareBreakpoint(decoder+0x315,relocationStream,1);DEBUGGER.setHardwareBreakpoint(decoder+0x33b,relocated,1);
+ blockStartBP=DEBUGGER.setHardwareBreakpoint(decoder+0x2a2,blockStart);
+ blockEndBP=DEBUGGER.setHardwareBreakpoint(decoder+0x2ce,blockEnd);
+ fixBP1=DEBUGGER.setHardwareBreakpoint(decoder+0x329,fixup);
+ fixBP2=DEBUGGER.setHardwareBreakpoint(decoder+0x334,fixup);
+ DEBUGGER.setHardwareBreakpoint(decoder+0x2df,decoded,1);
+ DEBUGGER.setHardwareBreakpoint(decoder+0x315,relocationStream,1);
+ DEBUGGER.setHardwareBreakpoint(decoder+0x33b,relocated,1);
 }
 function blockStart(){
  var index=word(decoder+0x122),mask=word(decoder+0x120),raw=Math.floor(mask/Math.pow(2,15-index))%2,source=(DEBUGGER.reg("ds")&65535)*16+(DEBUGGER.reg("si")&65535);
  if(index!=nextBlock || index>15 || blockSize || DEBUGGER.reg("di")!=0)throw "XPACK block sequence differs";
- blockRaw=raw!=0;blockES=DEBUGGER.reg("es")&65535;blockSize=raw?word(decoder+0x124+index*2):word(source);if(!raw && !blockSize)blockSize=65536;
+ blockRaw=raw!=0;
+ blockES=DEBUGGER.reg("es")&65535;
+ blockSize=raw?word(decoder+0x124+index*2):word(source);
+ if(!raw && !blockSize)blockSize=65536;
  blockOffset=blockES*16-loadBase;
  if(blockSize<1 || blockOffset<0 || blockOffset+blockSize>MAX_IMAGE_SIZE || blockES*16+blockSize>decoder || blockES*16+blockSize>0xa0000)throw "XPACK decoded block exceeds its original image bound";
- var i=0;while(i<blocks.length){if(blockOffset<blocks[i].end && blocks[i].start<blockOffset+blockSize)throw "XPACK decoded blocks overlap";i++;}
+ var i=0;
+ while(i<blocks.length) {
+     if(blockOffset<blocks[i].end && blocks[i].start<blockOffset+blockSize)throw "XPACK decoded blocks overlap";
+     i++;
+ }
 }
 function blockEnd(){
  if(!blockSize || DEBUGGER.reg("es")!=blockES || (blockRaw && DEBUGGER.reg("di")!=blockSize%65536) || (!blockRaw && DEBUGGER.reg("ax")!=blockSize%65536) || DEBUGGER.reg("cx")!=(blockRaw?0:blockSize%65536))throw "XPACK actual block completion differs";
- blocks.push({start:blockOffset,end:blockOffset+blockSize});covered+=blockSize;if(blockOffset+blockSize>highest)highest=blockOffset+blockSize;blockSize=0;nextBlock++;
+ blocks.push({start:blockOffset,end:blockOffset+blockSize});
+ covered+=blockSize;
+ if(blockOffset+blockSize>highest)highest=blockOffset+blockSize;
+ blockSize=0;
+ nextBlock++;
 }
 function decoded(){
- DEBUGGER.removeBreakpoint(blockStartBP);DEBUGGER.removeBreakpoint(blockEndBP);
+ DEBUGGER.removeBreakpoint(blockStartBP);
+ DEBUGGER.removeBreakpoint(blockEndBP);
  if(blockSize || nextBlock!=16 || !covered || covered!=highest || covered>MAX_IMAGE_SIZE || originalEntry<loadBase || originalEntry>=loadBase+covered)throw "XPACK original module extent is incomplete";
- imageSize=covered;snapshot=DEBUGGER.dump(loadBase,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot XPACK original MZ";
+ imageSize=covered;
+ snapshot=DEBUGGER.dump(loadBase,imageSize);
+ if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot XPACK original MZ";
 }
-function streamWord(){if(streamCursor>streamSize-2)throw "XPACK relocation stream exceeds its decoded extent";var v=word(streamBase+streamCursor);streamCursor+=2;return v;}
+function streamWord() {
+    if(streamCursor>streamSize-2)throw "XPACK relocation stream exceeds its decoded extent";
+    var v=word(streamBase+streamCursor);
+    streamCursor+=2;
+    return v;
+}
 function relocationStream(){
  if(snapshot==null || !count)throw "XPACK unexpected relocation stream";
- streamBase=(DEBUGGER.reg("ds")&65535)*16+(DEBUGGER.reg("si")&65535);streamSize=DEBUGGER.reg("di")&65535;
+ streamBase=(DEBUGGER.reg("ds")&65535)*16+(DEBUGGER.reg("si")&65535);
+ streamSize=DEBUGGER.reg("di")&65535;
  if(streamSize<2 || streamSize%2 || streamBase<decoder+0x100+copyBytes || streamBase+streamSize>0xa0000)throw "XPACK relocation buffer exceeds its bounds";
  var finished=false;
  while(!finished){
-  var n=streamWord();if(!n){finished=true;break;}n=n==65535?1:n+1;
+  var n=streamWord();
+  if(!n) {
+      finished=true;
+      break;
+  }
+  n=n==65535?1:n+1;
   if(sites.length+n>count)throw "XPACK relocation group exceeds retained count";
   var segment=streamWord(),offset=streamWord(),i=0;
   while(i<n){
-   if(i)offset=(offset+streamWord())%65536;var site=segment*16+offset;
+   if(i)offset=(offset+streamWord())%65536;
+   var site=segment*16+offset;
    if(site>imageSize-2 || seen["r"+site] || seen["r"+(site-1)] || seen["r"+(site+1)])throw "XPACK relocation is outside image or overlaps another word";
-   seen["r"+site]=true;sites.push(site);var v=(snapshot.read(site,2)+loadSegment)%65536;fixedBytes["b"+site]=v%256;fixedBytes["b"+(site+1)]=Math.floor(v/256);DEBUGGER.addRelocation(site,16);i++;
+   seen["r"+site]=true;
+   sites.push(site);
+   var v=(snapshot.read(site,2)+loadSegment)%65536;
+   fixedBytes["b"+site]=v%256;
+   fixedBytes["b"+(site+1)]=Math.floor(v/256);
+   DEBUGGER.addRelocation(site,16);
+   i++;
   }
  }
  if(!finished || streamCursor!=streamSize || sites.length!=count)throw "XPACK incomplete relocation stream/count";
@@ -104,34 +182,66 @@ function relocationStream(){
 }
 function fixup(){
  var site=(DEBUGGER.reg("es")&65535)*16+(DEBUGGER.reg("bx")&65535)-loadBase;
- if(!ready || applied>=sites.length || site!=sites[applied] || DEBUGGER.reg("bp")!=loadSegment)throw "XPACK actual relocation operation differs";applied++;
+ if(!ready || applied>=sites.length || site!=sites[applied] || DEBUGGER.reg("bp")!=loadSegment)throw "XPACK actual relocation operation differs";
+ applied++;
 }
-function expectedByte(at){var v=fixedBytes["b"+at];return typeof v=="number"?v:snapshot.read(at,1);}
-function verify(){var live=DEBUGGER.dump(loadBase,imageSize),i=0;if(live==null)throw "cannot verify XPACK original module";while(i<imageSize){if(live.read(i,1)!=expectedByte(i))throw "XPACK module changed outside its complete SEG16 fixups";i++;}}
+function expectedByte(at) {
+    var v=fixedBytes["b"+at];
+    return typeof v=="number"?v:snapshot.read(at,1);
+}
+function verify() {
+    var live=DEBUGGER.dump(loadBase,imageSize),i=0;
+    if(live==null)throw "cannot verify XPACK original module";
+    while(i<imageSize) {
+        if(live.read(i,1)!=expectedByte(i))throw "XPACK module changed outside its complete SEG16 fixups";
+        i++;
+    }
+}
 function relocated(){
- DEBUGGER.removeBreakpoint(fixBP1);DEBUGGER.removeBreakpoint(fixBP2);
+ DEBUGGER.removeBreakpoint(fixBP1);
+ DEBUGGER.removeBreakpoint(fixBP2);
  if(snapshot==null || (count && (!ready || streamCursor!=DEBUGGER.reg("si")+2 || applied!=count)) || (!count && sites.length))throw "XPACK did not apply its complete relocation stream";
- verify();DEBUGGER.setRelocationsComplete();ready=true;DEBUGGER.setHardwareBreakpoint(decoder+0x383,transfer,1);DEBUGGER.setHardwareBreakpoint(decoder+0x38a,overflowEntry,1);
+ verify();
+ DEBUGGER.setRelocationsComplete();
+ ready=true;
+ DEBUGGER.setHardwareBreakpoint(decoder+0x383,transfer,1);
+ DEBUGGER.setHardwareBreakpoint(decoder+0x38a,overflowEntry,1);
 }
 function transfer(){
  if(DEBUGGER.reg("ss")!=loadSegment+originalSS || DEBUGGER.reg("sp")!=originalSP || DEBUGGER.readU8(originalEntry)!=0xce || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || (DEBUGGER.reg("ax")&255)!=expectedByte(originalEntry-loadBase))throw "XPACK overflow handoff state differs";
- transferFlags=DEBUGGER.reg("flags");if(!(transferFlags&0x800))throw "XPACK OEP overflow trap is not armed";
+ transferFlags=DEBUGGER.reg("flags");
+ if(!(transferFlags&0x800))throw "XPACK OEP overflow trap is not armed";
 }
 function overflowEntry(){
  var stack=(loadSegment+originalSS)*16,sp=(originalSP+65536-10)%65536;
  if(!transferFlags || DEBUGGER.reg("ss")!=loadSegment+originalSS || DEBUGGER.reg("sp")!=sp || word(stack+sp)!=(originalIP+1)%65536 || word(stack+(sp+2)%65536)!=loadSegment+originalCS || DEBUGGER.reg("si")!=loadSegment+originalCS || DEBUGGER.reg("di")!=originalIP)throw "XPACK actual OEP overflow frame differs";
- restoring=true;DEBUGGER.setHardwareBreakpoint(originalEntry,save,1);
+ restoring=true;
+ DEBUGGER.setHardwareBreakpoint(originalEntry,save,1);
 }
 function save(){
  if(!ready || !restoring || DEBUGGER.reg("cs")!=loadSegment+originalCS || DEBUGGER.reg("ss")!=loadSegment+originalSS || DEBUGGER.reg("sp")!=(originalSP+65536-4)%65536 || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp)throw "XPACK restored original entry/stack/PSP differs";
  /* FAR CALL(4), INTO(6), and the handler's PUSH DS(2): six real words. */
  var words=[psp,originalIP,loadSegment+originalCS,transferFlags&65535,0x388,decoderCS],stack=(loadSegment+originalSS)*16,i=0;
- while(i<6){var address=stack+(originalSP+65536-12+i*2)%65536;if(word(address)!=words[i])throw "XPACK CALL/INTO stack footprint differs";i++;}
- i=0;while(i<12){var address=stack+(originalSP+65536-12+i)%65536,at=address-loadBase;if(at>=0 && at<imageSize && !DEBUGGER.writeU8(address,expectedByte(at)))throw "cannot restore verified XPACK stack footprint";i++;}
+ while(i<6) {
+     var address=stack+(originalSP+65536-12+i*2)%65536;
+     if(word(address)!=words[i])throw "XPACK CALL/INTO stack footprint differs";
+     i++;
+ }
+ i=0;
+ while(i<12) {
+     var address=stack+(originalSP+65536-12+i)%65536,at=address-loadBase;
+     if(at>=0 && at<imageSize && !DEBUGGER.writeU8(address,expectedByte(at)))throw "cannot restore verified XPACK stack footprint";
+     i++;
+ }
  /* The packed program was really entered with SP-4. Select the retained
   * original header SP only for serialization, execute nothing, then restore. */
- verify();var oldSP=DEBUGGER.reg("sp");if(!DEBUGGER.setReg("sp",originalSP))throw "cannot select retained XPACK header SP";
- var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);if(!DEBUGGER.setReg("sp",oldSP))throw "cannot restore executed XPACK handoff SP";
+ verify();
+ var oldSP=DEBUGGER.reg("sp");
+ if(!DEBUGGER.setReg("sp",originalSP))throw "cannot select retained XPACK header SP";
+ var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);
+ if(!DEBUGGER.setReg("sp",oldSP))throw "cannot restore executed XPACK handoff SP";
  if(output==null || !output.save(OUTFILE))throw "cannot save XPACK original MZ";
- saved=true;DEBUGGER.log("XPACK wrote "+OUTFILE+", module bytes="+imageSize+", relocations="+count);DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("XPACK wrote "+OUTFILE+", module bytes="+imageSize+", relocations="+count);
+ DEBUGGER.stop();
 }

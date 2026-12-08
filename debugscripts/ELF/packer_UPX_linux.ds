@@ -17,7 +17,7 @@ var MAX_ENTRY_WRITES = 0x400;
 var bigEndian = false;
 
 function getScriptInfo() {
-    return { name:  "UPX (Linux)", version: "1.0.0"};
+    return { name: "UPX (Linux)", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -116,7 +116,9 @@ function init() {
     DEBUGGER.create(created);
 }
 
-function created() { DEBUGGER.setEntryPointBreakpoint(atPackedEntry); }
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atPackedEntry);
+}
 
 function targetExited() {
     if (!rebuilt) throw "UPX Linux target exited before its original entry was rebuilt";
@@ -127,11 +129,26 @@ function atPackedEntry() {
     if (base != expectedBase || DEBUGGER.ip() != packedEntry || DEBUGGER.pointerSize() != wordSize)
         throw "ELF execution address or width does not match the packed file";
     var prefix = "", prefixSize = 0;
-    if (machine == 3) { prefix = "50 E8 ?? ?? ?? ??"; prefixSize = 6; }
-    else if (machine == 62) { prefix = "50 52 E8 ?? ?? ?? ??"; prefixSize = 7; }
-    else if (machine == 40) { prefix = "03 00 2D E9 18 D0 4D E2"; prefixSize = 8; }
-    else if (machine == 183) { prefix = "E0 07 BF A9 ?? ?? ?? 18 ?? ?? ?? 94"; prefixSize = 12; }
-    else { prefix = bigEndian ? "04 11 ?? ?? 27 FE 00 00" : "?? ?? 11 04 00 00 FE 27"; prefixSize = 8; }
+    if (machine == 3) {
+        prefix = "50 E8 ?? ?? ?? ??";
+        prefixSize = 6;
+    }
+    else if (machine == 62) {
+        prefix = "50 52 E8 ?? ?? ?? ??";
+        prefixSize = 7;
+    }
+    else if (machine == 40) {
+        prefix = "03 00 2D E9 18 D0 4D E2";
+        prefixSize = 8;
+    }
+    else if (machine == 183) {
+        prefix = "E0 07 BF A9 ?? ?? ?? 18 ?? ?? ?? 94";
+        prefixSize = 12;
+    }
+    else {
+        prefix = bigEndian ? "04 11 ?? ?? 27 FE 00 00" : "?? ?? 11 04 00 00 FE 27";
+        prefixSize = 8;
+    }
     if (DEBUGGER.findSignature(prefix, packedEntry, prefixSize) != packedEntry)
         throw "unsupported UPX Linux entry stub";
     // UPX restores the original ELF header before the remaining load segments.

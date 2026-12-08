@@ -19,18 +19,28 @@ function getDescription() {
 function getDefaultOptions() {
     return "OUTFILE=\"unpacked.exe\"";
 }
-function bounded(v,lo,hi,n){if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;}
-function u16(a){return DEBUGGER.readU16(a);}
-function u32(a){return DEBUGGER.readU32(a);}
+function bounded(v,lo,hi,n) {
+    if(typeof v!="number"||v%1||v<lo||v>hi)throw "invalid "+n;
+}
+function u16(a) {
+    return DEBUGGER.readU16(a);
+}
+function u32(a) {
+    return DEBUGGER.readU32(a);
+}
 // Start the target-specific workflow.
 function init() {
  if(!PE.isPE()||PE.getMachine()!=0x14c)throw "NoNamePacker requires an x86 PE32 image";
  OUTFILE=DEBUGGER.getOption("OUTFILE");
  if(typeof OUTFILE!="string"||!OUTFILE.length)throw "OUTFILE must be a nonempty string";
- DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+ DEBUGGER.create(function() {
+     DEBUGGER.setEntryPointBreakpoint(atEntry);
+ });
 }
 function atEntry(){
- base=DEBUGGER.imageBase();entry=DEBUGGER.ip();entryRva=entry-base;
+ base=DEBUGGER.imageBase();
+ entry=DEBUGGER.ip();
+ entryRva=entry-base;
  if(DEBUGGER.pointerSize()!=4)throw "NoNamePacker execution width mismatch";
  /* stub shape: pusha; call $+5; pop ebp; sub ebp,imm; mov ecx,imm;
   * sub ecx,imm; mov edx,ebp; add edx,imm; lea edi,[edx]; mov esi,edi;
@@ -39,7 +49,8 @@ function atEntry(){
   throw "unsupported NoNamePacker stub shape";
  var nt=base+u32(base+0x3c),opt=nt+24;
  if(u16(opt)!=0x10b)throw "NoNamePacker optional-header mismatch";
- var size=u32(opt+56);bounded(size,0x1000,0x10000000,"image size");
+ var size=u32(opt+56);
+ bounded(size,0x1000,0x10000000,"image size");
  imageEnd=base+size;
  var nsec=u16(nt+6),optsz=u16(nt+20),so=nt+24+optsz;
  bounded(nsec,1,32,"section count");
@@ -49,13 +60,18 @@ function atEntry(){
  while(i<nsec){
   var vad=u32(so+i*40+12),vsz=u32(so+i*40+8),flags=u32(so+i*40+36);
   if(vsz>0x1000&&(flags&0x20000000)==0&&!(vad<=entryRva&&entryRva<vad+Math.max(vsz,1))){
-   if(vsz>bestVs){bestVs=vsz;tgtVa=base+vad;tgtEnd=tgtVa+vsz;}
+   if(vsz>bestVs) {
+       bestVs=vsz;
+       tgtVa=base+vad;
+       tgtEnd=tgtVa+vsz;
+   }
   }
   i++;
  }
  if(!bestVs)throw "NoNamePacker: no restorable target section found";
  DEBUGGER.log("NoNamePacker stub ok: target="+hex(tgtVa)+".."+hex(tgtEnd)+" vsz="+hex(bestVs));
- DEBUGGER.onStep(onStep);DEBUGGER.step();
+ DEBUGGER.onStep(onStep);
+ DEBUGGER.step();
 }
 function onStep(){
  steps++;
@@ -65,12 +81,18 @@ function onStep(){
   var d=DEBUGGER.dumpAndRebuildAsPE(ip);
   d.save(OUTFILE);
   DEBUGGER.log("NoNamePacker: dumped "+d.size()+" bytes -> "+OUTFILE);
-  DEBUGGER.stop();return;
+  DEBUGGER.stop();
+  return;
  }
  /* the stub dispatches through engine API-thunk modules outside the image;
   * tolerate that, but fail if it stays outside for too long */
- if(ip<base||ip>=imageEnd){outside++;if(outside>50000)throw "NoNamePacker: stub ran away outside the image at "+hex(ip)+" (step "+steps+")";}
+ if(ip<base||ip>=imageEnd) {
+     outside++;
+     if(outside>50000)throw "NoNamePacker: stub ran away outside the image at "+hex(ip)+" (step "+steps+")";
+ }
  else outside=0;
- if(steps>=30000000){throw "NoNamePacker: step cap reached at "+hex(ip);}
+ if(steps>=30000000) {
+     throw "NoNamePacker: step cap reached at "+hex(ip);
+ }
  DEBUGGER.step();
 }

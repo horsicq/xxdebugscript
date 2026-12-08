@@ -6,7 +6,7 @@ var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000, MAX_RELOCATIONS=0x100000, MA
 var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
 var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
 function getScriptInfo() {
-    return { name:  "MEW (Windows)", version: "1.1.0"};
+    return { name: "MEW (Windows)", version: "1.1.0" };
 }
 
 function getDescription() {
@@ -18,8 +18,10 @@ function getDefaultOptions() {
 }
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
- MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");MAX_BLOCKS=DEBUGGER.getOption("MAX_BLOCKS");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ MAX_BLOCKS=DEBUGGER.getOption("MAX_BLOCKS");
  if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
  if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
  if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from 16 to 1048576";
@@ -28,51 +30,93 @@ function init() {
  if(!PE.isPE()) throw "expected a Windows PE image";
  var machine=PE.getMachine();
  if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported MEW PE machine";
- checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+ checkFamily();
+ DEBUGGER.onExit(earlyExit);
+ DEBUGGER.create(created);
 }
-function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
-function earlyExit(){if(!saved) throw "MEW target exited before its original entry was rebuilt";}
-function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "MEW metadata outside image";}
-function u8(address){need(address,1);return DEBUGGER.readU8(address);}
-function u32(address){need(address,4);return DEBUGGER.readU32(address);}
-function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry);
+}
+function earlyExit() {
+    if(!saved) throw "MEW target exited before its original entry was rebuilt";
+}
+function need(address,size) {
+    if(size<1 || address<base || address>imageEnd-size) throw "MEW metadata outside image";
+}
+function u8(address) {
+    need(address,1);
+    return DEBUGGER.readU8(address);
+}
+function u32(address) {
+    need(address,4);
+    return DEBUGGER.readU32(address);
+}
+function signed32(value) {
+    return value>=0x80000000?value-0x100000000:value;
+}
 function atEntry(){
- base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ base=DEBUGGER.imageBase();
+ entry=DEBUGGER.ip();
  var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
  var size=DEBUGGER.readU32(optional+56);
  if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported MEW image bounds";
- imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ imageEnd=base+size;
+ need(nt,24);
+ need(optional,wordSize==8?112:96);
  if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "MEW execution width mismatch";
- sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
- if(!sectionCount || sectionCount>96) throw "invalid MEW sections";need(table,sectionCount*40);
- var i=0;while(i<sectionCount){var p=table+i*40;var amount=u32(p+8),raw=u32(p+16);if(raw>amount)amount=raw;
- starts[i]=base+u32(p+12);ends[i]=starts[i]+amount;names[i]=PE.getSectionName(i);
+ sectionCount=DEBUGGER.readU16(nt+6);
+ var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid MEW sections";
+ need(table,sectionCount*40);
+ var i=0;
+ while(i<sectionCount){var p=table+i*40;
+ var amount=u32(p+8),raw=u32(p+16);
+ if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);
+ ends[i]=starts[i]+amount;
+ names[i]=PE.getSectionName(i);
  if(starts[i]<base || ends[i]>imageEnd || ends[i]<starts[i]) throw "invalid MEW section range";
- if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ if(entry>=starts[i] && entry<ends[i]) {
+     stubStart=starts[i];
+     stubEnd=ends[i];
+ }
+ i++;}
  locate();
 }
 function armEntry(address){
- need(address,1);if(address==entry) throw "MEW handoff points back to packed entry";
- originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+ need(address,1);
+ if(address==entry) throw "MEW handoff points back to packed entry";
+ originalEntry=address;
+ DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
 }
 function saveOriginal(){
  if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "MEW did not reach its original entry";
  if(observedAppack && DEBUGGER.getOption("ADD_RELOCS") && !blocksComplete)throw "MEW decompression metadata observation did not complete";
  var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
  if(dump==null || !dump.save(OUTFILE)) throw "cannot save MEW rebuilt PE";
- saved=true;DEBUGGER.log("MEW wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("MEW wrote "+OUTFILE+" OEP="+hex(originalEntry));
+ DEBUGGER.stop();
 }
-function checkFamily(){if(wordSize!=4)throw "MEW supports PE32 only";}
+function checkFamily() {
+    if(wordSize!=4)throw "MEW supports PE32 only";
+}
 var transfer=0;
 function locate(){
- var headers=starts[0]-base;if(headers<64 || headers>MAX_SCAN_SIZE)throw "MEW header bounds unsupported";
+ var headers=starts[0]-base;
+ if(headers<64 || headers>MAX_SCAN_SIZE)throw "MEW header bounds unsupported";
  var old=DEBUGGER.findSignature("BE ?? ?? ?? ?? AD 91 AD 93 53 AD 96 56 5F AC C0 C0",base,headers);
  if(old!=null){
   var tail=DEBUGGER.findSignature("AA E2 ?? C3",old,headers-(old-base));
-  if(tail==null)throw "unsupported early MEW decode tail";transfer=tail+3;
+  if(tail==null)throw "unsupported early MEW decode tail";
+  transfer=tail+3;
  }else{
   var ten=DEBUGGER.findSignature("87 F2 5E 59 E2 ?? AD FF E0",base,headers);
-  if(ten!=null){transfer=ten+7;DEBUGGER.setHardwareBreakpoint(transfer,decodedTen,1);return;}
+  if(ten!=null) {
+      transfer=ten+7;
+      DEBUGGER.setHardwareBreakpoint(transfer,decodedTen,1);
+      return;
+  }
   var eleven=DEBUGGER.findSignature("FF 53 F4 AB 85 C0 75 ?? C3",base,headers);
   if(eleven==null || (!PE.isSectionNamePresent("MEW") && !PE.isSectionNamePresent(".decode")))throw "unsupported MEW header stub";
   if(DEBUGGER.getOption("ADD_RELOCS"))observeAppackBlocks(headers);
@@ -80,16 +124,26 @@ function locate(){
  }
  DEBUGGER.setHardwareBreakpoint(transfer,stackTransfer,1);
 }
-function stackTransfer(){var address=DEBUGGER.readU32(DEBUGGER.reg("esp"));if(address<starts[0] || address>=ends[0])throw "MEW return is outside payload";armEntry(address);}
+function stackTransfer() {
+    var address=DEBUGGER.readU32(DEBUGGER.reg("esp"));
+    if(address<starts[0] || address>=ends[0])throw "MEW return is outside payload";
+    armEntry(address);
+}
 function decodedTen(){
  /* MEW10 first jumps into its freshly decoded import-restoring loader. */
- var address=DEBUGGER.reg("eax");need(address,1);
- if(address>=starts[0] && address<ends[0]){armEntry(address);return;}
+ var address=DEBUGGER.reg("eax");
+ need(address,1);
+ if(address>=starts[0] && address<ends[0]) {
+     armEntry(address);
+     return;
+ }
  if(address<stubStart || address>=stubEnd)throw "MEW10 decoded loader is outside stub section";
- var limit=stubEnd-address;if(limit>MAX_SCAN_SIZE)throw "MEW10 decoded loader exceeds MAX_SCAN_SIZE";
+ var limit=stubEnd-address;
+ if(limit>MAX_SCAN_SIZE)throw "MEW10 decoded loader exceeds MAX_SCAN_SIZE";
  var p=DEBUGGER.findSignature("83 EE 04 4E 4E AC 48 84 C0 74 ?? 48 84 C0 74 ??",address,limit);
  if(p==null)throw "unsupported MEW10 decoded import terminator";
- var ret=p+16+DEBUGGER.readU8(p+15);if(DEBUGGER.readU8(p+15)>=128)ret-=256;
+ var ret=p+16+DEBUGGER.readU8(p+15);
+ if(DEBUGGER.readU8(p+15)>=128)ret-=256;
  if(ret<address || ret>=stubEnd || u8(ret)!=0xc3)throw "invalid MEW10 decoded return";
  DEBUGGER.setHardwareBreakpoint(ret,stackTransfer,1);
 }
@@ -115,10 +169,12 @@ function atAppackBlockStart(){
 function atAppackBlockEnd(){
  var end=DEBUGGER.reg("edi"),stream=DEBUGGER.reg("esi");
  if(!activeBlock||end<=activeBlock||end>ends[0]||stream<stubStart||stream>stubEnd-8)throw "invalid MEW decoded block extent";
- decodedBlocks.push({start:activeBlock,end:end});activeBlock=0;
+ decodedBlocks.push({start:activeBlock,end:end});
+ activeBlock=0;
  if(u32(stream))return;
  if(u32(stream+4)!=decodedBlocks[decodedBlocks.length-1].start)throw "MEW final block does not match import metadata";
- blocksComplete=true;recoverAppackRelocations();
+ blocksComplete=true;
+ recoverAppackRelocations();
 }
 function recoverAppackRelocations(){
  if(decodedBlocks.length<2)throw "incomplete MEW Appack output blocks";
@@ -126,31 +182,58 @@ function recoverAppackRelocations(){
  // Only the actual penultimate output in the terminal payload page is a
  // supported retained-table layout. Other observed layouts retain the old
  // fixed-base behavior; they are never declared relocation-complete.
- if(table%0x1000||table<ends[0]-0x1000){DEBUGGER.log("MEW Appack has no supported terminal retained relocation block; preserving exposed PE metadata");return;}
+ if(table%0x1000||table<ends[0]-0x1000) {
+     DEBUGGER.log("MEW Appack has no supported terminal retained relocation block; preserving exposed PE metadata");
+     return;
+ }
  if(end>ends[0]||end-table<0x0c)throw "incomplete MEW retained relocation metadata";
  var p=table;
- while(p<block.start){if(u8(p))throw "invalid MEW leading relocation padding";p++;}
- p=block.end;while(p<end){if(u8(p))throw "invalid MEW trailing relocation padding";p++;}
+ while(p<block.start) {
+     if(u8(p))throw "invalid MEW leading relocation padding";
+     p++;
+ }
+ p=block.end;
+ while(p<end) {
+     if(u8(p))throw "invalid MEW trailing relocation padding";
+     p++;
+ }
  var cursor=table,previousPage=-1,previousTarget=-1,entries=[];
  while(cursor<end){
   if(end-cursor<8)throw "partial MEW relocation block";
   var page=u32(cursor),size=u32(cursor+4),position=cursor+8,count=0,padded=false;
   if(page%0x1000||page<=previousPage||page<starts[0]-base||page>=table-base||size<0x0c||size%4||size>end-cursor)throw "invalid MEW retained relocation block";
   while(position<cursor+size){
-   var item=DEBUGGER.readU16(position),type=Math.floor(item/0x1000),offset=item%0x1000;position+=2;
-   if(!type){if(item||padded||position!=cursor+size)throw "invalid MEW relocation block padding";padded=true;continue;}
+   var item=DEBUGGER.readU16(position),type=Math.floor(item/0x1000),offset=item%0x1000;
+   position+=2;
+   if(!type) {
+       if(item||padded||position!=cursor+size)throw "invalid MEW relocation block padding";
+       padded=true;
+       continue;
+   }
    var target=page+offset;
    if(type!=3||padded||target<=previousTarget||target>table-base-4)throw "invalid MEW retained HIGHLOW target";
    var mapped=false,i=0;
-   while(i<decodedBlocks.length-2){if(base+target>=decodedBlocks[i].start&&base+target<=decodedBlocks[i].end-4)mapped=true;i++;}
+   while(i<decodedBlocks.length-2) {
+       if(base+target>=decodedBlocks[i].start&&base+target<=decodedBlocks[i].end-4)mapped=true;
+       i++;
+   }
    if(!mapped)throw "MEW relocation target is outside recorded payload blocks";
    if(entries.length>=MAX_RELOCATIONS)throw "MEW relocation count exceeds MAX_RELOCATIONS";
-   entries.push(target);previousTarget=target;count++;
+   entries.push(target);
+   previousTarget=target;
+   count++;
   }
   if(!count)throw "empty MEW retained relocation block";
-  previousPage=page;cursor+=size;
+  previousPage=page;
+  cursor+=size;
  }
  if(cursor!=end||!entries.length)throw "incomplete MEW retained relocation stream";
- DEBUGGER.clearRelocations();var i=0;while(i<entries.length){DEBUGGER.addRelocation(entries[i],3);i++;}
- DEBUGGER.setRelocationsComplete();DEBUGGER.log("MEW recovered "+entries.length+" retained HIGHLOW relocations from the observed Appack output block");
+ DEBUGGER.clearRelocations();
+ var i=0;
+ while(i<entries.length) {
+     DEBUGGER.addRelocation(entries[i],3);
+     i++;
+ }
+ DEBUGGER.setRelocationsComplete();
+ DEBUGGER.log("MEW recovered "+entries.length+" retained HIGHLOW relocations from the observed Appack output block");
 }

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 // Author: hors <horsicq@gmail.com>
 function getScriptInfo() {
-    return { name:  "SWAG Disk Update (DOS)", version: "1.0"};
+    return { name: "SWAG Disk Update (DOS)", version: "1.0" };
 }
 
 function getDescription() {

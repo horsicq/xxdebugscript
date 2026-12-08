@@ -13,7 +13,7 @@ var copyDestination = 0, decoderLength = 0, packedEntry = 0;
 var decoderWatch = 0, markerHits = 0, rebuilt = false;
 
 function getScriptInfo() {
-    return { name:  "UPX (MS-DOS COM)", version: "1.0.0"};
+    return { name: "UPX (MS-DOS COM)", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -59,12 +59,21 @@ function init() {
         throw "MAX_IMAGE_SIZE must be an integer from 1024 to 65280";
     if (Binary.size() < 64 || Binary.size() > MAX_IMAGE_SIZE) throw "unsupported UPX COM file size";
 
-    requireByte(0, 0x81); requireByte(1, 0xfc);
-    requireByte(4, 0x77); requireByte(5, 2); requireByte(6, 0xcd); requireByte(7, 0x20);
-    requireByte(8, 0xb9); requireByte(11, 0xbe); requireByte(14, 0xbf);
+    requireByte(0, 0x81);
+    requireByte(1, 0xfc);
+    requireByte(4, 0x77);
+    requireByte(5, 2);
+    requireByte(6, 0xcd);
+    requireByte(7, 0x20);
+    requireByte(8, 0xb9);
+    requireByte(11, 0xbe);
+    requireByte(14, 0xbf);
     var fixed = [0xbb, 0, 0x80, 0xfd, 0xf3, 0xa4, 0xfc, 0x87, 0xf7, 0x83, 0xee];
     var i = 0;
-    while (i < fixed.length) { requireByte(17 + i, fixed[i]); i++; }
+    while (i < fixed.length) {
+        requireByte(17 + i, fixed[i]);
+        i++;
+    }
     if (fileValue(9, 2) != Binary.size() || fileValue(12, 2) != Binary.size() + 256)
         throw "UPX COM copy bounds do not match the packed file";
     copyDestination = fileValue(15, 2);
@@ -73,7 +82,8 @@ function init() {
 
     var cursor = 29;
     if (fileValue(cursor, 2) == 0xed19) cursor += 2; /* optional sbb bp,bp */
-    requireByte(cursor, 0x57); cursor++;
+    requireByte(cursor, 0x57);
+    cursor++;
     var filterReturn = fileValue(cursor, 1) == 0x57;
     if (filterReturn) cursor++;
     requireByte(cursor, 0xe9);
@@ -86,7 +96,10 @@ function init() {
         throw "unsupported UPX COM header version, format or compression method";
     var sum = 0;
     i = 4;
-    while (i < 21) { sum += fileValue(headerOffset + i, 1); i++; }
+    while (i < 21) {
+        sum += fileValue(headerOffset + i, 1);
+        i++;
+    }
     if (sum % 251 != fileValue(headerOffset + 21, 1)) throw "invalid UPX COM header checksum";
     originalLength = fileValue(headerOffset + 16, 2);
     compressedLength = fileValue(headerOffset + 18, 2);
@@ -110,18 +123,28 @@ function init() {
 
     /* The NRV2B-16 marker is JCXZ immediately after call getbit_cx. Its zero
      * value denotes the end of the stream, before any optional unfilter. */
-    requireByte(decoderOffset, 0xa4); requireByte(decoderOffset + 1, 0xe8);
-    requireByte(decoderOffset + 4, 0x72); requireByte(decoderOffset + 5, 0xfa);
-    requireByte(decoderOffset + 6, 0x41); requireByte(decoderOffset + 7, 0xe8);
-    requireByte(decoderOffset + 10, 0xe3); requireByte(decoderOffset + 12, 0x73);
-    requireByte(decoderOffset + 14, 0x83); requireByte(decoderOffset + 15, 0xe9); requireByte(decoderOffset + 16, 3);
+    requireByte(decoderOffset, 0xa4);
+    requireByte(decoderOffset + 1, 0xe8);
+    requireByte(decoderOffset + 4, 0x72);
+    requireByte(decoderOffset + 5, 0xfa);
+    requireByte(decoderOffset + 6, 0x41);
+    requireByte(decoderOffset + 7, 0xe8);
+    requireByte(decoderOffset + 10, 0xe3);
+    requireByte(decoderOffset + 12, 0x73);
+    requireByte(decoderOffset + 14, 0x83);
+    requireByte(decoderOffset + 15, 0xe9);
+    requireByte(decoderOffset + 16, 3);
     var doneDisplacement = fileValue(decoderOffset + 11, 1);
     if (doneDisplacement >= 128) doneDisplacement -= 256;
     var done = decoderOffset + 12 + doneDisplacement;
     if (done < decoderOffset || done >= Binary.size()) throw "UPX COM end marker targets outside the decoder";
     if (!filterId) requireByte(done, 0xc3);
     else if (filterId % 3 == 0) requireByte(done, 0x5e);
-    else { requireByte(done, 0xb0); requireByte(done + 1, filterId % 3 == 1 ? 0xe8 : 0xe9); requireByte(done + 2, 0x5f); }
+    else {
+        requireByte(done, 0xb0);
+        requireByte(done + 1, filterId % 3 == 1 ? 0xe8 : 0xe9);
+        requireByte(done + 2, 0x5f);
+    }
     if (adlerFile(compressedOffset, compressedLength) != fileValue(headerOffset + 12, 4))
         throw "invalid UPX COM compressed-data checksum";
 
@@ -129,7 +152,9 @@ function init() {
     DEBUGGER.create(onCreate);
 }
 
-function onCreate() { DEBUGGER.setEntryPointBreakpoint(onEntry); }
+function onCreate() {
+    DEBUGGER.setEntryPointBreakpoint(onEntry);
+}
 
 function onEntry() {
     packedEntry = DEBUGGER.ip();

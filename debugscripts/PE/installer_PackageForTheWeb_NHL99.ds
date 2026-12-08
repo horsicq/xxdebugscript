@@ -3,7 +3,7 @@
 
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "PackageForTheWeb 2.02.001 NHL 99 roster update", version: "1.0.0"};
+    return { name: "PackageForTheWeb 2.02.001 NHL 99 roster update", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -23,7 +23,9 @@ function init() {
     WINDOWS.run(function (objects, exitCode) {
         if (typeof exitCode !== "undefined") throw "NHL 99 update exited before its prerequisite dialog: " + exitCode;
 
-        var active = objects.filter(function (object) { return object.visible && object.active; });
+        var active = objects.filter(function (object) {
+            return object.visible && object.active;
+        });
         var dialog = active.filter(function (object) {
             return object.role === "dialog" && object.title === "NHL 99 Roster Update II";
         })[0];

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 // Author: hors <horsicq@gmail.com>
 function getScriptInfo() {
-    return { name:  "ChSFX (DOS)", version: "1.0"};
+    return { name: "ChSFX (DOS)", version: "1.0" };
 }
 
 function getDescription() {
@@ -22,7 +22,9 @@ function init() {
     var last = Binary.readU8(2) + 256 * Binary.readU8(3);
     var pages = Binary.readU8(4) + 256 * Binary.readU8(5);
     var imageEnd = (pages - 1) * 512 + (last || 512);
-    var banner = "ChSFX (small) v1.1\r\n".split("").map(function (character) { return character.charCodeAt(0); });
+    var banner = "ChSFX (small) v1.1\r\n".split("").map(function (character) {
+        return character.charCodeAt(0);
+    });
     var offset = Binary.findBytes(0, 512, banner);
     // Both observed image layouts display the banner and read the payload from the executable.
     if (imageEnd < 512 || imageEnd >= size || (offset !== 203 && offset !== 206))

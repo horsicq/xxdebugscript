@@ -2,7 +2,7 @@
 // Author: hors <horsicq@gmail.com>
 
 function getScriptInfo() {
-    return {name: "Installer VISE QuickTime bootstrap", version: "1.1.0"};
+    return { name: "Installer VISE QuickTime bootstrap", version: "1.1.0" };
 }
 
 function getDescription() {
@@ -47,6 +47,10 @@ function init() {
         Binary.findBytes(0x1000c, Math.min(Binary.size() - 0x1000c, 0x100000),
                          [81, 84, 83, 101, 116, 117, 112, 46, 105, 110, 105]) < 0)
         throw "Expected the QuickTime 4 Installer VISE bootstrap";
-    DEBUGGER.onExit(function () { throw "VISE exited before the QuickTime 4 bootstrap checkpoint"; });
-    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(observe, 1); });
+    DEBUGGER.onExit(function () {
+        throw "VISE exited before the QuickTime 4 bootstrap checkpoint";
+    });
+    DEBUGGER.create(function () {
+        DEBUGGER.setEntryPointBreakpoint(observe, 1);
+    });
 }

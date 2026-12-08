@@ -13,24 +13,52 @@ function getDescription() {
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.com";MAX_IMAGE_SIZE=0xff00;MAX_STUB_SIZE=0x1000;';
 }
-function integer(v,lo,hi,name){if(typeof v!="number" || v%1 || v<lo || v>hi)throw name+" must be an integer from "+lo+" to "+hi;}
-function fileValue(at,width){if(at<0 || at>Binary.size()-width)throw "TinyProg file metadata exceeds input";var value=0,m=1,i=0;while(i<width){value+=Binary.readU8(at+i)*m;m*=256;i++;}return value;}
-function unique(pattern,base,size){var at=DEBUGGER.findSignature(pattern,base,size);if(at==null)throw "unsupported TinyProg decoding stage";if(at+1<base+size && DEBUGGER.findSignature(pattern,at+1,base+size-at-1)!=null)throw "ambiguous TinyProg decoding stage";return at;}
+function integer(v,lo,hi,name) {
+    if(typeof v!="number" || v%1 || v<lo || v>hi)throw name+" must be an integer from "+lo+" to "+hi;
+}
+function fileValue(at,width) {
+    if(at<0 || at>Binary.size()-width)throw "TinyProg file metadata exceeds input";
+    var value=0,m=1,i=0;
+    while(i<width) {
+        value+=Binary.readU8(at+i)*m;
+        m*=256;
+        i++;
+    }
+    return value;
+}
+function unique(pattern,base,size) {
+    var at=DEBUGGER.findSignature(pattern,base,size);
+    if(at==null)throw "unsupported TinyProg decoding stage";
+    if(at+1<base+size && DEBUGGER.findSignature(pattern,at+1,base+size-at-1)!=null)throw "ambiguous TinyProg decoding stage";
+    return at;
+}
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_STUB_SIZE=DEBUGGER.getOption("MAX_STUB_SIZE");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");
+ MAX_STUB_SIZE=DEBUGGER.getOption("MAX_STUB_SIZE");
  if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
- integer(MAX_IMAGE_SIZE,1,0xff00,"MAX_IMAGE_SIZE");integer(MAX_STUB_SIZE,512,65536,"MAX_STUB_SIZE");
+ integer(MAX_IMAGE_SIZE,1,0xff00,"MAX_IMAGE_SIZE");
+ integer(MAX_STUB_SIZE,512,65536,"MAX_STUB_SIZE");
  if(Binary.size()<128 || fileValue(0,2)!=0x5a4d)throw "expected TinyProg DOS MZ wrapper";
- var pages=fileValue(4,2),last=fileValue(2,2);headerSize=fileValue(8,2)*16;declaredSize=(pages-1)*512+(last?last:512);
+ var pages=fileValue(4,2),last=fileValue(2,2);
+ headerSize=fileValue(8,2)*16;
+ declaredSize=(pages-1)*512+(last?last:512);
  if(!pages || last>512 || headerSize<28 || headerSize>declaredSize || declaredSize>Binary.size() || declaredSize-headerSize<256 || fileValue(6,2) || fileValue(20,4) || fileValue(26,2))throw "unsupported TinyProg packed DOS header";
  if(fileValue(headerSize,1)!=0xe9 || fileValue(headerSize+6,4)!=0x5a5400c3)throw "unsupported TinyProg first-stage marker";
- DEBUGGER.onExit(targetExit);DEBUGGER.create(created);
+ DEBUGGER.onExit(targetExit);
+ DEBUGGER.create(created);
 }
-function created(){DEBUGGER.setEntryPointBreakpoint(packedEntry);}
-function targetExit(){if(!saved)throw "TinyProg target exited before original image capture";}
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(packedEntry);
+}
+function targetExit() {
+    if(!saved)throw "TinyProg target exited before original image capture";
+}
 function packedEntry(){
- psp=DEBUGGER.reg("ds")&65535;loadSegment=(psp+16)&65535;loadBase=loadSegment*16;
+ psp=DEBUGGER.reg("ds")&65535;
+ loadSegment=(psp+16)&65535;
+ loadBase=loadSegment*16;
  if(DEBUGGER.ip()!=loadBase || DEBUGGER.reg("cs")!=loadSegment || DEBUGGER.reg("es")!=psp || loadBase+declaredSize-headerSize>0xa0000)throw "unsupported TinyProg launch mapping";
  var transfer=unique("C4 7C 1A 26 81 7D 02 C3 00 75 ?? FF 6C 1A",loadBase,Math.min(512,declaredSize-headerSize));
  DEBUGGER.setHardwareBreakpoint(transfer+11,firstTransfer,1);
@@ -40,7 +68,8 @@ function firstTransfer(){
  var si=DEBUGGER.reg("si")&65535;
  if(si>65536-30)throw "TinyProg first-stage pointer exceeds segment";
  var metadata=psp*16+si,offset=DEBUGGER.readU16(metadata+26);
- secondarySegment=DEBUGGER.readU16(metadata+28);secondary=secondarySegment*16+offset;
+ secondarySegment=DEBUGGER.readU16(metadata+28);
+ secondary=secondarySegment*16+offset;
  if(offset || secondarySegment!=DEBUGGER.reg("es") || (DEBUGGER.reg("di")&65535)!=0 || secondary<loadBase+declaredSize-headerSize || secondary+MAX_STUB_SIZE>0xa0000)throw "invalid TinyProg decoded-stub mapping";
  DEBUGGER.setHardwareBreakpoint(secondary,secondaryEntry,1);
 }
@@ -60,24 +89,33 @@ function secondaryEntry(){
  DEBUGGER.setHardwareBreakpoint(finish,decompressed,1);
  DEBUGGER.setHardwareBreakpoint(transfer+13,finalTransfer,1);
 }
-function unexpectedRelocation(){throw "TinyProg COM wrapper contains unexpected segment relocations";}
+function unexpectedRelocation() {
+    throw "TinyProg COM wrapper contains unexpected segment relocations";
+}
 function decompressed(){
  if(DEBUGGER.reg("cs")!=secondarySegment || DEBUGGER.reg("es")*16+(DEBUGGER.reg("di")&65535)!=loadBase+imageSize)throw "TinyProg decoded COM length differs from metadata";
- snapshot=DEBUGGER.dump(loadBase,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot TinyProg COM image";
+ snapshot=DEBUGGER.dump(loadBase,imageSize);
+ if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot TinyProg COM image";
  decoded=true;
 }
 function finalTransfer(){
  if(!decoded || DEBUGGER.reg("cs")!=secondarySegment || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("ss")!=psp || (DEBUGGER.reg("sp")&65535)!=65534 || DEBUGGER.readU16(secondary+12)!=0x100 || DEBUGGER.readU16(secondary+14)!=psp)throw "TinyProg COM final-transfer context mismatch";
- originalEntry=psp*16+0x100;DEBUGGER.setHardwareBreakpoint(originalEntry,saveOriginal,1);
+ originalEntry=psp*16+0x100;
+ DEBUGGER.setHardwareBreakpoint(originalEntry,saveOriginal,1);
 }
 function saveOriginal(){
  if(!decoded || DEBUGGER.ip()!=originalEntry || DEBUGGER.reg("cs")!=psp || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp || DEBUGGER.reg("ss")!=psp || (DEBUGGER.reg("sp")&65535)!=65534)throw "TinyProg original COM entry was not restored";
- var live=DEBUGGER.dump(loadBase,imageSize),i=0;if(live==null || live.size()!=imageSize)throw "cannot verify TinyProg COM image";
+ var live=DEBUGGER.dump(loadBase,imageSize),i=0;
+ if(live==null || live.size()!=imageSize)throw "cannot verify TinyProg COM image";
  while(i<imageSize){var actual=live.read(i,1),expected=snapshot.read(i,1),at=loadBase+i;
-  if(at==psp*16+65534 || at==psp*16+65535){if(actual!=0)throw "TinyProg COM return-stack footprint mismatch";}
+  if(at==psp*16+65534 || at==psp*16+65535) {
+      if(actual!=0)throw "TinyProg COM return-stack footprint mismatch";
+  }
   else if(actual!=expected)throw "TinyProg COM image changed after decompression";
   i++;
  }
  if(!snapshot.save(OUTFILE))throw "cannot save TinyProg COM image";
- saved=true;DEBUGGER.log("TinyProg wrote "+OUTFILE+" ("+imageSize+" original COM bytes), OEP="+hex(DEBUGGER.ip()));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("TinyProg wrote "+OUTFILE+" ("+imageSize+" original COM bytes), OEP="+hex(DEBUGGER.ip()));
+ DEBUGGER.stop();
 }

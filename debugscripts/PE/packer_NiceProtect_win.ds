@@ -20,7 +20,7 @@ var stageSeen = false, retSecStart = 0, retSecEnd = 0;
 var saved = false, steps = 0, extCount = 0;
 
 function getScriptInfo() {
-    return { name:  "DotFix NiceProtect (Windows PE32)", version: "1.2.0"};
+    return { name: "DotFix NiceProtect (Windows PE32)", version: "1.2.0" };
 }
 function getDescription() {
     return "Executes a DotFix NiceProtect .dotfix Windows PE32 stub (VirtualAlloc staging) and rebuilds the restored PE image at its original entry.";
@@ -66,8 +66,12 @@ function init() {
     bounded(MAX_IMAGE_SIZE, 0x1000, 0x10000000, "MAX_IMAGE_SIZE");
     if (!PE.isPE() || PE.getMachine() != 0x14c) throw "NiceProtect requires an x86 PE32 image";
     if (!PE.isSectionNamePresent(".dotfix")) throw "expected a NiceProtect PE image (.dotfix section missing)";
-    DEBUGGER.onExit(function () { if (!saved) throw "NiceProtect target exited before its original entry was rebuilt"; });
-    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+    DEBUGGER.onExit(function () {
+        if (!saved) throw "NiceProtect target exited before its original entry was rebuilt";
+    });
+    DEBUGGER.create(function () {
+        DEBUGGER.setEntryPointBreakpoint(atEntry);
+    });
 }
 function atEntry() {
     base = DEBUGGER.imageBase();
@@ -90,7 +94,8 @@ function onStep() {
             if (retSecStart == 0) {
                 var sec = sectionOf(pc);
                 if (sec != null) {
-                    retSecStart = sec[0]; retSecEnd = sec[1];
+                    retSecStart = sec[0];
+                    retSecEnd = sec[1];
                     DEBUGGER.log("NiceProtect first return section " + retSecStart.toString(16) + "-" + retSecEnd.toString(16) + " at pc=" + pc.toString(16) + ", waiting for section change");
                 }
             } else if (pc < retSecStart || pc >= retSecEnd) {

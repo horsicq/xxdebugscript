@@ -13,61 +13,110 @@ function getDescription() {
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_IMAGE_SIZE=0x10000000;';
 }
-function bounded(v,lo,hi,name){if(typeof v!="number"||v!==v||v%1||v<lo||v>hi)throw "invalid "+name;}
-function need(a,n){if(n<1||a<base||a>imageEnd-n)throw "NakedPacker address outside image";}
-function u32(a){need(a,4);return DEBUGGER.readU32(a);}
-function inLoader(a,n){need(a,n);if(a<loader.start||a>loader.end-n)throw "NakedPacker metadata outside loader";}
+function bounded(v,lo,hi,name) {
+    if(typeof v!="number"||v!==v||v%1||v<lo||v>hi)throw "invalid "+name;
+}
+function need(a,n) {
+    if(n<1||a<base||a>imageEnd-n)throw "NakedPacker address outside image";
+}
+function u32(a) {
+    need(a,4);
+    return DEBUGGER.readU32(a);
+}
+function inLoader(a,n) {
+    need(a,n);
+    if(a<loader.start||a>loader.end-n)throw "NakedPacker metadata outside loader";
+}
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE");var max=DEBUGGER.getOption("MAX_IMAGE_SIZE");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ var max=DEBUGGER.getOption("MAX_IMAGE_SIZE");
  if(typeof OUTFILE!="string"||!OUTFILE.length)throw "OUTFILE must be a nonempty string";
  if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean"||typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean")throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
  bounded(max,0x1000,0x10000000,"MAX_IMAGE_SIZE");
  if(!PE.isPE()||PE.getMachine()!=0x14c)throw "NakedPacker requires x86 PE32";
- DEBUGGER.onExit(function(){if(!saved)throw "NakedPacker exited before capture";});
- DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(function(){atEntry(max);});});
+ DEBUGGER.onExit(function() {
+     if(!saved)throw "NakedPacker exited before capture";
+ });
+ DEBUGGER.create(function() {
+     DEBUGGER.setEntryPointBreakpoint(function() {
+         atEntry(max);
+     });
+ });
 }
 function atEntry(max){
- base=DEBUGGER.imageBase();entry=DEBUGGER.ip();initialSP=DEBUGGER.reg("esp");
- var i=0;while(i<registers.length){initialRegisters[i]=DEBUGGER.reg(registers[i]);i++;}
+ base=DEBUGGER.imageBase();
+ entry=DEBUGGER.ip();
+ initialSP=DEBUGGER.reg("esp");
+ var i=0;
+ while(i<registers.length) {
+     initialRegisters[i]=DEBUGGER.reg(registers[i]);
+     i++;
+ }
  var nt=base+DEBUGGER.readU32(base+0x3c),opt=nt+24;
  if(DEBUGGER.pointerSize()!=4||DEBUGGER.readU16(opt)!=0x10b)throw "NakedPacker width mismatch";
- var size=DEBUGGER.readU32(opt+56);bounded(size,0x1000,max,"image size");
- if(base+size>0x100000000)throw "NakedPacker image overflow";imageEnd=base+size;
- need(nt,24);need(opt,96);var count=DEBUGGER.readU16(nt+6),table=opt+DEBUGGER.readU16(nt+20);
- bounded(count,1,0x60,"section count");need(table,count*40);i=0;
+ var size=DEBUGGER.readU32(opt+56);
+ bounded(size,0x1000,max,"image size");
+ if(base+size>0x100000000)throw "NakedPacker image overflow";
+ imageEnd=base+size;
+ need(nt,24);
+ need(opt,96);
+ var count=DEBUGGER.readU16(nt+6),table=opt+DEBUGGER.readU16(nt+20);
+ bounded(count,1,0x60,"section count");
+ need(table,count*40);
+ i=0;
  while(i<count){var p=table+i*40,rva=u32(p+12),vs=u32(p+8),rs=u32(p+16),amount=vs>rs?vs:rs;
   if(rva>size||amount>size-rva)throw "NakedPacker invalid section";
   var name=PE.getSectionName(i),s={start:base+rva,end:base+rva+amount};
-  if(name==".naked1"){if(destination!=null)throw "ambiguous NakedPacker destination";destination=s;}
-  if(name==".naked2"){if(loader!=null)throw "ambiguous NakedPacker loader";loader=s;}
+  if(name==".naked1") {
+      if(destination!=null)throw "ambiguous NakedPacker destination";
+      destination=s;
+  }
+  if(name==".naked2") {
+      if(loader!=null)throw "ambiguous NakedPacker loader";
+      loader=s;
+  }
   i++;
  }
  if(loader==null||destination==null||entry<loader.start||entry>=loader.end||destination.end>loader.start)throw "unsupported NakedPacker layout";
  inLoader(entry,0x4f);
  var sig="60 FC 0F B6 05 ?? ?? ?? ?? 85 C0 75 31 B8 ?? ?? ?? ?? 2B 05 ?? ?? ?? ?? A3 ?? ?? ?? ?? A1 ?? ?? ?? ?? 03 05 ?? ?? ?? ?? A3 ?? ?? ?? ?? E8 ?? ?? ?? ?? A3 ?? ?? ?? ?? C6 05 ?? ?? ?? ?? 01 83 3D ?? ?? ?? ?? 00 75 07 61 FF 25 ?? ?? ?? ?? 61";
  if(DEBUGGER.findSignature(sig,entry,0x4f)!=entry)throw "unsupported NakedPacker startup/handoff";
- flagCell=u32(entry+5);statusCell=u32(entry+0x33);targetCell=u32(entry+0x4a);
- inLoader(flagCell,1);inLoader(statusCell,4);inLoader(targetCell,4);
+ flagCell=u32(entry+5);
+ statusCell=u32(entry+0x33);
+ targetCell=u32(entry+0x4a);
+ inLoader(flagCell,1);
+ inLoader(statusCell,4);
+ inLoader(targetCell,4);
  if(flagCell!=u32(entry+0x39)||statusCell!=u32(entry+0x40)||targetCell!=u32(entry+0x29)||u32(entry+0x19)!=u32(entry+0x24))throw "inconsistent NakedPacker handoff metadata";
  if(DEBUGGER.readU8(flagCell)!=0)throw "NakedPacker loader already initialized";
  transfer=entry+0x48;
- DEBUGGER.setHardwareBreakpoint(entry+0x4e,function(){throw "NakedPacker initialization returned failure";},1);
+ DEBUGGER.setHardwareBreakpoint(entry+0x4e,function() {
+     throw "NakedPacker initialization returned failure";
+ },1);
  DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
 }
 function frame(){
  if(DEBUGGER.reg("esp")!=initialSP)throw "NakedPacker entry stack not restored";
- var i=0;while(i<registers.length){if(DEBUGGER.reg(registers[i])!=initialRegisters[i])throw "NakedPacker register not restored: "+registers[i];i++;}
+ var i=0;
+ while(i<registers.length) {
+     if(DEBUGGER.reg(registers[i])!=initialRegisters[i])throw "NakedPacker register not restored: "+registers[i];
+     i++;
+ }
 }
 function atTransfer(){
  if(DEBUGGER.ip()!=transfer||DEBUGGER.readU16(transfer)!=0x25ff||u32(transfer+2)!=targetCell||u32(statusCell)!=0||DEBUGGER.readU8(flagCell)!=1)throw "NakedPacker handoff not ready";
- frame();oep=u32(targetCell);
+ frame();
+ oep=u32(targetCell);
  if(oep<destination.start||oep>=destination.end)throw "NakedPacker handoff outside restored section";
  DEBUGGER.setHardwareBreakpoint(oep,atOriginalEntry,1);
 }
 function atOriginalEntry(){
- if(DEBUGGER.ip()!=oep)throw "NakedPacker did not reach original entry";frame();
+ if(DEBUGGER.ip()!=oep)throw "NakedPacker did not reach original entry";
+ frame();
  var output=DEBUGGER.dumpAndRebuildAsPE(oep);
  if(output==null||!output.save(OUTFILE))throw "cannot save rebuilt NakedPacker image";
- saved=true;DEBUGGER.log("NakedPacker wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(oep));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("NakedPacker wrote "+OUTFILE+" ("+output.size()+" bytes), OEP="+hex(oep));
+ DEBUGGER.stop();
 }

@@ -19,7 +19,7 @@ var bigEndian = false, entryWriteWatch = 0;
 var nrvCursor = 0, nrvEnd = 0, nrvBits = 0, nrvBitCount = 0;
 
 function getScriptInfo() {
-    return { name:  "UPX (Linux shared library)", version: "1.2.0"};
+    return { name: "UPX (Linux shared library)", version: "1.2.0" };
 }
 
 function getDescription() {
@@ -78,7 +78,10 @@ function writeMemoryValue(address, value, width) {
         return;
     }
     var factor = 1, i = 1;
-    while (i < width) { factor *= 0x100; i++; }
+    while (i < width) {
+        factor *= 0x100;
+        i++;
+    }
     i = 0;
     while (i < width) {
         DEBUGGER.writeU8(address + i, Math.floor(value / factor) % 0x100);
@@ -112,12 +115,17 @@ function decodeMipsHeader(offset, compressedSize, outputSize, method) {
         throw "invalid UPX original-header compression bounds";
     var output = [], i = 0;
     if (compressedSize == outputSize) {
-        while (i < outputSize) { output.push(Binary.readU8(offset + i)); i++; }
+        while (i < outputSize) {
+            output.push(Binary.readU8(offset + i));
+            i++;
+        }
         return output;
     }
     if (method != 2) throw "unsupported UPX original-header codec; expected NRV2B_LE32";
-    nrvCursor = offset; nrvEnd = offset + compressedSize;
-    nrvBits = 0; nrvBitCount = 0;
+    nrvCursor = offset;
+    nrvEnd = offset + compressedSize;
+    nrvBits = 0;
+    nrvBitCount = 0;
     var lastOffset = 1;
     while (true) {
         while (nrvBit()) {
@@ -152,7 +160,10 @@ function decodeMipsHeader(offset, compressedSize, outputSize, method) {
         length++;
         if (length > outputSize - output.length) throw "NRV header match exceeds output";
         i = 0;
-        while (i < length) { output.push(output[output.length - matchOffset]); i++; }
+        while (i < length) {
+            output.push(output[output.length - matchOffset]);
+            i++;
+        }
     }
     if (output.length != outputSize || nrvCursor != nrvEnd)
         throw "UPX original-header block did not finish at its declared extent";
@@ -274,7 +285,10 @@ function init() {
     while (i < dynamic.fileSize) {
         var tag = fileValue(dynamicOffset + i, wordSize);
         var value = fileValue(dynamicOffset + i + wordSize, wordSize);
-        if (!tag) { sawNull = true; break; }
+        if (!tag) {
+            sawNull = true;
+            break;
+        }
         if (tag == 1 || tag == 22 || tag == 23 || (tag == 0x6ffffffb && (value & 0x08000000)))
             throw "imports, text relocations, and PIE are outside this shared-library profile";
         if (tag == 12) {
@@ -450,7 +464,10 @@ function saveUnpacked() {
         var entry = loadBias + dynamic.address + i;
         var tag = memoryValue(entry, wordSize);
         var value = memoryValue(entry + wordSize, wordSize);
-        if (!tag) { sawNull = true; break; }
+        if (!tag) {
+            sawNull = true;
+            break;
+        }
         if (tag == 1 || tag == 22 || tag == 23 || (tag == 0x6ffffffb && (value & 0x08000000)))
             throw "unsupported restored ELF dependency or relocation profile";
         if (tag == 12) {

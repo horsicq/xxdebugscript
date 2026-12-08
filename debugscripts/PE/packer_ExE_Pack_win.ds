@@ -11,7 +11,7 @@ var MAX_IMAGE_SIZE = 0x10000000, base = 0, imageEnd = 0, entry = 0;
 var sections = [];
 var rebuilt = false;
 function getScriptInfo() {
-    return { name:  "EXE Pack (Windows)", version: "2.0.0"};
+    return { name: "EXE Pack (Windows)", version: "2.0.0" };
 }
 
 function getDescription() {
@@ -24,7 +24,11 @@ function getDefaultOptions() {
 function fileValue(offset, width) {
     if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
     var value = 0, factor = 1, i = 0;
-    while (i < width) { value += Binary.readU8(offset+i)*factor; factor *= 256; i++; }
+    while (i < width) {
+        value += Binary.readU8(offset+i)*factor;
+        factor *= 256;
+        i++;
+    }
     return value;
 }
 function bounded(value, low, high, name) {
@@ -49,7 +53,8 @@ function init() {
     var size = fileValue(opt+56,4), table = opt+optSize;
     if (!base || size < 0x1000 || size > MAX_IMAGE_SIZE || base+size > 0x100000000 || table > Binary.size()-count*40)
         throw "invalid PE image or section bounds";
-    imageEnd = base+size; entry = base+fileValue(opt+16,4);
+    imageEnd = base+size;
+    entry = base+fileValue(opt+16,4);
     if (entry < base || entry >= imageEnd) throw "entry exceeds the PE image";
     var i = 0;
     while (i < count) {
@@ -61,12 +66,19 @@ function init() {
         if (size) sections.push({start:base+rva,end:base+rva+size});
         i++;
     }
-    DEBUGGER.onExit(function(){if(!rebuilt)throw "EXE Pack exited before its final transfer";});
-    DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+    DEBUGGER.onExit(function() {
+        if(!rebuilt)throw "EXE Pack exited before its final transfer";
+    });
+    DEBUGGER.create(function() {
+        DEBUGGER.setEntryPointBreakpoint(atEntry);
+    });
 }
 function sectionAt(address) {
     var i = 0;
-    while (i < sections.length) { if (address >= sections[i].start && address < sections[i].end) return sections[i]; i++; }
+    while (i < sections.length) {
+        if (address >= sections[i].start && address < sections[i].end) return sections[i];
+        i++;
+    }
     return null;
 }
 function atEntry() {

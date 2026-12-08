@@ -2,7 +2,7 @@
 var outputPath = "", saved = false;
 
 function getScriptInfo() {
-    return {name: "PE File Packer (Chronoss3, Windows)", version: "1.0.0"};
+    return { name: "PE File Packer (Chronoss3, Windows)", version: "1.0.0" };
 }
 
 function getDescription() {

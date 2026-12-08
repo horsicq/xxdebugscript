@@ -27,7 +27,7 @@ var stageSeen = false, retSecStart = 0, retSecEnd = 0;
 var saved = false, steps = 0, extCount = 0;
 
 function getScriptInfo() {
-    return { name:  "eXPressor (Windows PE32)", version: "1.3.0"};
+    return { name: "eXPressor (Windows PE32)", version: "1.3.0" };
 }
 function getDescription() {
     return "Executes an eXPressor Windows PE32 stub (.ex_cod same-section or .code staging flavor) and rebuilds the restored PE image at its original entry.";
@@ -75,8 +75,12 @@ function init() {
     if (PE.isSectionNamePresent(".ex_cod")) mode = "old";
     else if (PE.isSectionNamePresent(".code")) mode = "new";
     else throw "expected an eXPressor PE image (.ex_cod or .code section missing)";
-    DEBUGGER.onExit(function () { if (!saved) throw "eXPressor target exited before its original entry was rebuilt"; });
-    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+    DEBUGGER.onExit(function () {
+        if (!saved) throw "eXPressor target exited before its original entry was rebuilt";
+    });
+    DEBUGGER.create(function () {
+        DEBUGGER.setEntryPointBreakpoint(atEntry);
+    });
 }
 function atEntry() {
     base = DEBUGGER.imageBase();
@@ -89,7 +93,8 @@ function atEntry() {
     if (mode == "old") {
         var sec = sectionOf(entry);
         if (sec == null) throw "eXPressor entry section not mapped";
-        epSecStart = sec[0]; epSecEnd = sec[1];
+        epSecStart = sec[0];
+        epSecEnd = sec[1];
         if (epSecEnd > imageEnd) epSecEnd = imageEnd;
     }
     DEBUGGER.log("eXPressor entry=" + entry.toString(16) + " mode=" + mode + " image=" + base.toString(16) + "-" + imageEnd.toString(16) + (mode == "old" ? " epsec=" + epSecStart.toString(16) + "-" + epSecEnd.toString(16) : ""));
@@ -110,7 +115,8 @@ function onStep() {
             if (retSecStart == 0) {
                 var sec = sectionOf(pc);
                 if (sec != null) {
-                    retSecStart = sec[0]; retSecEnd = sec[1];
+                    retSecStart = sec[0];
+                    retSecEnd = sec[1];
                     DEBUGGER.log("eXPressor first return section " + retSecStart.toString(16) + "-" + retSecEnd.toString(16) + " at pc=" + pc.toString(16) + ", waiting for section change");
                 }
             } else if (pc < retSecStart || pc >= retSecEnd) {

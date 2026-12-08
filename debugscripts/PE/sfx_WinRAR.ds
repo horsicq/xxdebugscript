@@ -2,7 +2,7 @@
 // Author: hors <horsicq@gmail.com>
 
 function getScriptInfo() {
-    return { name:  "WinRAR GUI SFX", version: "1.0.0"};
+    return { name: "WinRAR GUI SFX", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -24,7 +24,9 @@ function init() {
         throw "TIMEOUT_MS must be an integer from 1 through 3600000";
     WINDOWS.useMemoryRegistry();
 
-    function normalize(value) { return value.replace(/&/g, "").trim().toLowerCase(); }
+    function normalize(value) {
+        return value.replace(/&/g, "").trim().toLowerCase();
+    }
     var started = "";
     WINDOWS.run(function (objects, exitCode) {
         if (typeof exitCode !== "undefined") {
@@ -38,8 +40,12 @@ function init() {
         for (var i = 0; i < dialogs.length; ++i) {
             var dialog = dialogs[i];
             if (dialog.uuid === started) continue;
-            var children = objects.filter(function (object) { return object.parentUuid === dialog.uuid; });
-            var controls = children.filter(function (object) { return object.active && object.visible; });
+            var children = objects.filter(function (object) {
+                return object.parentUuid === dialog.uuid;
+            });
+            var controls = children.filter(function (object) {
+                return object.active && object.visible;
+            });
             // Destination, Browse and Progress IDs in the stock modern and classic templates.
             var stock = [[102, 103, 106], [101, 102, 104]].some(function (ids) {
                 return controls.some(function (object) {

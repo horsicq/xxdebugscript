@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 // Author: hors <horsicq@gmail.com>
 function selectionStatus() {
-    return GUEST.resourceDialog().controls.filter(function (c) { return c.id === 112; })[0].text;
+    return GUEST.resourceDialog().controls.filter(function (c) {
+        return c.id === 112;
+    })[0].text;
 }
 
 // Start the target-specific workflow.
@@ -11,8 +13,12 @@ function init() {
     var dialog = GUEST.resourceDialog();
     if (!dialog || dialog.resourceId !== 100 || dialog.caption !== "Win16 destination fixture")
         throw "Unexpected resource dialog";
-    var destination = dialog.controls.filter(function (c) { return c.id === 100; })[0];
-    var forward = dialog.controls.filter(function (c) { return c.id === 10; })[0];
+    var destination = dialog.controls.filter(function (c) {
+        return c.id === 100;
+    })[0];
+    var forward = dialog.controls.filter(function (c) {
+        return c.id === 10;
+    })[0];
     if (!destination || destination.classAtom !== 0x81 || destination.text !== "" ||
         !destination.visible || !destination.enabled || destination.width <= 0 ||
         !forward || forward.classAtom !== 0x80 || forward.text !== "Continue" ||
@@ -34,7 +40,9 @@ function init() {
     if (!GUEST.setText(100, "C:\\GUEST"))
         throw "Cannot change the guest destination";
     dialog = GUEST.resourceDialog();
-    destination = dialog.controls.filter(function (c) { return c.id === 100; })[0];
+    destination = dialog.controls.filter(function (c) {
+        return c.id === 100;
+    })[0];
     if (!destination || destination.text !== "C:\\GUEST" || !GUEST.click(10))
         throw "Cannot read the changed destination or activate Continue";
     if (GUEST.run() !== "waiting" || GUEST.dialog() !== undefined)
@@ -42,8 +50,12 @@ function init() {
     dialog = GUEST.resourceDialog();
     if (!dialog || dialog.caption !== "Win16 indirect fixture")
         throw "Unexpected guest global-memory dialog";
-    var label = dialog.controls.filter(function (c) { return c.id === 101; })[0];
-    var okay = dialog.controls.filter(function (c) { return c.id === 1; })[0];
+    var label = dialog.controls.filter(function (c) {
+        return c.id === 101;
+    })[0];
+    var okay = dialog.controls.filter(function (c) {
+        return c.id === 1;
+    })[0];
     if (!label || label.classAtom !== 0x82 || label.text !== "Guest-owned template text." || !label.visible ||
         !okay || okay.classAtom !== 0x80 || okay.text !== "OK" || !okay.visible || !okay.enabled || !GUEST.click(1))
         throw "Cannot read or dismiss the guest global-memory dialog";

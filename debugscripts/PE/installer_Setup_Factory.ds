@@ -3,7 +3,7 @@
 
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "Setup Factory", version: "1.0.0"};
+    return { name: "Setup Factory", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -29,7 +29,9 @@ function init() {
     if (saveRegistry &&
         (typeof directory !== "string" || !/^[Cc]:[\\/]/.test(directory) ||
          /[:*?"<>|\x00-\x1f]/.test(directory.slice(2)) ||
-         directory.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; })))
+         directory.slice(3).split(/[\\/]+/).some(function (part) {
+             return part === "." || part === "..";
+         })))
         throw "REGISTRY_DIRECTORY must name an absolute guest C directory";
     WINDOWS.useMemoryRegistry();
 
@@ -41,11 +43,17 @@ function init() {
             return true;
         }
 
-        var visible = objects.filter(function (object) { return object.active && object.visible; });
-        var dialogs = visible.filter(function (object) { return object.role === "dialog"; });
+        var visible = objects.filter(function (object) {
+            return object.active && object.visible;
+        });
+        var dialogs = visible.filter(function (object) {
+            return object.role === "dialog";
+        });
         for (var i = 0; i < dialogs.length; i++) {
             var dialog = dialogs[i];
-            var controls = visible.filter(function (object) { return object.parentUuid === dialog.uuid; });
+            var controls = visible.filter(function (object) {
+                return object.parentUuid === dialog.uuid;
+            });
             var progress = controls.some(function (object) {
                 return /^msctls_progress32$/i.test(object.className);
             });

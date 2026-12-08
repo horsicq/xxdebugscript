@@ -14,7 +14,7 @@ var rebuilt = false;
 var RETURN_FROM_MAIN = "83 C4 24 59 5B 81 C4 00 0A 00 00 5A C1 E2 0C 01 D3 50 6A 00";
 
 function getScriptInfo() {
-    return { name:  "UPX (FreeBSD)", version: "1.0.0"};
+    return { name: "UPX (FreeBSD)", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -110,7 +110,9 @@ function init() {
     DEBUGGER.create(created);
 }
 
-function created() { DEBUGGER.setEntryPointBreakpoint(atPackedEntry); }
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atPackedEntry);
+}
 
 function targetExited() {
     if (!rebuilt) throw "UPX FreeBSD target exited before its original entry was rebuilt";

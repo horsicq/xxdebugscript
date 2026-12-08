@@ -7,7 +7,7 @@ var MAX_IMAGE_SIZE = 0x10000000, base = 0, imageEnd = 0, entry = 0;
 var sections = [], initialSP = 0, bootSteps = 0;
 var stubStart = 0, stubEnd = 0, rebuilt = false;
 function getScriptInfo() {
-    return { name:  "ExeFog (Windows)", version: "1.0.1"};
+    return { name: "ExeFog (Windows)", version: "1.0.1" };
 }
 
 function getDescription() {
@@ -20,7 +20,11 @@ function getDefaultOptions() {
 function fileValue(offset, width) {
     if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
     var value = 0, factor = 1, i = 0;
-    while (i < width) { value += Binary.readU8(offset+i)*factor; factor *= 256; i++; }
+    while (i < width) {
+        value += Binary.readU8(offset+i)*factor;
+        factor *= 256;
+        i++;
+    }
     return value;
 }
 function bounded(value, low, high, name) {
@@ -47,7 +51,8 @@ function init() {
     var size = fileValue(opt+56,4), table = opt+optSize;
     if (!base || size < 0x1000 || size > MAX_IMAGE_SIZE || base+size > 0x100000000 || table > Binary.size()-count*40)
         throw "invalid PE image or section bounds";
-    imageEnd = base+size; entry = base+fileValue(opt+16,4);
+    imageEnd = base+size;
+    entry = base+fileValue(opt+16,4);
     if (entry < base || entry >= imageEnd) throw "entry exceeds the PE image";
     var i = 0;
     while (i < count) {
@@ -65,12 +70,19 @@ function init() {
      * class as the EXE Pack v2 first-section filter. */
     if (sections.length && entry >= sections[0].start && entry < sections[0].end)
         throw "not packed by ExeFog (entry sits in the first image section; already-unpacked or companion .unp.exe)";
-    DEBUGGER.onExit(function(){if(!rebuilt)throw "ExeFog exited before its final transfer";});
-    DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+    DEBUGGER.onExit(function() {
+        if(!rebuilt)throw "ExeFog exited before its final transfer";
+    });
+    DEBUGGER.create(function() {
+        DEBUGGER.setEntryPointBreakpoint(atEntry);
+    });
 }
 function sectionAt(address) {
     var i = 0;
-    while (i < sections.length) { if (address >= sections[i].start && address < sections[i].end) return sections[i]; i++; }
+    while (i < sections.length) {
+        if (address >= sections[i].start && address < sections[i].end) return sections[i];
+        i++;
+    }
     return null;
 }
 
@@ -80,7 +92,8 @@ function atEntry() {
         throw "PE execution layout differs from its headers";
     var section = sectionAt(entry);
     if (section == null) throw "ExeFog entry is outside its loader section";
-    stubStart = section.start; stubEnd = section.end;
+    stubStart = section.start;
+    stubEnd = section.end;
     initialSP = DEBUGGER.reg("esp");
     if (initialSP < 0x1000 || initialSP > 0xffffefff) throw "invalid ExeFog bootstrap stack";
     DEBUGGER.onStep(findDecryptedLoader);

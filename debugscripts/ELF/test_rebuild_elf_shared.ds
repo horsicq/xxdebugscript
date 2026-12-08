@@ -11,8 +11,12 @@ function getDefaultOptions() {
     return 'OUTFILE="rebuilt.so";';
 }
 // Start the target-specific workflow.
-function init() { DEBUGGER.create(created); }
-function created() { DEBUGGER.setEntryPointBreakpoint(atEntry); }
+function init() {
+    DEBUGGER.create(created);
+}
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry);
+}
 function atEntry() {
     if (DEBUGGER.pointerSize() != 8) throw "expected a 64-bit target";
     if (DEBUGGER.reg("pc") <= 0xffffffff) throw "expected PC above 4 GB";

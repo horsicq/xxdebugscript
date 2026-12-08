@@ -2,7 +2,7 @@
 // Author: hors <horsicq@gmail.com>
 
 function getScriptInfo() {
-    return { name:  "Microsoft IExpress CAB SFX", version: "1.0.0"};
+    return { name: "Microsoft IExpress CAB SFX", version: "1.0.0" };
 }
 
 function getDescription() {

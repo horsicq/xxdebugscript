@@ -6,7 +6,7 @@ var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000, MAX_RELOCATIONS=0x100000;
 var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
 var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
 function getScriptInfo() {
-    return { name:  "Winupack (Windows)", version: "1.2.0"};
+    return { name: "Winupack (Windows)", version: "1.2.0" };
 }
 
 function getDescription() {
@@ -18,7 +18,9 @@ function getDefaultOptions() {
 }
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE"); MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
  if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
  if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
  if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from16 to1048576";
@@ -26,41 +28,77 @@ function init() {
  if(!PE.isPE()) throw "expected a Windows PE image";
  var machine=PE.getMachine();
  if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported Winupack PE machine";
- checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+ checkFamily();
+ DEBUGGER.onExit(earlyExit);
+ DEBUGGER.create(created);
 }
-function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
-function earlyExit(){if(!saved) throw "Winupack target exited before its original entry was rebuilt";}
-function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "Winupack metadata outside image";}
-function u8(address){need(address,1);return DEBUGGER.readU8(address);}
-function u32(address){need(address,4);return DEBUGGER.readU32(address);}
-function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry);
+}
+function earlyExit() {
+    if(!saved) throw "Winupack target exited before its original entry was rebuilt";
+}
+function need(address,size) {
+    if(size<1 || address<base || address>imageEnd-size) throw "Winupack metadata outside image";
+}
+function u8(address) {
+    need(address,1);
+    return DEBUGGER.readU8(address);
+}
+function u32(address) {
+    need(address,4);
+    return DEBUGGER.readU32(address);
+}
+function signed32(value) {
+    return value>=0x80000000?value-0x100000000:value;
+}
 function atEntry(){
- base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ base=DEBUGGER.imageBase();
+ entry=DEBUGGER.ip();
  var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
  var size=DEBUGGER.readU32(optional+56);
  if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported Winupack image bounds";
- imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ imageEnd=base+size;
+ need(nt,24);
+ need(optional,wordSize==8?112:96);
  if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "Winupack execution width mismatch";
- sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
- if(!sectionCount || sectionCount>96) throw "invalid Winupack sections";need(table,sectionCount*40);
- var i=0;while(i<sectionCount){var p=table+i*40;var amount=u32(p+8),raw=u32(p+16);if(raw>amount)amount=raw;
- starts[i]=base+u32(p+12);ends[i]=starts[i]+amount;names[i]=PE.getSectionName(i);
+ sectionCount=DEBUGGER.readU16(nt+6);
+ var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid Winupack sections";
+ need(table,sectionCount*40);
+ var i=0;
+ while(i<sectionCount){var p=table+i*40;
+ var amount=u32(p+8),raw=u32(p+16);
+ if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);
+ ends[i]=starts[i]+amount;
+ names[i]=PE.getSectionName(i);
  if(starts[i]<base || ends[i]>imageEnd || ends[i]<starts[i]) throw "invalid Winupack section range";
- if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ if(entry>=starts[i] && entry<ends[i]) {
+     stubStart=starts[i];
+     stubEnd=ends[i];
+ }
+ i++;}
  locate();
 }
 function armEntry(address){
- need(address,1);if(address==entry) throw "Winupack handoff points back to packed entry";
- originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+ need(address,1);
+ if(address==entry) throw "Winupack handoff points back to packed entry";
+ originalEntry=address;
+ DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
 }
 function saveOriginal(){
  if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "Winupack did not reach its original entry";
  if(relocationSetup && !relocationsReady)throw "Winupack reached its original entry before relocation recovery completed";
  var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
  if(dump==null || !dump.save(OUTFILE)) throw "cannot save Winupack rebuilt PE";
- saved=true;DEBUGGER.log("Winupack wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("Winupack wrote "+OUTFILE+" OEP="+hex(originalEntry));
+ DEBUGGER.stop();
 }
-function checkFamily(){if(wordSize!=4)throw "expected a Winupack PE32 image";}
+function checkFamily() {
+    if(wordSize!=4)throw "expected a Winupack PE32 image";
+}
 var modernCopy=0, modernRet=0, copyLength=0x9c;
 var relocationSetup=0, relocationSetupWatch=0, relocationWrite=0, relocationWatch=0;
 var relocationTotal=0, relocationCaptured=0, relocationsReady=false;
@@ -69,7 +107,10 @@ function locate(){
   var size=MAX_SCAN_SIZE<0x200?MAX_SCAN_SIZE:0x200;
   var copy=DEBUGGER.findSignature("BE ?? ?? ?? ?? BF ?? ?? ?? ?? 6A 16 59 F3 A5",entry,size);
   if(copy==null)throw "unsupported Winupack 0.36 finishing copy";
-  copyLength=0x58;modernCopy=copy+15;DEBUGGER.setHardwareBreakpoint(modernCopy,atCopiedStub,1);return;
+  copyLength=0x58;
+  modernCopy=copy+15;
+  DEBUGGER.setHardwareBreakpoint(modernCopy,atCopiedStub,1);
+  return;
  }
  if(DEBUGGER.findSignature("BE ?? ?? ?? ?? AD 50 FF 76 34 EB 7C",entry,16)==entry && u32(base+0x3c)==0x10 && sectionCount==3){
   // The sector-aligned header image is mirrored by Winupack. Its REP MOVS
@@ -77,7 +118,9 @@ function locate(){
   var size=MAX_SCAN_SIZE<0x200?MAX_SCAN_SIZE:0x200;
   var copy=DEBUGGER.findSignature("BE ?? ?? ?? ?? 6A 27 59 F3 A5 FF 76 04",entry,size);
   if(copy==null)throw "unsupported Winupack mirrored-header copy";
-  modernCopy=copy+10;DEBUGGER.setHardwareBreakpoint(modernCopy,atCopiedStub,1);return;
+  modernCopy=copy+10;
+  DEBUGGER.setHardwareBreakpoint(modernCopy,atCopiedStub,1);
+  return;
  }
  // Winupack 0.30/0.32: the entry is a single E9 jump from the decoy header
  // into the loader hidden in the resource section. The loader is the UPack
@@ -92,7 +135,8 @@ function locate(){
    if(je==null)throw "unsupported Winupack 0.30 final transfer";
    var oldTarget=je+10+signed32(u32(je+6));
    if(oldTarget<starts[0] || oldTarget>=ends[0])throw "invalid Winupack 0.30 original entry";
-   armEntry(oldTarget);return;
+   armEntry(oldTarget);
+   return;
   }
  }
  // Winupack 0.35: the MZ header itself is code. It scans down from the
@@ -105,12 +149,14 @@ function locate(){
   var kbase=gp&0xfffff000;
   while(kbase>=0x10000 && DEBUGGER.readU16(kbase)!=0x5a4d)kbase-=0x1000;
   if(kbase<0x10000 || DEBUGGER.readU16(kbase)!=0x5a4d)throw "unsupported Winupack 0.35 module scan";
-  DEBUGGER.setReg("edx",kbase);DEBUGGER.setReg("eip",entry+0x18);
+  DEBUGGER.setReg("edx",kbase);
+  DEBUGGER.setReg("eip",entry+0x18);
   var cp=DEBUGGER.findSignature("68 ?? ?? ?? ?? 50 56 BE ?? ?? ?? ?? 6A 12 BF ?? ?? ?? ?? 59 F3 A5",entry,0x400);
   if(cp==null)throw "unsupported Winupack 0.35 finishing copy";
   var old35=u32(cp+1);
   if(old35<starts[0] || old35>=ends[0])throw "invalid Winupack 0.35 original entry";
-  armEntry(old35);return;
+  armEntry(old35);
+  return;
  }
  if(!PE.isSectionNamePresent(".Upack") || !stubStart || stubEnd-entry>MAX_SCAN_SIZE)throw "unsupported Winupack section layout";
  if(DEBUGGER.findSignature("60 E8 09 00 00 00 ?? ?? ?? ?? E9 ?? ?? ?? ?? 33 C9 5E 87 0E E3 F4",entry,32)!=entry)throw "unsupported Winupack entry layout";
@@ -122,41 +168,56 @@ function locate(){
  var setup=at-0x10;
  var decoder="59 5F 8B 49 44 E3 0D 33 C0 AC 3C 04 72 0C 03 F8 01 17 E2 F3 61 E9 ?? ?? ?? ?? 2C 01 72 08 74 0A C1 E0 08 AC EB E8 66 AD EB E4 AD EB E1";
  if(setup>=entry && DEBUGGER.findSignature(decoder,setup,0x2d)==setup){
-  relocationSetup=setup+5;relocationWrite=at;
+  relocationSetup=setup+5;
+  relocationWrite=at;
   DEBUGGER.clearRelocations();
   relocationSetupWatch=DEBUGGER.setHardwareBreakpoint(relocationSetup,startRelocations,0);
  }
  var target=at+10+signed32(u32(at+6));
- if(target<starts[0] || target>=ends[0])throw "invalid Winupack original entry";armEntry(target);
+ if(target<starts[0] || target>=ends[0])throw "invalid Winupack original entry";
+ armEntry(target);
 }
 function startRelocations(){
  if(DEBUGGER.ip()!=relocationSetup)throw "Winupack relocation setup breakpoint mismatch";
  relocationTotal=DEBUGGER.reg("ecx");
  if(relocationTotal%1 || relocationTotal<0 || relocationTotal>MAX_RELOCATIONS)throw "Winupack relocation count exceeds MAX_RELOCATIONS";
- DEBUGGER.removeBreakpoint(relocationSetupWatch);relocationSetupWatch=0;
- if(!relocationTotal){finishRelocations();return;}
+ DEBUGGER.removeBreakpoint(relocationSetupWatch);
+ relocationSetupWatch=0;
+ if(!relocationTotal) {
+     finishRelocations();
+     return;
+ }
  relocationWatch=DEBUGGER.setHardwareBreakpoint(relocationWrite,captureRelocation,0);
 }
 function captureRelocation(){
  if(DEBUGGER.ip()!=relocationWrite || DEBUGGER.reg("ecx")!=relocationTotal-relocationCaptured)
   throw "Winupack relocation execution count differs";
- var address=DEBUGGER.reg("edi");need(address,4);
+ var address=DEBUGGER.reg("edi");
+ need(address,4);
  if(address<starts[0] || address>ends[0]-4)throw "Winupack relocation is outside its restored payload";
- DEBUGGER.addRelocation(address-base,3);relocationCaptured++;
+ DEBUGGER.addRelocation(address-base,3);
+ relocationCaptured++;
  if(DEBUGGER.relocationCount()!=relocationCaptured)throw "Winupack rejected a duplicate relocation";
- if(relocationCaptured==relocationTotal){DEBUGGER.removeBreakpoint(relocationWatch);finishRelocations();}
+ if(relocationCaptured==relocationTotal) {
+     DEBUGGER.removeBreakpoint(relocationWatch);
+     finishRelocations();
+ }
 }
 function finishRelocations(){
- DEBUGGER.setRelocationsComplete();relocationsReady=true;
+ DEBUGGER.setRelocationsComplete();
+ relocationsReady=true;
  DEBUGGER.log("captured all "+relocationCaptured+" Winupack relocation entries");
 }
 function atCopiedStub(){
- var start=DEBUGGER.reg("edi")-copyLength;need(start,copyLength);
+ var start=DEBUGGER.reg("edi")-copyLength;
+ need(start,copyLength);
  var at=DEBUGGER.findSignature("50 53 FF D5 AB EB E7 C3",start,copyLength);
  if(at==null || DEBUGGER.findSignature("50 53 FF D5 AB EB E7 C3",at+1,start+copyLength-at-1)!=null)throw "unsupported Winupack copied final return";
- modernRet=at+7;DEBUGGER.setHardwareBreakpoint(modernRet,atModernReturn,1);
+ modernRet=at+7;
+ DEBUGGER.setHardwareBreakpoint(modernRet,atModernReturn,1);
 }
 function atModernReturn(){
  var target=DEBUGGER.readU32(DEBUGGER.reg("esp"));
- if(target<starts[0] || target>=ends[0])throw "invalid Winupack copied return target";armEntry(target);
+ if(target<starts[0] || target>=ends[0])throw "invalid Winupack copied return target";
+ armEntry(target);
 }

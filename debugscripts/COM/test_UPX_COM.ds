@@ -19,7 +19,7 @@ var SIG = "81 FC ?? ?? 77 02 CD 20";
 var SCAN_SIZE = 0x1000;
 
 function getScriptInfo() {
-    return { name:  "UPX MS-DOS COM (test)", version: "1.0.0"};
+    return { name: "UPX MS-DOS COM (test)", version: "1.0.0" };
 }
 
 function getDescription() {

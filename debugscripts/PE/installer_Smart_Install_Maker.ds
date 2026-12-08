@@ -3,7 +3,7 @@
 
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "Smart Install Maker", version: "1.0.0"};
+    return { name: "Smart Install Maker", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -25,7 +25,9 @@ function init() {
     if (saveRegistry &&
         (typeof directory !== "string" || !/^[Cc]:[\\/]/.test(directory) ||
          /[:*?"<>|\x00-\x1f]/.test(directory.slice(2)) ||
-         directory.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; })))
+         directory.slice(3).split(/[\\/]+/).some(function (part) {
+             return part === "." || part === "..";
+         })))
         throw "REGISTRY_DIRECTORY must name an absolute guest C directory";
     if (!saveRegistry) WINDOWS.useMemoryRegistry();
 

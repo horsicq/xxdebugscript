@@ -11,7 +11,7 @@ var imageSize = 0, tableStart = 0, expectedCount = 0, fixups = [], seen = {};
 var originalCS = 0, originalIP = 0, originalSS = 0, originalSP = 0, minAlloc = 0, maxAlloc = 0;
 var rawImage = null, fixedImage = null, metadataPointer = 0, fixupBreakpoint = 0, saved = false;
 function getScriptInfo() {
-    return { name:  "WWPACK (MS-DOS MZ)", version:  "1.0.0" };
+    return { name: "WWPACK (MS-DOS MZ)", version: "1.0.0" };
 }
 function getDescription() {
     return "Execute supported WWPACK3.04a/3.05beta5 P/PR loaders and rebuild the complete original MZ image and observed segment relocations.";
@@ -22,14 +22,22 @@ function getDefaultOptions() {
 function fileValue(at, width) {
     if (at < 0 || at % 1 || width < 1 || at > Binary.size() - width) throw "WWPACK input metadata exceeds file bounds";
     var value = 0, mul = 1, i = 0;
-    while (i < width) { value += Binary.readU8(at + i) * mul; mul *= 256; i++; } return value;
+    while (i < width) {
+        value += Binary.readU8(at + i) * mul;
+        mul *= 256;
+        i++;
+    }
+    return value;
 }
 function requireInteger(v, low, high, name) {
     if (typeof v != "number" || v % 1 || v < low || v > high) throw name + " has an invalid integer value";
 }
 function requireFile(at, bytes) {
     var i = 0;
-    while (i < bytes.length) { if (fileValue(at + i, 1) != bytes[i]) throw "unsupported WWPACK loader layout"; i++; }
+    while (i < bytes.length) {
+        if (fileValue(at + i, 1) != bytes[i]) throw "unsupported WWPACK loader layout";
+        i++;
+    }
 }
 function memoryValue(at, width) {
     if (at < stageEntry || at > metadataLimit - width) throw "WWPACK relocation metadata exceeds its protected range";
@@ -37,16 +45,22 @@ function memoryValue(at, width) {
 }
 function requireMemory(at, bytes) {
     var i = 0;
-    while (i < bytes.length) { if (memoryValue(at + i, 1) != bytes[i]) throw "unsupported WWPACK generated relocation epilogue"; i++; }
+    while (i < bytes.length) {
+        if (memoryValue(at + i, 1) != bytes[i]) throw "unsupported WWPACK generated relocation epilogue";
+        i++;
+    }
 }
 // Start the target-specific workflow.
 function init() {
-    OUTFILE = DEBUGGER.getOption("OUTFILE"); MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
-    MAX_RELOCATIONS = DEBUGGER.getOption("MAX_RELOCATIONS"); MAX_METADATA_SIZE = DEBUGGER.getOption("MAX_METADATA_SIZE");
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    MAX_RELOCATIONS = DEBUGGER.getOption("MAX_RELOCATIONS");
+    MAX_METADATA_SIZE = DEBUGGER.getOption("MAX_METADATA_SIZE");
     if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
     if (typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean") throw "ADD_OVERLAY must be a boolean";
     requireInteger(MAX_IMAGE_SIZE, 1, 0x90000, "MAX_IMAGE_SIZE");
-    requireInteger(MAX_RELOCATIONS, 0, 0xffff, "MAX_RELOCATIONS"); requireInteger(MAX_METADATA_SIZE, 0x80, 0x10000, "MAX_METADATA_SIZE");
+    requireInteger(MAX_RELOCATIONS, 0, 0xffff, "MAX_RELOCATIONS");
+    requireInteger(MAX_METADATA_SIZE, 0x80, 0x10000, "MAX_METADATA_SIZE");
     if (Binary.size() < 0x60 || fileValue(0, 2) != 0x5a4d || fileValue(6, 2) || fileValue(0x1a, 2))
         throw "expected a supported WWPACK DOS MZ image";
     headerBytes = fileValue(8, 2) * 16;
@@ -55,7 +69,8 @@ function init() {
     declaredSize = pages * 512 - (last ? 512 - last : 0);
     if (declaredSize > Binary.size() || declaredSize <= headerBytes || declaredSize > 0x100000)
         throw "invalid WWPACK packed-file extent";
-    packedCS = fileValue(0x16, 2); packedIP = fileValue(0x14, 2);
+    packedCS = fileValue(0x16, 2);
+    packedIP = fileValue(0x14, 2);
     entryFile = headerBytes + packedCS * 16 + packedIP;
     isCompressed = fileValue(entryFile, 1) == 0xb8;
     if (isCompressed) {
@@ -68,27 +83,37 @@ function init() {
         requireFile(entryFile + 38, [0x33,0xff,0x4d,0x8e,0xc5,0x8e,0xda,0x4a,0xb1,8,0xf3,0xa5,0x48,0x79,0xee,0x8e,0xdd,0x0e,7,0x33,0xff]);
         var cursor = entryFile + 59;
         if (fileValue(cursor, 2) == 0xdb33) cursor += 2;
-        requireFile(cursor, [0xbe]); requireFile(cursor + 3, [0xcb]);
+        requireFile(cursor, [0xbe]);
+        requireFile(cursor + 3, [0xcb]);
         var paragraphs = fileValue(entryFile + 1, 2), sourceOffset = fileValue(entryFile + 36, 2);
         var copyShift = fileValue(entryFile + 27, 1);
         if (copyShift < 0x10 || copyShift > 0x40 || paragraphs < copyShift || packedCS * 16 + (paragraphs + 1) * 16 + sourceOffset > declaredSize - headerBytes)
             throw "WWPACK compressed-copy source exceeds its declared image";
         stageParagraphs = packedCS + fileValue(entryFile + 11, 2);
-        stageIP = fileValue(entryFile + 15, 2); copySS = fileValue(0x0e, 2) - copyShift;
+        stageIP = fileValue(entryFile + 15, 2);
+        copySS = fileValue(0x0e, 2) - copyShift;
     } else {
-        requireFile(entryFile, [0xbe]); requireFile(entryFile + 3, [0xbf]); requireFile(entryFile + 6, [0xb9]);
-        stageParagraphs = packedCS; stageIP = packedIP;
+        requireFile(entryFile, [0xbe]);
+        requireFile(entryFile + 3, [0xbf]);
+        requireFile(entryFile + 6, [0xb9]);
+        stageParagraphs = packedCS;
+        stageIP = packedIP;
     }
     if (stageIP < 1 || stageIP > 16 || stageParagraphs >= 0x10000)
         throw "invalid WWPACK original-image end pointer";
     imageSize = stageParagraphs * 16 + stageIP - 1;
     if (imageSize < 1 || imageSize > MAX_IMAGE_SIZE) throw "WWPACK original image exceeds MAX_IMAGE_SIZE";
-    DEBUGGER.onExit(exited); DEBUGGER.create(created);
+    DEBUGGER.onExit(exited);
+    DEBUGGER.create(created);
 }
-function created() { DEBUGGER.setEntryPointBreakpoint(packedEntry); }
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(packedEntry);
+}
 function packedEntry() {
-    loadSegment = DEBUGGER.reg("cs") - packedCS; loadBase = loadSegment * 16;
-    stageBase = loadBase + stageParagraphs * 16; stageEntry = stageBase + stageIP;
+    loadSegment = DEBUGGER.reg("cs") - packedCS;
+    loadBase = loadSegment * 16;
+    stageBase = loadBase + stageParagraphs * 16;
+    stageEntry = stageBase + stageIP;
     metadataLimit = stageBase + MAX_METADATA_SIZE;
     var limit = isCompressed ? loadBase + copySS * 16 : loadBase + declaredSize - headerBytes;
     if (metadataLimit > limit) metadataLimit = limit;
@@ -102,16 +127,21 @@ function packedEntry() {
 }
 function relocationEntry() {
     if (DEBUGGER.ip() != stageEntry || DEBUGGER.reg("cs") * 16 != stageBase) throw "WWPACK decoder did not reach its original-image epilogue";
-    requireMemory(stageEntry, [0xbe]); requireMemory(stageEntry + 3, [0xbf]); requireMemory(stageEntry + 6, [0xb9]);
+    requireMemory(stageEntry, [0xbe]);
+    requireMemory(stageEntry + 3, [0xbf]);
+    requireMemory(stageEntry + 6, [0xb9]);
     requireMemory(stageEntry + 9, [0x8c,0xcd,0x81,0xed]);
-    requireMemory(stageEntry + 15, [0x8b,0xdd,0x81,0xeb]); requireMemory(stageEntry + 21, [0x8b,0xd3,0xfc,0xfa]);
+    requireMemory(stageEntry + 15, [0x8b,0xdd,0x81,0xeb]);
+    requireMemory(stageEntry + 21, [0x8b,0xd3,0xfc,0xfa]);
     tableStart = stageBase + memoryValue(stageEntry + 1, 2);
     expectedCount = memoryValue(stageEntry + 7, 2);
     if (expectedCount > MAX_RELOCATIONS || tableStart < stageEntry + 43 || tableStart > metadataLimit - 4) throw "WWPACK relocation count or table exceeds its bound";
     var restore = DEBUGGER.findSignature("BC ?? ?? 81 C2 ?? ?? 8E D2 FB 55 B8 ?? ?? 50 33 C0 CB", stageEntry + 25, tableStart - stageEntry - 25);
     if (!restore || restore + 18 != tableStart || DEBUGGER.findSignature("BC ?? ?? 81 C2 ?? ?? 8E D2 FB 55 B8 ?? ?? 50 33 C0 CB", restore + 1, tableStart - restore - 1))
         throw "missing or ambiguous WWPACK original-register restore sequence";
-    originalSP = memoryValue(restore + 1, 2); originalSS = memoryValue(restore + 5, 2); originalIP = memoryValue(restore + 12, 2);
+    originalSP = memoryValue(restore + 1, 2);
+    originalSS = memoryValue(restore + 5, 2);
+    originalIP = memoryValue(restore + 12, 2);
     var actualCS = ((stageBase / 16) - memoryValue(stageEntry + 13, 2) + 0x10000) % 0x10000;
     originalCS = (actualCS - loadSegment + 0x10000) % 0x10000;
     if ((actualCS - memoryValue(stageEntry + 19, 2) + 0x10000) % 0x10000 != loadSegment ||
@@ -124,7 +154,10 @@ function relocationEntry() {
         fixupBreakpoint = DEBUGGER.setHardwareBreakpoint(at + 2, observeFixup);
     } else {
         var i = stageEntry + 25;
-        while (i < restore) { if (memoryValue(i, 1) != 0x90) throw "unsupported WWPACK no-relocation epilogue"; i++; }
+        while (i < restore) {
+            if (memoryValue(i, 1) != 0x90) throw "unsupported WWPACK no-relocation epilogue";
+            i++;
+        }
         metadataPointer = tableStart;
     }
     DEBUGGER.setHardwareBreakpoint(restore, relocationsDone, 1);
@@ -136,26 +169,32 @@ function observeFixup() {
         throw "WWPACK segment fixup lies outside the original module or overlaps another word";
     var old = rawImage.read(at, 2);
     if (DEBUGGER.readU16(loadBase + at) != old) throw "WWPACK segment fixup did not start from the captured original word";
-    seen["r" + at] = true; fixups.push({rva: at, original: old}); DEBUGGER.addRelocation(at, 16);
+    seen["r" + at] = true;
+    fixups.push({rva: at, original: old});
+    DEBUGGER.addRelocation(at, 16);
     if (fixups.length == expectedCount) metadataPointer = stageBase + DEBUGGER.reg("si");
 }
 function relocationsDone() {
     if (fixups.length != expectedCount || metadataPointer < tableStart || metadataPointer > metadataLimit - 4)
         throw "WWPACK relocation stream ended before its complete declared fixup set";
     if (fixupBreakpoint) DEBUGGER.removeBreakpoint(fixupBreakpoint);
-    minAlloc = memoryValue(metadataPointer, 2); maxAlloc = memoryValue(metadataPointer + 2, 2);
+    minAlloc = memoryValue(metadataPointer, 2);
+    maxAlloc = memoryValue(metadataPointer + 2, 2);
     if (minAlloc > maxAlloc || originalSS * 16 + originalSP > Math.ceil(imageSize / 16) * 16 + minAlloc * 16)
         throw "WWPACK original allocation cannot contain its stack";
     var expected = {}, i = 0;
     while (i < fixups.length) {
         var word = (fixups[i].original + loadSegment) % 0x10000;
-        expected["b" + fixups[i].rva] = word % 256; expected["b" + (fixups[i].rva + 1)] = word >> 8; i++;
+        expected["b" + fixups[i].rva] = word % 256;
+        expected["b" + (fixups[i].rva + 1)] = word >> 8;
+        i++;
     }
     fixedImage = DEBUGGER.dump(loadBase, imageSize);
     if (fixedImage == null || fixedImage.size() != imageSize) throw "cannot read complete WWPACK relocated module";
     i = 0;
     while (i < imageSize) {
-        var wanted = expected["b" + i]; if (typeof wanted == "undefined") wanted = rawImage.read(i, 1);
+        var wanted = expected["b" + i];
+        if (typeof wanted == "undefined") wanted = rawImage.read(i, 1);
         if (fixedImage.read(i, 1) != wanted) throw "WWPACK relocation phase changed bytes outside its declared segment words";
         i++;
     }
@@ -168,19 +207,30 @@ function restoreReturnWord(offset, expected) {
     var address = (loadSegment + originalSS) * 16 + at;
     if (address > 0xffffe || DEBUGGER.readU16(address) != expected) throw "WWPACK final far-return footprint does not match its restored entry";
     var rva = address - loadBase, i = 0;
-    while (i < 2) { if (rva + i >= 0 && rva + i < imageSize) DEBUGGER.writeU8(address + i, fixedImage.read(rva + i, 1)); i++; }
+    while (i < 2) {
+        if (rva + i >= 0 && rva + i < imageSize) DEBUGGER.writeU8(address + i, fixedImage.read(rva + i, 1));
+        i++;
+    }
 }
 function originalEntry() {
     if (DEBUGGER.reg("cs") != loadSegment + originalCS || DEBUGGER.reg("ip_offset") != originalIP ||
         DEBUGGER.reg("ss") != loadSegment + originalSS || DEBUGGER.reg("sp") != originalSP ||
         DEBUGGER.reg("ds") != loadSegment - 16 || DEBUGGER.reg("es") != loadSegment - 16)
         throw "WWPACK final entry or stack differs from its original-register metadata";
-    restoreReturnWord(originalSP - 2, loadSegment + originalCS); restoreReturnWord(originalSP - 4, originalIP);
+    restoreReturnWord(originalSP - 2, loadSegment + originalCS);
+    restoreReturnWord(originalSP - 4, originalIP);
     var current = DEBUGGER.dump(loadBase, imageSize), i = 0;
     if (current == null || current.size() != imageSize) throw "cannot read WWPACK original-entry module";
-    while (i < imageSize) { if (current.read(i, 1) != fixedImage.read(i, 1)) throw "WWPACK final transfer changed bytes outside its verified stack footprint"; i++; }
+    while (i < imageSize) {
+        if (current.read(i, 1) != fixedImage.read(i, 1)) throw "WWPACK final transfer changed bytes outside its verified stack footprint";
+        i++;
+    }
     var output = DEBUGGER.dumpAndRebuildAsMZ(loadSegment, imageSize, minAlloc, maxAlloc);
     if (output == null || !output.save(OUTFILE)) throw "cannot save the complete reconstructed WWPACK MZ";
-    saved = true; DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", relocations=" + fixups.length + ", OEP=" + hex(DEBUGGER.ip())); DEBUGGER.stop();
+    saved = true;
+    DEBUGGER.log("wrote " + OUTFILE + ", size=" + imageSize + ", relocations=" + fixups.length + ", OEP=" + hex(DEBUGGER.ip()));
+    DEBUGGER.stop();
 }
-function exited() { if (!saved) throw "WWPACK target exited before completing its original MZ image"; }
+function exited() {
+    if (!saved) throw "WWPACK target exited before completing its original MZ image";
+}

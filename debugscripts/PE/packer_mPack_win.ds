@@ -7,7 +7,7 @@ var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
 var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name:  "mPACK (Windows)", version: "1.1.0"};
+    return { name: "mPACK (Windows)", version: "1.1.0" };
 }
 
 function getDescription() {
@@ -19,21 +19,38 @@ function getDefaultOptions() {
 }
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
  if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
  if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
  if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE!==MAX_SCAN_SIZE || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<0x10 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from 0x10 to 0x100000";
  if(!PE.isPE()) throw "expected a Windows PE image";
  var machine=PE.getMachine();
  if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported mPACK PE machine";
- checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+ checkFamily();
+ DEBUGGER.onExit(earlyExit);
+ DEBUGGER.create(created);
 }
-function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
-function earlyExit(){if(!saved) throw "mPACK target exited before its original entry was rebuilt";}
-function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "mPACK metadata outside image";}
-function u8(address){need(address,1);return DEBUGGER.readU8(address);}
-function u32(address){need(address,4);return DEBUGGER.readU32(address);}
-function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry);
+}
+function earlyExit() {
+    if(!saved) throw "mPACK target exited before its original entry was rebuilt";
+}
+function need(address,size) {
+    if(size<1 || address<base || address>imageEnd-size) throw "mPACK metadata outside image";
+}
+function u8(address) {
+    need(address,1);
+    return DEBUGGER.readU8(address);
+}
+function u32(address) {
+    need(address,4);
+    return DEBUGGER.readU32(address);
+}
+function signed32(value) {
+    return value>=0x80000000?value-0x100000000:value;
+}
 function uniqueSignature(pattern,address,size,label){
  var found=DEBUGGER.findSignature(pattern,address,size);
  if(found==null)throw "missing mPACK "+label;
@@ -42,58 +59,100 @@ function uniqueSignature(pattern,address,size,label){
  return found;
 }
 function atEntry(){
- base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ base=DEBUGGER.imageBase();
+ entry=DEBUGGER.ip();
  var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
  var size=DEBUGGER.readU32(optional+56);
  if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported mPACK image bounds";
- imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ imageEnd=base+size;
+ need(nt,24);
+ need(optional,wordSize==8?112:96);
  if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "mPACK execution width mismatch";
- sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
- if(!sectionCount || sectionCount>96) throw "invalid mPACK sections";need(table,sectionCount*40);
- var i=0;while(i<sectionCount){var p=table+i*40;var amount=u32(p+8),raw=u32(p+16);if(raw>amount)amount=raw;
- starts[i]=base+u32(p+12);ends[i]=starts[i]+amount;names[i]=PE.getSectionName(i);
+ sectionCount=DEBUGGER.readU16(nt+6);
+ var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid mPACK sections";
+ need(table,sectionCount*40);
+ var i=0;
+ while(i<sectionCount){var p=table+i*40;
+ var amount=u32(p+8),raw=u32(p+16);
+ if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);
+ ends[i]=starts[i]+amount;
+ names[i]=PE.getSectionName(i);
  if(starts[i]<base || ends[i]>imageEnd || ends[i]<starts[i]) throw "invalid mPACK section range";
- if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ if(entry>=starts[i] && entry<ends[i]) {
+     stubStart=starts[i];
+     stubEnd=ends[i];
+ }
+ i++;}
  locate();
 }
 function armEntry(address){
- need(address,1);if(address==entry) throw "mPACK handoff points back to packed entry";
- originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+ need(address,1);
+ if(address==entry) throw "mPACK handoff points back to packed entry";
+ originalEntry=address;
+ DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
 }
 function saveOriginal(){
  if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "mPACK did not reach its original entry";
  var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
  if(dump==null || !dump.save(OUTFILE)) throw "cannot save mPACK rebuilt PE";
- saved=true;DEBUGGER.log("mPACK wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("mPACK wrote "+OUTFILE+" OEP="+hex(originalEntry));
+ DEBUGGER.stop();
 }
 var heap=0,heapSize=0,sizeDisplacement=0,transfer=0,childImageSlot=0;
-function checkFamily(){if(wordSize!=4)throw "mPACK supports PE32 only";}
+function checkFamily() {
+    if(wordSize!=4)throw "mPACK supports PE32 only";
+}
 function locate(){
- if(!PE.isSectionNamePresent("Thor")){locateChildMapper();return;}
+ if(!PE.isSectionNamePresent("Thor")) {
+     locateChildMapper();
+     return;
+ }
  if(!stubStart || stubEnd-stubStart>MAX_SCAN_SIZE)throw "unsupported mPACK loader layout";
  var allocation=uniqueSignature("6A 04 68 00 10 00 00 FF B5 ?? ?? ?? ?? 6A 00 FF 95 ?? ?? ?? ??",stubStart,stubEnd-stubStart,"allocation transition");
  var far=uniqueSignature("0E 52 CB 60 8B 74 24 24",stubStart,stubEnd-stubStart,"heap-loader transition");
- sizeDisplacement=signed32(u32(allocation+9));DEBUGGER.setHardwareBreakpoint(far,heapReady,1);
+ sizeDisplacement=signed32(u32(allocation+9));
+ DEBUGGER.setHardwareBreakpoint(far,heapReady,1);
 }
 function heapReady(){
- heap=DEBUGGER.reg("edx");heapSize=DEBUGGER.readU32(DEBUGGER.reg("ebp")+sizeDisplacement);
+ heap=DEBUGGER.reg("edx");
+ heapSize=DEBUGGER.readU32(DEBUGGER.reg("ebp")+sizeDisplacement);
  if(heap<0x1000 || heapSize<16 || heapSize>MAX_SCAN_SIZE || heap+heapSize>0x100000000)throw "invalid mPACK heap-loader bounds";
  var p=uniqueSignature("8B 85 ?? ?? ?? ?? 03 85 ?? ?? ?? ?? FF E0",heap,heapSize,"decoded-loader final jump");
- transfer=p+12;DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
+ transfer=p+12;
+ DEBUGGER.setHardwareBreakpoint(transfer,atTransfer,1);
 }
-function atTransfer(){var address=DEBUGGER.reg("eax");if(address<starts[0] || address>=ends[0])throw "mPACK original entry is outside payload";DEBUGGER.setHardwareBreakpoint(address,locateChildMapper,1);}
+function atTransfer() {
+    var address=DEBUGGER.reg("eax");
+    if(address<starts[0] || address>=ends[0])throw "mPACK original entry is outside payload";
+    DEBUGGER.setHardwareBreakpoint(address,locateChildMapper,1);
+}
 function locateChildMapper(){
  if(imageEnd-base>MAX_SCAN_SIZE)throw "mPACK child mapper exceeds MAX_SCAN_SIZE";
  var frame=uniqueSignature("89 45 ?? 33 D2 55 68 ?? ?? ?? ?? 64 FF 32 64 89 22 8B 45 ?? 89 45 ?? 8B 45 ?? 8B 40 54",base,imageEnd-base,"child-image frame");
  var call=uniqueSignature("50 6A 00 E8 ?? ?? ?? ?? C7 85 ?? ?? ?? ?? 07 00 01 00",base,imageEnd-base,"child-image handoff");
- childImageSlot=u8(frame+2);if(childImageSlot>=128)childImageSlot-=256;
+ childImageSlot=u8(frame+2);
+ if(childImageSlot>=128)childImageSlot-=256;
  if(u8(frame+19)!=(childImageSlot<0?childImageSlot+256:childImageSlot))throw "mPACK local-image references disagree";
  DEBUGGER.setHardwareBreakpoint(call+3,captureChildImage,1);
 }
-function childU32(address){return DEBUGGER.readU32(address);}
+function childU32(address) {
+    return DEBUGGER.readU32(address);
+}
 function childString(storage,size,rva){
  if(rva>=size)throw "mPACK child import name outside image";
- var i=0;while(i<260 && rva+i<size){var c=DEBUGGER.readU8(storage+rva+i);if(!c){if(!i)throw "empty mPACK child import name";return;}if(c<32 || c>126)throw "invalid mPACK child import name";i++;}
+ var i=0;
+ while(i<260 && rva+i<size) {
+     var c=DEBUGGER.readU8(storage+rva+i);
+     if(!c) {
+         if(!i)throw "empty mPACK child import name";
+         return;
+     }
+     if(c<32 || c>126)throw "invalid mPACK child import name";
+     i++;
+ }
  throw "unterminated mPACK child import name";
 }
 function validateChildImports(storage,size,rva){
@@ -103,24 +162,34 @@ function validateChildImports(storage,size,rva){
   if(rva>size-20)throw "mPACK child import descriptors exceed image";
   var p=storage+rva,lookup=childU32(p),name=childU32(p+12),iat=childU32(p+16);
   if(!lookup && !name && !iat && !childU32(p+4) && !childU32(p+8))return;
-  childString(storage,size,name);if(!lookup)lookup=iat;
+  childString(storage,size,name);
+  if(!lookup)lookup=iat;
   if(lookup%4 || iat%4 || lookup>=size || iat>=size)throw "invalid mPACK child import thunk";
-  var i=0;while(i<4096){
+  var i=0;
+  while(i<4096){
    if(lookup>size-4 || iat>size-4)throw "mPACK child thunk exceeds image";
-   var value=childU32(storage+lookup);if(!value)break;
+   var value=childU32(storage+lookup);
+   if(!value)break;
    if(++functions>4096)throw "mPACK child imports exceed supported bound";
-   if(value<0x80000000){if(value>size-3)throw "mPACK child hint/name exceeds image";childString(storage,size,value+2);}
-   lookup+=4;iat+=4;i++;
+   if(value<0x80000000) {
+       if(value>size-3)throw "mPACK child hint/name exceeds image";
+       childString(storage,size,value+2);
+   }
+   lookup+=4;
+   iat+=4;
+   i++;
   }
   if(i==4096)throw "unterminated mPACK child import thunks";
-  rva+=20;descriptors++;
+  rva+=20;
+  descriptors++;
  }
  throw "unterminated mPACK child import descriptors";
 }
 function captureChildImage(){
  var storage=childU32(DEBUGGER.reg("ebp")+childImageSlot);
  if(storage<0x1000 || storage>0xfffff000 || DEBUGGER.readU16(storage)!=0x5a4d)throw "mPACK completed child lacks MZ";
- var offset=childU32(storage+0x3c);if(offset<64 || offset>0x100000)throw "mPACK child NT header outside bounds";
+ var offset=childU32(storage+0x3c);
+ if(offset<64 || offset>0x100000)throw "mPACK child NT header outside bounds";
  var nt=storage+offset,optional=nt+24;
  if(childU32(nt)!=0x4550 || DEBUGGER.readU16(nt+4)!=0x14c || DEBUGGER.readU16(optional)!=0x10b)throw "mPACK child is not PE32";
  var size=childU32(optional+56),headers=childU32(optional+60),oep=childU32(optional+16),preferred=childU32(optional+28);
@@ -129,14 +198,19 @@ function captureChildImage(){
  if(optionalSize<0x60 || optionalSize>0x1000 || optional-storage>headers-optionalSize)throw "invalid mPACK child optional header";
  var directories=childU32(optional+0x5c),physicalDirectories=Math.floor((optionalSize-0x60)/8);
  if(directories>physicalDirectories)throw "mPACK child data directories exceed optional header";
- var executable=false,i=0;while(i<count){var p=table+i*40,va=childU32(p+12),amount=childU32(p+8),raw=childU32(p+16);if(raw>amount)amount=raw;
+ var executable=false,i=0;
+ while(i<count){var p=table+i*40,va=childU32(p+12),amount=childU32(p+8),raw=childU32(p+16);
+ if(raw>amount)amount=raw;
   if(va>size || amount>size-va)throw "mPACK child section exceeds image";
-  if(oep>=va && oep<va+amount && (childU32(p+36)&0x20000000))executable=true;i++;}
+  if(oep>=va && oep<va+amount && (childU32(p+36)&0x20000000))executable=true;
+  i++;}
  if(!executable)throw "mPACK child original entry is not executable";
  var imports=directories>1?childU32(optional+0x68):0,importSize=directories>1?childU32(optional+0x6c):0;
  if(imports && (imports>=size || importSize>size-imports))throw "mPACK child imports outside image";
  validateChildImports(storage,size,imports);
  var dump=DEBUGGER.dumpAndRebuildAsPE(storage+oep,storage,preferred);
  if(dump==null || !dump.save(OUTFILE))throw "cannot save completed mPACK child PE";
- saved=true;DEBUGGER.log("mPACK captured completed child image before CreateProcess: "+OUTFILE+" preferred="+hex(preferred)+" OEP="+hex(preferred+oep));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("mPACK captured completed child image before CreateProcess: "+OUTFILE+" preferred="+hex(preferred)+" OEP="+hex(preferred+oep));
+ DEBUGGER.stop();
 }

@@ -2,7 +2,7 @@
 // Author: hors <horsicq@gmail.com>
 
 function getScriptInfo() {
-    return { name:  "NSIS Installer", version: "1.0.0"};
+    return { name: "NSIS Installer", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -81,15 +81,21 @@ function init() {
         }
 
         var byId = {};
-        objects.forEach(function (object) { byId[object.uuid] = object; });
-        var roots = objects.filter(function (object) { return isWizard(objects, object); });
+        objects.forEach(function (object) {
+            byId[object.uuid] = object;
+        });
+        var roots = objects.filter(function (object) {
+            return isWizard(objects, object);
+        });
         if (roots.length > 1) throw "Multiple active NSIS wizard windows";
         var wizard = roots[0];
         var modal = blockingDialog(objects, byId, wizard);
         if (modal) {
             var message = objects.filter(function (object) {
                 return object.visible && object.role === "label" && object.parentUuid === modal.uuid && object.title;
-            }).map(function (object) { return object.title; }).join(" ");
+            }).map(function (object) {
+                return object.title;
+            }).join(" ");
             throw "NSIS requires manual input in dialog '" + modal.title + "'" +
                 (message ? ": " + message.slice(0, 240) : "");
         }
@@ -126,7 +132,9 @@ function init() {
         }
         if (sawProgress && !progress) {
             // MUI finish pages may select Run or Readme by default.
-            var options = scope.filter(function (object) { return object.role === "checkbox"; });
+            var options = scope.filter(function (object) {
+                return object.role === "checkbox";
+            });
             for (var i = 0; i < options.length; ++i) {
                 var option = options[i];
                 if (typeof option.checkState === "undefined") throw "Cannot read an NSIS finish option";
@@ -137,7 +145,9 @@ function init() {
                 }
             }
             // The stock reboot prompt has one pair of buttons, with Later below Now.
-            var radios = scope.filter(function (object) { return object.role === "radio"; });
+            var radios = scope.filter(function (object) {
+                return object.role === "radio";
+            });
             if (target === forward && radios.length) {
                 if (radios.length !== 2 || radios[0].parentUuid !== radios[1].parentUuid || radios[0].y === radios[1].y)
                     throw "Unrecognized NSIS finish radio options";

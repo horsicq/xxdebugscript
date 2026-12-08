@@ -6,7 +6,7 @@ var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000;
 var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
 var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
 function getScriptInfo() {
-    return { name:  "YZPack (Windows)", version: "1.1.0"};
+    return { name: "YZPack (Windows)", version: "1.1.0" };
 }
 
 function getDescription() {
@@ -18,62 +18,101 @@ function getDefaultOptions() {
 }
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE"); MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_SCAN_SIZE=DEBUGGER.getOption("MAX_SCAN_SIZE");
  if(typeof OUTFILE!="string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
  if(typeof DEBUGGER.getOption("ADD_RELOCS")!="boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY")!="boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
  if(typeof MAX_SCAN_SIZE!="number" || MAX_SCAN_SIZE%1 || MAX_SCAN_SIZE<16 || MAX_SCAN_SIZE>0x100000) throw "MAX_SCAN_SIZE must be an integer from16 to1048576";
  if(!PE.isPE()) throw "expected a Windows PE image";
  var machine=PE.getMachine();
  if(machine==0x14c) wordSize=4; else if(machine==0x8664) wordSize=8; else throw "unsupported YZPack PE machine";
- checkFamily(); DEBUGGER.onExit(earlyExit); DEBUGGER.create(created);
+ checkFamily();
+ DEBUGGER.onExit(earlyExit);
+ DEBUGGER.create(created);
 }
-function created(){DEBUGGER.setEntryPointBreakpoint(atEntry);}
-function earlyExit(){if(!saved) throw "YZPack target exited before its original entry was rebuilt";}
-function need(address,size){if(size<1 || address<base || address>imageEnd-size) throw "YZPack metadata outside image";}
-function u8(address){need(address,1);return DEBUGGER.readU8(address);}
-function u32(address){need(address,4);return DEBUGGER.readU32(address);}
-function signed32(value){return value>=0x80000000?value-0x100000000:value;}
+function created() {
+    DEBUGGER.setEntryPointBreakpoint(atEntry);
+}
+function earlyExit() {
+    if(!saved) throw "YZPack target exited before its original entry was rebuilt";
+}
+function need(address,size) {
+    if(size<1 || address<base || address>imageEnd-size) throw "YZPack metadata outside image";
+}
+function u8(address) {
+    need(address,1);
+    return DEBUGGER.readU8(address);
+}
+function u32(address) {
+    need(address,4);
+    return DEBUGGER.readU32(address);
+}
+function signed32(value) {
+    return value>=0x80000000?value-0x100000000:value;
+}
 function atEntry(){
- base=DEBUGGER.imageBase();entry=DEBUGGER.ip();
+ base=DEBUGGER.imageBase();
+ entry=DEBUGGER.ip();
  var nt=base+DEBUGGER.readU32(base+0x3c), optional=nt+24;
  var size=DEBUGGER.readU32(optional+56);
  if(size<0x1000 || size>0x10000000 || base+size>0x1fffffffffffff) throw "unsupported YZPack image bounds";
- imageEnd=base+size;need(nt,24);need(optional,wordSize==8?112:96);
+ imageEnd=base+size;
+ need(nt,24);
+ need(optional,wordSize==8?112:96);
  if(DEBUGGER.pointerSize()!=wordSize || DEBUGGER.readU16(optional)!=(wordSize==8?0x20b:0x10b)) throw "YZPack execution width mismatch";
- sectionCount=DEBUGGER.readU16(nt+6);var table=optional+DEBUGGER.readU16(nt+20);
- if(!sectionCount || sectionCount>96) throw "invalid YZPack sections";need(table,sectionCount*40);
- var i=0;while(i<sectionCount){var p=table+i*40;var amount=u32(p+8),raw=u32(p+16);if(raw>amount)amount=raw;
- starts[i]=base+u32(p+12);ends[i]=starts[i]+amount;names[i]=PE.getSectionName(i);
+ sectionCount=DEBUGGER.readU16(nt+6);
+ var table=optional+DEBUGGER.readU16(nt+20);
+ if(!sectionCount || sectionCount>96) throw "invalid YZPack sections";
+ need(table,sectionCount*40);
+ var i=0;
+ while(i<sectionCount){var p=table+i*40;
+ var amount=u32(p+8),raw=u32(p+16);
+ if(raw>amount)amount=raw;
+ starts[i]=base+u32(p+12);
+ ends[i]=starts[i]+amount;
+ names[i]=PE.getSectionName(i);
  if(starts[i]<base || ends[i]>imageEnd || ends[i]<starts[i]) throw "invalid YZPack section range";
- if(entry>=starts[i] && entry<ends[i]){stubStart=starts[i];stubEnd=ends[i];}i++;}
+ if(entry>=starts[i] && entry<ends[i]) {
+     stubStart=starts[i];
+     stubEnd=ends[i];
+ }
+ i++;}
  locate();
 }
 function armEntry(address){
- need(address,1);if(address==entry) throw "YZPack handoff points back to packed entry";
- originalEntry=address;DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
+ need(address,1);
+ if(address==entry) throw "YZPack handoff points back to packed entry";
+ originalEntry=address;
+ DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
 }
 function saveOriginal(){
  if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "YZPack did not reach its original entry";
  markReachedEntryCode(originalEntry);
  var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
  if(dump==null || !dump.save(OUTFILE)) throw "cannot save YZPack rebuilt PE";
- saved=true;DEBUGGER.log("YZPack wrote "+OUTFILE+" OEP="+hex(originalEntry));DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("YZPack wrote "+OUTFILE+" OEP="+hex(originalEntry));
+ DEBUGGER.stop();
 }
-function checkFamily(){if(wordSize!=4 || !(PE.isSectionNamePresent(".yzpack") || PE.isSectionNamePresent(".yzpack2")))throw "expected a YZPack PE32 image";}
+function checkFamily() {
+    if(wordSize!=4 || !(PE.isSectionNamePresent(".yzpack") || PE.isSectionNamePresent(".yzpack2")))throw "expected a YZPack PE32 image";
+}
 function locate(){
  if(!stubStart || stubEnd-stubStart>MAX_SCAN_SIZE)throw "unsupported YZPack stub bounds";
  var target=0;
  if(PE.isSectionNamePresent(".yzpack")){
   if(DEBUGGER.findSignature("60 33 C0 8D 48 07 50 E2 FD 8B EC 64 8B 40 30",entry,32)!=entry)throw "unsupported YZPack 1.x PEB resolver";
   var at=DEBUGGER.findSignature("83 C4 1C 61 68 ?? ?? ?? ?? C3",entry,stubEnd-entry);
-  if(at==null)throw "unsupported YZPack 1.x final transfer";target=u32(at+5);
+  if(at==null)throw "unsupported YZPack 1.x final transfer";
+  target=u32(at+5);
  }else{
   if(u8(entry)!=0x87 || u8(entry+1)!=0x25 || u8(entry+6)!=0x61 || u8(entry+7)!=0x87 || u8(entry+8)!=0xcc)throw "unsupported YZPack 2.x stack-switch entry";
   var nt=base+u32(base+0x3c);
   // This layout retains the absolute original entry in BaseOfCode.
   target=u32(nt+24+20);
  }
- if(target<starts[0] || target>=ends[0])throw "invalid YZPack original entry metadata";armEntry(target);
+ if(target<starts[0] || target>=ends[0])throw "invalid YZPack original entry metadata";
+ armEntry(target);
 }
 
 // Mark only the section whose actual original entry has executed. This
@@ -88,8 +127,12 @@ function markReachedEntryCode(address){
   var p=table+i*40,start=base+DEBUGGER.readU32(p+12),vs=DEBUGGER.readU32(p+8),raw=DEBUGGER.readU32(p+16),size=vs>raw?vs:raw;
   if(start<base || start>imageEnd || vs>imageEnd-start)throw "invalid restored section extent";
   if(size>imageEnd-start)size=imageEnd-start;
-  if(address>=start && address<start+size){if(found)throw "overlapping original-entry sections";found=p;}
+  if(address>=start && address<start+size) {
+      if(found)throw "overlapping original-entry sections";
+      found=p;
+  }
  }
  if(!found)throw "original entry has no restored section";
- var flags=DEBUGGER.readU32(found+36);DEBUGGER.writeU32(found+36,(flags|0x20000020)>>>0);
+ var flags=DEBUGGER.readU32(found+36);
+ DEBUGGER.writeU32(found+36,(flags|0x20000020)>>>0);
 }

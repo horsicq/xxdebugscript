@@ -8,7 +8,7 @@ var OUT = OUTFILE;
 var entryAddr = 0, base = 0, soi = 0, ws = 4, spEntry = 0, jmpAddr = 0;
 
 function getScriptInfo() {
-    return { name:  "UPX PE (test)", version: "1.0.0"};
+    return { name: "UPX PE (test)", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -81,12 +81,17 @@ function onTailJmp() {
     var rel = DEBUGGER.readU32(jmpAddr + 1);
     if (rel >= 0x80000000) rel -= 0x100000000;
     var oep = jmpAddr + 5 + rel;
-    if (oep >= base && oep < entryAddr) { dumpAt(oep); return; }
+    if (oep >= base && oep < entryAddr) {
+        dumpAt(oep);
+        return;
+    }
     DEBUGGER.onStep(onAfterJmp);                  // let the jump take us there
     DEBUGGER.step();
 }
 
-function onAfterJmp() { dumpAt(DEBUGGER.ip()); }
+function onAfterJmp() {
+    dumpAt(DEBUGGER.ip());
+}
 
 /* ESP-trick fallback: watch the first-saved slot (last one restored), then
  * single-step from the epilogue until execution falls below the stub. */
@@ -94,9 +99,14 @@ function afterFirstSave() {
     DEBUGGER.onStep(onTailStep);
     DEBUGGER.setAccessWatch(spEntry - ws, ws, onEpilogue, 1);
 }
-function onEpilogue() { DEBUGGER.step(); }
+function onEpilogue() {
+    DEBUGGER.step();
+}
 function onTailStep() {
     var ip = DEBUGGER.ip();
-    if (ip < entryAddr) { dumpAt(ip); return; }
+    if (ip < entryAddr) {
+        dumpAt(ip);
+        return;
+    }
     DEBUGGER.step();
 }

@@ -2,7 +2,7 @@
 // Author: hors <horsicq@gmail.com>
 
 function getScriptInfo() {
-    return { name:  "7-Zip Windows SFX", version: "1.0.0"};
+    return { name: "7-Zip Windows SFX", version: "1.0.0" };
 }
 
 function getDescription() {
@@ -48,11 +48,15 @@ function init() {
             var destination = controls.some(function (object) {
                 return object.controlId === 100 && (object.role === "edit" || object.role === "combo");
             });
-            var browse = controls.some(function (object) { return object.controlId === 101 && object.role === "button"; });
+            var browse = controls.some(function (object) {
+                return object.controlId === 101 && object.role === "button";
+            });
             var confirm = controls.filter(function (object) {
                 return object.controlId === 1 && object.role === "button" && object.enabled;
             })[0];
-            var cancel = controls.some(function (object) { return object.controlId === 2 && object.role === "button"; });
+            var cancel = controls.some(function (object) {
+                return object.controlId === 2 && object.role === "button";
+            });
             if (destination && browse && confirm && cancel) {
                 if (started) return undefined;
                 started = true;

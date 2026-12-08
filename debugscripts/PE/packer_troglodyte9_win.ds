@@ -3,7 +3,7 @@ var outputPath = "", saved = false;
 var stubStart = 0, stubEntry = 0, initialStack = 0, dynamicBase = "auto";
 
 function getScriptInfo() {
-    return {name: "troglodyte9 (Windows)", version: "1.1.0"};
+    return { name: "troglodyte9 (Windows)", version: "1.1.0" };
 }
 
 function getDescription() {

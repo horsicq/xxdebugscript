@@ -17,7 +17,9 @@ function init() {
     var path = DEBUGGER.getOption("IMAGE_PATH");
     var timeout = DEBUGGER.getOption("TIMEOUT_MS");
     if (typeof path !== "string" || !/^c:[\\/][a-z0-9._\\/-]+\.imz$/i.test(path) ||
-        path.slice(3).split(/[\\/]/).some(function (part) { return !part || part === "." || part === ".."; }))
+        path.slice(3).split(/[\\/]/).some(function (part) {
+            return !part || part === "." || part === "..";
+        }))
         throw "IMAGE_PATH must be an absolute guest C: path ending in .IMZ";
     if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
         throw "TIMEOUT_MS must be an integer from 1 through 3600000";
@@ -32,22 +34,42 @@ function init() {
             if (!sawWinImage || exitCode !== 0) throw "WinImage exited with status " + exitCode;
             return true;
         }
-        if (objects.some(function (item) { return item.role === "dialog" && item.title === "WinImage Self Extractor"; }))
+        if (objects.some(function (item) {
+            return item.role === "dialog" && item.title === "WinImage Self Extractor";
+        }))
             sawWinImage = true;
         if (!sawWinImage) return undefined;
-        var dialogs = objects.filter(function (item) { return item.role === "dialog" && item.active && item.visible; });
+        var dialogs = objects.filter(function (item) {
+            return item.role === "dialog" && item.active && item.visible;
+        });
         for (var i = 0; i < dialogs.length; ++i) {
             var dialog = dialogs[i];
-            var controls = objects.filter(function (item) { return item.parentUuid === dialog.uuid && item.visible && item.active; });
-            var message = controls.filter(function (item) { return item.role === "label"; })
-                .map(function (item) { return item.title; }).join(" ");
+            var controls = objects.filter(function (item) {
+                return item.parentUuid === dialog.uuid && item.visible && item.active;
+            });
+            var message = controls.filter(function (item) {
+                return item.role === "label";
+            })
+                .map(function (item) {
+                    return item.title;
+                }).join(" ");
             if (!cancelledFloppy && dialog.title === "Batch assistant" && /insert floppy to write/i.test(message)) {
-                var cancel = controls.filter(function (item) { return item.role === "button" && item.enabled && item.controlId === 2; })[0];
-                if (cancel) { cancelledFloppy = true; return cancel.uuid; }
+                var cancel = controls.filter(function (item) {
+                    return item.role === "button" && item.enabled && item.controlId === 2;
+                })[0];
+                if (cancel) {
+                    cancelledFloppy = true;
+                    return cancel.uuid;
+                }
             }
             if (cancelledFloppy && !declinedRetry && dialog.title === "Error" && /^do you want to retry[?\s]*$/i.test(message.trim())) {
-                var no = controls.filter(function (item) { return item.role === "button" && item.enabled && item.controlId === 7; })[0];
-                if (no) { declinedRetry = true; return no.uuid; }
+                var no = controls.filter(function (item) {
+                    return item.role === "button" && item.enabled && item.controlId === 7;
+                })[0];
+                if (no) {
+                    declinedRetry = true;
+                    return no.uuid;
+                }
             }
         }
         return undefined;

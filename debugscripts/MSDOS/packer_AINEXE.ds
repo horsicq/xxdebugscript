@@ -16,33 +16,68 @@ function getDescription() {
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";MAX_IMAGE_SIZE=0x90000;MAX_RELOCATIONS=0xffff;';
 }
-function integer(v,lo,hi,n){if(typeof v!="number" || v%1 || v<lo || v>hi)throw n+" is outside its integer bounds";}
-function value(at,n){if(at<0 || at>Binary.size()-n)throw "AINEXE metadata exceeds file";var v=0,m=1,i=0;while(i<n){v+=Binary.readU8(at+i)*m;m*=256;i++;}return v;}
+function integer(v,lo,hi,n) {
+    if(typeof v!="number" || v%1 || v<lo || v>hi)throw n+" is outside its integer bounds";
+}
+function value(at,n) {
+    if(at<0 || at>Binary.size()-n)throw "AINEXE metadata exceeds file";
+    var v=0,m=1,i=0;
+    while(i<n) {
+        v+=Binary.readU8(at+i)*m;
+        m*=256;
+        i++;
+    }
+    return v;
+}
 // Start the target-specific workflow.
 function init() {
- OUTFILE=DEBUGGER.getOption("OUTFILE");MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ MAX_IMAGE_SIZE=DEBUGGER.getOption("MAX_IMAGE_SIZE");
+ MAX_RELOCATIONS=DEBUGGER.getOption("MAX_RELOCATIONS");
  if(typeof OUTFILE!="string" || !OUTFILE.length)throw "OUTFILE must be a nonempty string";
- integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");integer(MAX_RELOCATIONS,0,0xffff,"MAX_RELOCATIONS");
+ integer(MAX_IMAGE_SIZE,1,0x90000,"MAX_IMAGE_SIZE");
+ integer(MAX_RELOCATIONS,0,0xffff,"MAX_RELOCATIONS");
  if(Binary.size()<64 || value(0,2)!=0x5a4d || value(6,2) || value(26,2))throw "expected an AINEXE AIN2 DOS image";
- var pages=value(4,2),last=value(2,2);header=value(8,2)*16;extent=(pages-1)*512+(last?last:512);
+ var pages=value(4,2),last=value(2,2);
+ header=value(8,2)*16;
+ extent=(pages-1)*512+(last?last:512);
  if(!pages || last>512 || header<28 || header>extent-20 || extent>Binary.size() || value(header,4)!=0x324e4941 || value(20,2)!=20 || value(22,2))throw "unsupported AINEXE DOS metadata";
- originalSS=value(header+6,2);originalSP=value(header+8,2);originalIP=value(header+10,2);originalCS=value(header+12,2);
+ originalSS=value(header+6,2);
+ originalSP=value(header+8,2);
+ originalIP=value(header+10,2);
+ originalCS=value(header+12,2);
  var flag=header+value(header+18,2)*16+value(header+16,2);
  hasRelocations=value(flag,1)!=0;
- DEBUGGER.onExit(function(){if(!saved)throw "AINEXE exited before original program capture";});DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(entry);});
+ DEBUGGER.onExit(function() {
+     if(!saved)throw "AINEXE exited before original program capture";
+ });
+ DEBUGGER.create(function() {
+     DEBUGGER.setEntryPointBreakpoint(entry);
+ });
 }
 function entry(){
- psp=DEBUGGER.reg("ds");loadSegment=psp+16;loadBase=loadSegment*16;initialCS=DEBUGGER.reg("cs");
+ psp=DEBUGGER.reg("ds");
+ loadSegment=psp+16;
+ loadBase=loadSegment*16;
+ initialCS=DEBUGGER.reg("cs");
  if(initialCS!=loadSegment || DEBUGGER.reg("es")!=psp || DEBUGGER.ip()!=loadBase+20)throw "unsupported AINEXE DOS launch mapping";
  if(DEBUGGER.findSignature("A1 02 00 2D ?? ?? 8E D0 BC 00 BE 8C D8 36 A3 00 BE 05 10 00 36 A3 02 BE 2E A1 0E 00 8A D4 B1 04 D2 EA FE C9 D3 E0 8C D3 36 8B 2E 02 BE",DEBUGGER.ip(),0x80)!=DEBUGGER.ip())throw "unsupported AINEXE relocation-copy prelude";
  var transfer=DEBUGGER.findSignature("50 B8 ?? ?? 50 CB",DEBUGGER.ip(),0x80);
- if(transfer==null)throw "missing AINEXE decoder handoff";returnOffset=DEBUGGER.readU16(transfer+2);
- DEBUGGER.clearRelocations();DEBUGGER.onStep(copyStep);DEBUGGER.step();
+ if(transfer==null)throw "missing AINEXE decoder handoff";
+ returnOffset=DEBUGGER.readU16(transfer+2);
+ DEBUGGER.clearRelocations();
+ DEBUGGER.onStep(copyStep);
+ DEBUGGER.step();
 }
 function copyStep(){
  if(++steps>0x1000)throw "AINEXE copy exceeded its step bound";
- if(DEBUGGER.reg("cs")==initialCS){DEBUGGER.step();return;}DEBUGGER.onStep(null);
- decoder=DEBUGGER.reg("cs")*16;workspace=DEBUGGER.reg("ss")*16;
+ if(DEBUGGER.reg("cs")==initialCS) {
+     DEBUGGER.step();
+     return;
+ }
+ DEBUGGER.onStep(null);
+ decoder=DEBUGGER.reg("cs")*16;
+ workspace=DEBUGGER.reg("ss")*16;
  if(DEBUGGER.ip()!=decoder+returnOffset || decoder<=loadBase || workspace+0xbe10>0xa0000)throw "invalid AINEXE workspace mapping";
  var main=DEBUGGER.findSignature("16 1F C7 06 06 BE ?? ?? A1 04 BE A3 08 BE C7 06 0A BE 00 00 A1 02 BE A3 0C BE 0E B8 ?? ?? 50 0E B8 ?? ?? 50 0E E8 ?? ?? 83 C4 08",decoder+returnOffset,0x40);
  if(main!=decoder+returnOffset)throw "unsupported AINEXE main decoder";
@@ -59,7 +94,8 @@ function copyStep(){
 function decoded(){
  imageSize=DEBUGGER.readU16(workspace+0xbe0c)*16+DEBUGGER.readU16(workspace+0xbe0a)-loadBase;
  if(imageSize<1 || imageSize>MAX_IMAGE_SIZE || loadBase+imageSize>decoder)throw "AINEXE restored image exceeds its bound";
- snapshot=DEBUGGER.dump(loadBase,imageSize);if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot AINEXE original module";
+ snapshot=DEBUGGER.dump(loadBase,imageSize);
+ if(snapshot==null || snapshot.size()!=imageSize)throw "cannot snapshot AINEXE original module";
  /* Preserve the partial output paragraph as additional safety: this loader's
   * packed allocation arithmetic counts only full restored paragraphs. */
  var bodyParagraphs=Math.ceil((extent-header)/16),restored=Math.floor(imageSize/16),stackParagraphs=Math.ceil((originalSS*16+originalSP)/16);
@@ -75,8 +111,14 @@ function captureRelocations(){
  while(i<length){
   var at=segment*16+offset+i,site=DEBUGGER.readU16(at)+DEBUGGER.readU16(at+2)*16,j=0;
   if(site>imageSize-2)throw "AINEXE segment fixup exceeds original module";
-  while(j<sites.length){if(site>=sites[j]-1 && site<=sites[j]+1)throw "duplicate/overlapping AINEXE segment fixup";j++;}
-  sites.push(site);words.push(snapshot.read(site,2));DEBUGGER.addRelocation(site,16);i+=4;
+  while(j<sites.length) {
+      if(site>=sites[j]-1 && site<=sites[j]+1)throw "duplicate/overlapping AINEXE segment fixup";
+      j++;
+  }
+  sites.push(site);
+  words.push(snapshot.read(site,2));
+  DEBUGGER.addRelocation(site,16);
+  i+=4;
  }
  relocationCalls++;
 }
@@ -91,24 +133,47 @@ function returnByte(address){
 function verifyImage(allowReturn){
  var live=DEBUGGER.dump(loadBase,imageSize),at=0,i=0,patches=[],values=[];
  if(live==null || live.size()!=imageSize)throw "cannot verify AINEXE restored module";
- while(at<imageSize){var expected=snapshot.read(at,1);i=0;
-  while(i<sites.length){if(at==sites[i] || at==sites[i]+1){var word=(words[i]+loadSegment)%0x10000;expected=at==sites[i]?word%256:Math.floor(word/256);break;}i++;}
+ while(at<imageSize){var expected=snapshot.read(at,1);
+ i=0;
+  while(i<sites.length) {
+      if(at==sites[i] || at==sites[i]+1) {
+          var word=(words[i]+loadSegment)%0x10000;
+          expected=at==sites[i]?word%256:Math.floor(word/256);
+          break;
+      }
+      i++;
+  }
   var actual=live.read(at,1),frame=allowReturn?returnByte(loadBase+at):-1;
-  if(frame>=0){if(actual!=frame)throw "AINEXE final RETF footprint differs";if(actual!=expected){patches.push(loadBase+at);values.push(expected);}}
-  else if(actual!=expected)throw "AINEXE original bytes changed outside captured SEG16 fixups";at++;
+  if(frame>=0) {
+      if(actual!=frame)throw "AINEXE final RETF footprint differs";
+      if(actual!=expected) {
+          patches.push(loadBase+at);
+          values.push(expected);
+      }
+  }
+  else if(actual!=expected)throw "AINEXE original bytes changed outside captured SEG16 fixups";
+  at++;
  }
- i=0;while(i<patches.length){if(!DEBUGGER.writeU8(patches[i],values[i]))throw "cannot restore AINEXE verified stack footprint";i++;}
+ i=0;
+ while(i<patches.length) {
+     if(!DEBUGGER.writeU8(patches[i],values[i]))throw "cannot restore AINEXE verified stack footprint";
+     i++;
+ }
 }
 function afterRelocations(){
  if(!ready || (hasRelocations && !relocationCalls) || (!hasRelocations && sites.length))throw "AINEXE relocation stream did not complete";
- verifyImage(false);DEBUGGER.setRelocationsComplete();
+ verifyImage(false);
+ DEBUGGER.setRelocationsComplete();
  var oep=(loadSegment+originalCS)%0x10000*16+originalIP;
  if(oep<loadBase || oep>=loadBase+imageSize)throw "AINEXE original entry exceeds module";
  DEBUGGER.setHardwareBreakpoint(oep,save,1);
 }
 function save(){
  if(DEBUGGER.reg("cs")!=(loadSegment+originalCS)%0x10000 || DEBUGGER.reg("ss")!=(loadSegment+originalSS)%0x10000 || DEBUGGER.reg("sp")!=originalSP || DEBUGGER.reg("ds")!=psp || DEBUGGER.reg("es")!=psp)throw "AINEXE restored entry/stack/PSP mismatch";
- verifyImage(true);var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);
+ verifyImage(true);
+ var output=DEBUGGER.dumpAndRebuildAsMZ(loadSegment,imageSize,minAlloc,maxAlloc);
  if(output==null || !output.save(OUTFILE))throw "cannot save AINEXE original module";
- saved=true;DEBUGGER.log("AINEXE wrote "+OUTFILE+", bytes="+imageSize+", SEG16="+sites.length);DEBUGGER.stop();
+ saved=true;
+ DEBUGGER.log("AINEXE wrote "+OUTFILE+", bytes="+imageSize+", SEG16="+sites.length);
+ DEBUGGER.stop();
 }

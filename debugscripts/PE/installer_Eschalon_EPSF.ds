@@ -20,7 +20,9 @@ function init() {
     var organization = DEBUGGER.getOption("ORGANIZATION");
     var includeBundledJre = DEBUGGER.getOption("INCLUDE_BUNDLED_JRE");
     var timeout = DEBUGGER.getOption("TIMEOUT_MS");
-    if ([acceptLicense, saveRegistry, includeBundledJre].some(function (value) { return typeof value !== "boolean"; }))
+    if ([acceptLicense, saveRegistry, includeBundledJre].some(function (value) {
+        return typeof value !== "boolean";
+    }))
         throw "ACCEPT_LICENSE, SAVE_REGISTRY, and INCLUDE_BUNDLED_JRE must be true or false";
     if ([userName, organization].some(function (value) {
         return typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value) || value.length > 128;
@@ -56,7 +58,9 @@ function init() {
 
     function guestPath(text) {
         return /^[Cc]:[\\/]/.test(text) && !/[:*?"<>|\x00-\x1f]/.test(text.slice(2)) &&
-            !text.slice(3).split(/[\\/]+/).some(function (part) { return part === "." || part === ".."; });
+            !text.slice(3).split(/[\\/]+/).some(function (part) {
+                return part === "." || part === "..";
+            });
     }
 
     WINDOWS.run(function (objects, exitCode) {
@@ -67,33 +71,63 @@ function init() {
             return true;
         }
 
-        var active = objects.filter(function (object) { return object.active && object.visible; });
-        var dialog = find(active, function (object) { return object.role === "dialog"; });
+        var active = objects.filter(function (object) {
+            return object.active && object.visible;
+        });
+        var dialog = find(active, function (object) {
+            return object.role === "dialog";
+        });
         if (welcomed && dialog && active.some(function (object) {
             return object.parentUuid === dialog.uuid && object.role === "button" && object.enabled;
         })) {
-            var detail = active.filter(function (object) { return object.parentUuid === dialog.uuid && object.role === "label"; })
-                .map(function (object) { return object.title.trim(); }).join(" ");
+            var detail = active.filter(function (object) {
+                return object.parentUuid === dialog.uuid && object.role === "label";
+            })
+                .map(function (object) {
+                    return object.title.trim();
+                }).join(" ");
             throw "Eschalon Setup paused at '" + dialog.title + "'. " + detail.slice(0, 250);
         }
-        var main = find(active, function (object) { return classIs(object, "TMainFm") && object.role === "window"; });
-        var wizard = find(active, function (object) { return classIs(object, "TEPWizard") && main && object.parentUuid === main.uuid; });
-        var panel = find(active, function (object) { return classIs(object, "TEPWizardPanel"); });
+        var main = find(active, function (object) {
+            return classIs(object, "TMainFm") && object.role === "window";
+        });
+        var wizard = find(active, function (object) {
+            return classIs(object, "TEPWizard") && main && object.parentUuid === main.uuid;
+        });
+        var panel = find(active, function (object) {
+            return classIs(object, "TEPWizardPanel");
+        });
         if (!wizard || !panel) return undefined;
-        var page = find(active, function (object) { return classIs(object, "TEPWizardPage") && object.parentUuid === wizard.uuid; });
+        var page = find(active, function (object) {
+            return classIs(object, "TEPWizardPage") && object.parentUuid === wizard.uuid;
+        });
         var webCut = /^(WebCut 1\.1 beta 1) Setup$/i.test(main.title);
 
         var buttons = active.filter(function (object) {
             return classIs(object, "TButton") && object.parentUuid === panel.uuid && object.width > 0 && object.height > 0;
         });
-        var next = find(buttons, function (button) { return button.enabled && /^Next\s*>$/i.test(label(button)); });
-        var back = find(buttons, function (button) { return /^<\s*Back$/i.test(label(button)); });
-        var cancel = find(buttons, function (button) { return button.enabled && /^Cancel$/i.test(label(button)); });
-        var finish = find(buttons, function (button) { return button.enabled && /^Finish$/i.test(label(button)); });
-        var agreement = find(active, function (object) { return classIs(object, "TEPRichEdit") && object.enabled; });
-        var richLabel = find(active, function (object) { return classIs(object, "TEPRichLabel") && page && object.parentUuid === page.uuid; });
+        var next = find(buttons, function (button) {
+            return button.enabled && /^Next\s*>$/i.test(label(button));
+        });
+        var back = find(buttons, function (button) {
+            return /^<\s*Back$/i.test(label(button));
+        });
+        var cancel = find(buttons, function (button) {
+            return button.enabled && /^Cancel$/i.test(label(button));
+        });
+        var finish = find(buttons, function (button) {
+            return button.enabled && /^Finish$/i.test(label(button));
+        });
+        var agreement = find(active, function (object) {
+            return classIs(object, "TEPRichEdit") && object.enabled;
+        });
+        var richLabel = find(active, function (object) {
+            return classIs(object, "TEPRichLabel") && page && object.parentUuid === page.uuid;
+        });
 
-        var close = find(buttons, function (button) { return button.enabled && /^Close$/i.test(label(button)); });
+        var close = find(buttons, function (button) {
+            return button.enabled && /^Close$/i.test(label(button));
+        });
         if (installing && !finishing && page && (finish || (webCut && close && richLabel && richLabel.height === 54))) {
             finishing = true;
             return click(finish || close);
@@ -110,9 +144,13 @@ function init() {
             return click(next);
         }
         if (licensed && page && !brandingPage && (!agreement || agreement.uuid !== licensePage)) {
-            var branding = active.filter(function (object) { return classIs(object, "TEPMaskEdit") && object.enabled; });
+            var branding = active.filter(function (object) {
+                return classIs(object, "TEPMaskEdit") && object.enabled;
+            });
             if (branding.length === 2 && branding[0].y !== branding[1].y) {
-                branding.sort(function (a, b) { return a.y - b.y; });
+                branding.sort(function (a, b) {
+                    return a.y - b.y;
+                });
                 var values = [userName, organization];
                 for (var i = 0; i < branding.length; ++i) {
                     var field = branding[i];
@@ -132,9 +170,15 @@ function init() {
         }
         if (!licensed || !page || visited[page.uuid] || agreement) return undefined;
 
-        var choices = active.filter(function (object) { return classIs(object, "TRadioButton") && object.enabled; });
-        var typical = find(choices, function (object) { return /^Typical$/i.test(label(object)); });
-        var custom = find(choices, function (object) { return /^Custom$/i.test(label(object)); });
+        var choices = active.filter(function (object) {
+            return classIs(object, "TRadioButton") && object.enabled;
+        });
+        var typical = find(choices, function (object) {
+            return /^Typical$/i.test(label(object));
+        });
+        var custom = find(choices, function (object) {
+            return /^Custom$/i.test(label(object));
+        });
         if (typical && custom && next) {
             if (webCut && !includeBundledJre && customPage !== page.uuid) {
                 customPage = page.uuid;
@@ -144,7 +188,9 @@ function init() {
             return click(next);
         }
 
-        var tree = find(active, function (object) { return classIs(object, "TTreeView") && object.parentUuid === page.uuid && object.enabled; });
+        var tree = find(active, function (object) {
+            return classIs(object, "TTreeView") && object.parentUuid === page.uuid && object.enabled;
+        });
         if (tree && next) {
             if (webCut && customPage && tree.width === 321 && tree.height === 87) {
                 /* This WebCut project inserts Core Classes and then JRE into a two-row state-image tree. */
@@ -158,7 +204,9 @@ function init() {
             throw "Eschalon Setup requires a manual component selection.";
         }
 
-        var path = find(active, function (object) { return classIs(object, "TEdit") && object.enabled && guestPath(object.title.trim()); });
+        var path = find(active, function (object) {
+            return classIs(object, "TEdit") && object.enabled && guestPath(object.title.trim());
+        });
         if (path && next) {
             if (!destination) destination = path.title.trim();
             ++pathCount;
@@ -169,7 +217,9 @@ function init() {
             return classIs(object, "TEdit") && object.enabled && object.parentUuid === page.uuid &&
                 /^[^\\/:*?"<>|]+(?:\\[^\\/:*?"<>|]+)*$/.test(object.title.trim());
         });
-        var browse = find(active, function (object) { return classIs(object, "TBitBtn") && object.parentUuid === page.uuid; });
+        var browse = find(active, function (object) {
+            return classIs(object, "TBitBtn") && object.parentUuid === page.uuid;
+        });
         if (folder && browse && next && destination) {
             selectedShortcuts = true;
             visited[page.uuid] = true;

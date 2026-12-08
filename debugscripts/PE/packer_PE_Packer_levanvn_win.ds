@@ -2,7 +2,7 @@
 var source = null;
 
 function getScriptInfo() {
-    return {name: "PE Packer by levanvn (Windows)", version: "1.0.0"};
+    return { name: "PE Packer by levanvn (Windows)", version: "1.0.0" };
 }
 
 function getDescription() {

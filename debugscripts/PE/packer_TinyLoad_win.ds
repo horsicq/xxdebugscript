@@ -2,7 +2,7 @@
 var outputPath = "", saved = false, rangeCount = 0;
 
 function getScriptInfo() {
-    return {name: "TinyLoad (Windows)", version: "1.1.0"};
+    return { name: "TinyLoad (Windows)", version: "1.1.0" };
 }
 
 function getDescription() {
@@ -122,7 +122,9 @@ function watchImage(base, size) {
         if (!entryRva || entryRva >= imageSize || imageSize > size) return;
         DEBUGGER.removeBreakpoint(watch);
         --rangeCount;
-        DEBUGGER.setHardwareBreakpoint(base + entryRva, function () { saveOriginal(base); }, 1);
+        DEBUGGER.setHardwareBreakpoint(base + entryRva, function () {
+            saveOriginal(base);
+        }, 1);
     });
 }
 

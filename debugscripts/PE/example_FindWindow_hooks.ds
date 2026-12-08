@@ -1,7 +1,7 @@
 // Author: hors <horsicq@gmail.com>
 // Optional FindWindow observation / override. Disabled unless explicitly enabled.
 function getScriptInfo() {
-    return { name:  "FindWindow anti-debug hooks", version:  "1.0.0" };
+    return { name: "FindWindow anti-debug hooks", version: "1.0.0" };
 }
 function getDescription() {
     return "Observe FindWindowA/W calls or return no matching window for a selected debugger class.";
