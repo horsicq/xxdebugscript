@@ -17,6 +17,7 @@ typedef struct die_connection {
 
 /* Use names from the DiE database. Keep variant-specific paths explicit. */
 static const die_connection connections[] = {
+    {"COM", "packer", "Six-2-Four", {"COM/packer_624.ds", "unpacked.com"}},
     {"COM", "packer", "UPX", {"COM/packer_UPX_com.ds", "unpacked.com"}},
     {"COM", "packer", "aPACK", {"COM/packer_aPACK.ds", "unpacked.com"}},
     {"COM", "packer", "AVPACK", {"COM/packer_AVPACK.ds", "unpacked.com"}},
@@ -27,12 +28,14 @@ static const die_connection connections[] = {
     {"COM", "packer", "SHRINK", {"COM/packer_SHRINK.ds", "unpacked.com"}},
     {"COM", "packer", "TPACK", {"COM/packer_TPACK.ds", "unpacked.com"}},
     {"COM", "packer", "X-PACK", {"COM/packer_X-PACK.ds", "unpacked.com"}},
+    {"COM", "packer", "XPACK/LZCOM", {"COM/packer_X-PACK.ds", "unpacked.com"}},
     {"MSDOS", "packer", "UPX", {"MSDOS/packer_UPX_msdos.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "AINEXE", {"MSDOS/packer_AINEXE.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "aPACK", {"MSDOS/packer_aPACK.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "AVPACK", {"MSDOS/packer_AVPACK.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "DIET", {"MSDOS/packer_DIET.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "EPACK", {"MSDOS/packer_EPACK.ds", "unpacked.exe"}},
+    {"MSDOS", "packer", "ExeLITE", {"MSDOS/packer_ELITE.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "LGLZ", {"MSDOS/packer_LGLZ.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "LZEXE", {"MSDOS/packer_LZEXE.ds", "unpacked.exe"}},
     {"MSDOS", "packer", "Pack", {"MSDOS/packer_Pack.ds", "unpacked.exe"}},
@@ -54,6 +57,7 @@ static const die_connection connections[] = {
     DOS_SFX("CHZ SFX (ChSFX)", "sfx_ChSFX", NULL, "CONFIRM=true"),
     DOS_SFX("LHarc SFX", "sfx_LHarc", NULL, "CONFIRM=true"),
     DOS_SFX("PKZIP-SFX", "sfx_PKZIP-SFX", NULL, NULL),
+    DOS_SFX("PKZIP mini-sfx", "sfx_PKZIP-SFX", NULL, NULL),
     DOS_SFX("RTPatch SFX", "sfx_RTPatch_SFX", NULL, NULL),
     DOS_SFX("Squeeze It", "sfx_Squeeze", "x", NULL),
     {"MSDOS", "sfx", "SWAG Disk Update", {"MSDOS/sfx_SWAG.ds", NULL, XXDEBUGSCRIPT_DIE_DOS_SCRIPT, NULL, NULL}},
