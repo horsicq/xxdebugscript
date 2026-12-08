@@ -123,6 +123,7 @@ static const die_connection connections[] = {
     WIN_UI("installer", "Inno Setup", "installer_Inno_Setup"),
     {"PE", "installer", "InstallShield", {"PE/installer_InstallShield_12.ds", NULL, XXDEBUGSCRIPT_DIE_WINDOWS_UI, NULL, NULL}, "12", NULL},
     {"PE", "installer", "Eschalon Installer", {"PE/sfx_Eschalon_EPSF.ds", NULL, XXDEBUGSCRIPT_DIE_WINDOWS_SCRIPT, "/DUMP", NULL}, "3", NULL},
+    {"PE", "sfx", "Compaq SoftPaq", {"PE/sfx_Compaq_SoftPaq_win.ds", NULL, XXDEBUGSCRIPT_DIE_WINDOWS_SCRIPT, NULL, "ACCEPT_LICENSE=true"}},
     {"PE", "installer", "Vise", {"PE/sfx_Vise_QuickTime.ds", NULL, XXDEBUGSCRIPT_DIE_WINDOWS_SCRIPT, NULL, NULL}, NULL, "QuickTime"},
     WIN_UI("installer", "Nullsoft Scriptable Install System", "installer_Nullsoft_Scriptable_Install_System"),
     {"PE", "installer", "PackageForTheWeb", {"PE/installer_PackageForTheWeb_NHL99.ds", NULL, XXDEBUGSCRIPT_DIE_WINDOWS_UI, NULL, NULL},

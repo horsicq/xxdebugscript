@@ -821,8 +821,10 @@ static JSVal emul_script_key(JSCtx *js, JSVal self, int argc, JSVal *argv, void 
     double scan = argc == 2 ? js_to_number(js, argv[1]) : 0;
     if (!(ascii >= 0 && ascii <= 255 && scan >= 0 && scan <= 255) || ascii != (uint8_t)ascii || scan != (uint8_t)scan)
         return js_throw(js, "%s", usage);
-    if (!target->emulator || (target->format != XXDEBUGSCRIPT_FORMAT_COM && target->format != XXDEBUGSCRIPT_FORMAT_MZ))
-        return js_bool(0);
+    if (!target->emulator) return js_bool(0);
+    if (target->format == XXDEBUGSCRIPT_FORMAT_PE32 || target->format == XXDEBUGSCRIPT_FORMAT_PE64)
+        return js_bool(xxemul_windows_push_console_key(target->emulator, (uint8_t)ascii, (uint8_t)scan) == XXEMUL_STATUS_OK);
+    if (target->format != XXDEBUGSCRIPT_FORMAT_COM && target->format != XXDEBUGSCRIPT_FORMAT_MZ) return js_bool(0);
     return js_bool(xxemul_dos_push_key(target->emulator, (uint8_t)ascii, (uint8_t)scan) == XXEMUL_STATUS_OK);
 }
 
