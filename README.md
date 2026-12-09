@@ -11,11 +11,11 @@ Keep the build outside the source checkout:
 ```sh
 cmake -S . -B /path/to/xxdebugscript-build
 cmake --build /path/to/xxdebugscript-build --parallel
-ctest --test-dir /path/to/xxdebugscript-build --output-on-failure
 ```
 
-The standalone build enables the command-line tool and tests. When this
-project is added to another CMake build, those options default to off.
+The standalone build enables the command-line tool. It also enables tests
+when the local test sources are available. These options default to off when
+this project is added to another CMake build.
 
 Useful options are:
 
@@ -66,5 +66,3 @@ xxdebug-script --emul --options 'NAME=value; OTHER=false;' --script FILE TARGET
 ```
 
 The [debugscripts](debugscripts/) directory groups scripts by executable format.
-See [sample documentation](docs/samples/README.md) for examples and the
-[scripting reference](docs/SCRIPTING.md) for the language and target API.
