@@ -1,0 +1,11 @@
+// Author: hors<horsicq@gmail.com>
+// Stop at the entry point of an OS/2 LX program and check its x86 registers.
+function getScriptInfo() { return { name: "OS/2 LX entry test", version: "1.0.0" }; }
+function getDescription() { return "Checks that an OS/2 LX program loads and reaches its entry point."; }
+function init() { DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(onEntry); }); }
+function onEntry() {
+    var ip = DEBUGGER.ip();
+    if (!ip || DEBUGGER.reg("eip") !== ip) throw "Invalid LX entry point";
+    DEBUGGER.log("TEST_PASS: OS/2 LX entry " + hex(ip));
+    DEBUGGER.stop();
+}

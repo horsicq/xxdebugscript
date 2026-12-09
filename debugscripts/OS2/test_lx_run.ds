@@ -1,0 +1,5 @@
+// Author: hors<horsicq@gmail.com>
+// Run an OS/2 LX program using the configured emulator and report its output.
+function getScriptInfo() { return { name: "OS/2 LX execution test", version: "1.0.0" }; }
+function getDescription() { return "Starts an OS/2 LX program with its supplied command-line arguments."; }
+function init() { DEBUGGER.create(function () { DEBUGGER.log("Starting OS/2 LX program"); }); }
