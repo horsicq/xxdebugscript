@@ -146,7 +146,10 @@ static xxdebugscript_format detect_format(const char *path)
     } else if (size >= 2 && ((header[0] == 'M' && header[1] == 'Z') || (header[0] == 'Z' && header[1] == 'M'))) {
         format = XXDEBUGSCRIPT_FORMAT_MZ;
         if (size >= sizeof(header) && read32(header + 60) <= 0x7fffffffu && fseek(file, (long)read32(header + 60), SEEK_SET) == 0 &&
-            fread(optional, 1, sizeof(optional), file) == sizeof(optional) && !memcmp(optional, "PE\0\0", 4)) {
+            fread(optional, 1, sizeof(optional), file) == sizeof(optional)) {
+            if (!memcmp(optional, "LX", 2)) {
+                format = XXDEBUGSCRIPT_FORMAT_LX;
+            } else if (!memcmp(optional, "PE\0\0", 4)) {
             uint16_t machine = read16(optional + 4), magic = read16(optional + 24);
             /* Machine fallback mirrors the xxemul_pe loader: an unrecognized
              * machine word with a sane optional-header magic is treated as
@@ -157,6 +160,7 @@ static xxdebugscript_format detect_format(const char *path)
                      : !known_machine && magic == 0x10b ? XXDEBUGSCRIPT_FORMAT_PE32
                      : !known_machine && magic == 0x20b ? XXDEBUGSCRIPT_FORMAT_PE64
                      : XXDEBUGSCRIPT_FORMAT_AUTO;
+            }
         }
     } else if (size >= 8 && read32(header) == 0xfeedfacfu) {
         format = XXDEBUGSCRIPT_FORMAT_MACHO64;

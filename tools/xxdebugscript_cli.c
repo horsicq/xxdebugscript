@@ -27,7 +27,7 @@ static void usage(FILE *out)
 
 static int parse_format(const char *text, xxdebugscript_format *format)
 {
-    static const char *const names[] = {"auto", "com", "mz", "pe32", "pe64", "elf32", "elf64", "macho32", "macho64"};
+    static const char *const names[] = {"auto", "com", "mz", "pe32", "pe64", "elf32", "elf64", "macho32", "macho64", "amiga", "lx"};
     size_t i;
     for (i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         if (!strcmp(text, names[i])) { *format = (xxdebugscript_format)i; return 1; }
