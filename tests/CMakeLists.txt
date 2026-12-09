@@ -20,6 +20,13 @@ file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/debugger-memory-run")
 add_test(NAME xxdebugscript_debugger_memory COMMAND xxdebugscript_debugger_memory_tests)
 set_tests_properties(xxdebugscript_debugger_memory PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/debugger-memory-run" TIMEOUT 30)
+add_executable(xxdebugscript_write_then_exec_tests test_write_then_exec.c)
+target_link_libraries(xxdebugscript_write_then_exec_tests PRIVATE xxdebugscript::xxdebugscript)
+target_compile_features(xxdebugscript_write_then_exec_tests PRIVATE c_std_11)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/write-then-exec-run")
+add_test(NAME xxdebugscript_write_then_exec COMMAND xxdebugscript_write_then_exec_tests)
+set_tests_properties(xxdebugscript_write_then_exec PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/write-then-exec-run" TIMEOUT 30)
 add_executable(xxdebugscript_dotnet_eh_span_tests test_dotnet_eh_span.c)
 target_link_libraries(xxdebugscript_dotnet_eh_span_tests PRIVATE xxdebugscript::xxdebugscript xxfclib::xxfclib)
 target_compile_features(xxdebugscript_dotnet_eh_span_tests PRIVATE c_std_11)

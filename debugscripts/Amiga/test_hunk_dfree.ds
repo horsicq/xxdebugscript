@@ -80,6 +80,10 @@ function onEntry() {
         DEBUGGER.reg("sr") !== 0x2004 || DEBUGGER.reg("ccr") !== 0x04 ||
         !DEBUGGER.setReg("sr", sr))
         throw "ccr writes must preserve the upper byte of sr";
+    if (!DEBUGGER.setReg("d0", 0x12345678) || DEBUGGER.reg("d0") !== 0x12345678 ||
+        !DEBUGGER.setReg("d0", d0) || !DEBUGGER.setReg("a0", 0x87654321) ||
+        DEBUGGER.reg("a0") !== 0x87654321 || !DEBUGGER.setReg("a0", a0))
+        throw "M68K data/address register writes failed";
 
     DEBUGGER.log("pc=" + hex(pc) + " sp=" + hex(sp));
     DEBUGGER.log("d0=" + hex(d0) + " d1=" + hex(d1) + " d2=" + hex(d2) + " d3=" + hex(d3));
