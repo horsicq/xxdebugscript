@@ -238,6 +238,12 @@ static void watch_memory(void *context, uint64_t address, size_t size, int is_wr
         const emul_breakpoint *bp = &target->breakpoints[index];
         if (bp->type != XXDEBUGSCRIPT_BP_HW_ACCESS && !(bp->type == XXDEBUGSCRIPT_BP_HW_WRITE && is_write)) continue;
         if (address <= bp->address ? bp->address - address >= size : address - bp->address >= bp->size) continue;
+        if (getenv("XXEMUL_WIN_TRACE_WATCHES") != NULL) {
+            uint64_t ip = 0;
+            (void)xxemul_get_current_address(target->emulator, &ip);
+            fprintf(stderr, "[xxemul watch] id=%u address=%llx size=%llu write=%d ip=%llx\n", (unsigned)bp->id,
+                    (unsigned long long)address, (unsigned long long)size, is_write, (unsigned long long)ip);
+        }
         target->watch_hit = 1;
         target->watch_id = bp->id;
         return;
