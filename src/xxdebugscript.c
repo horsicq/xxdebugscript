@@ -86,21 +86,6 @@ typedef struct {
     int api_cdecl;
 } BpEntry;
 
-/* Write-then-exec tracker: watches a range for guest writes, then installs an
- * execute breakpoint over the same range on first write, delivering the user
- * callback when the written region is subsequently executed.  Useful for OEP
- * detection in self-modifying code (packers, virtualizers). */
-typedef struct {
-    int used;
-    uint64_t address;
-    uint32_t size;
-    JSVal cb;
-    int shots;       /* 0 = unlimited; >0 = remaining fires before auto-removal */
-    uint32_t user_id;  /* stable ID returned to the script (== initial write_id) */
-    uint32_t write_id; /* target BP id of the write-watch; 0 after first write fires */
-    uint32_t exec_id;  /* target BP id of the exec breakpoint; 0 until write fires */
-} WteEntry;
-
 typedef struct {
     uint32_t rva;
     uint16_t type;
@@ -161,9 +146,6 @@ struct xxdebug_script {
 
     BpEntry *bps;
     int bp_count, bp_cap;
-
-    WteEntry *wtes;
-    int wte_count, wte_cap;
 
     DumpEntry *dumps;
     int dump_count, dump_cap;
@@ -2986,21 +2968,6 @@ static BpEntry *bp_find(xxdebug_script *s, uint32_t id)
     return NULL;
 }
 
-static WteEntry *wte_add(xxdebug_script *s)
-{
-    WteEntry *e;
-    if (s->wte_count == s->wte_cap) {
-        int n = s->wte_cap ? s->wte_cap * 2 : 4;
-        WteEntry *grown = (WteEntry *)realloc(s->wtes, (size_t)n * sizeof(*s->wtes));
-        if (!grown) return NULL;
-        s->wtes = grown;
-        s->wte_cap = n;
-    }
-    e = &s->wtes[s->wte_count++];
-    memset(e, 0, sizeof(*e));
-    return e;
-}
-
 static JSVal set_bp(xxdebug_script *s, xxdebugscript_bp_type type, uint64_t addr, uint32_t size, int is_entry, JSVal cb, int shots)
 {
     uint32_t id = 0;
@@ -3336,72 +3303,6 @@ static JSVal dbg_access_watch(JSCtx *c, JSVal self, int argc, JSVal *argv, void 
     (void)self;
     return set_bp(S(u), XXDEBUGSCRIPT_BP_HW_ACCESS, arg_u64(c, argc, argv, 0), (uint32_t)arg_int(c, argc, argv, 1, 1), 0, argc > 2 ? argv[2] : js_undefined(),
                   arg_int(c, argc, argv, 3, 0));
-}
-
-/* setWriteThenExecBreakpoint(address, size, callback[, shots])
- * Watches [address, address+size) for guest writes; on the first write installs
- * a range execute breakpoint over the same region and fires callback when that
- * region is subsequently executed.  shots=0 (default) leaves the exec breakpoint
- * in place indefinitely; shots>0 auto-removes after that many fires.
- * Returns a tracker ID accepted by removeWriteThenExecBreakpoint. */
-static JSVal dbg_set_wte(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
-{
-    xxdebug_script *s = S(u);
-    uint64_t address;
-    double size_d;
-    uint32_t size, write_id = 0;
-    int shots;
-    WteEntry *entry;
-    (void)self;
-    if (argc < 3 || argc > 4 || !js_is_callable(argv[2]))
-        return js_throw(c, "setWriteThenExecBreakpoint expects address, size, callback and optional shot count");
-    address = arg_u64(c, argc, argv, 0);
-    size_d = js_to_number(c, argv[1]);
-    if (!isfinite(size_d) || size_d < 1.0 || size_d > (double)UINT32_MAX || floor(size_d) != size_d)
-        return js_throw(c, "setWriteThenExecBreakpoint: size must be a positive integer up to 4294967295");
-    size = (uint32_t)size_d;
-    if ((uint64_t)size > UINT64_MAX - address)
-        return js_throw(c, "setWriteThenExecBreakpoint: address+size overflows");
-    shots = arg_int(c, argc, argv, 3, 0);
-    if (shots < 0)
-        return js_throw(c, "setWriteThenExecBreakpoint: shot count must be non-negative");
-    if (s->target.ops->set_breakpoint(s->target.context, XXDEBUGSCRIPT_BP_HW_WRITE, address, size, &write_id) != XXDEBUGSCRIPT_OK)
-        return js_throw(c, "setWriteThenExecBreakpoint: could not install write watch on range 0x%llx+%u", (unsigned long long)address, (unsigned)size);
-    entry = wte_add(s);
-    if (!entry) {
-        s->target.ops->remove_breakpoint(s->target.context, write_id);
-        return js_throw(c, "out of memory registering write-then-exec tracker");
-    }
-    entry->used = 1;
-    entry->address = address;
-    entry->size = size;
-    entry->cb = js_dup(argv[2]);
-    entry->shots = shots;
-    entry->user_id = write_id;
-    entry->write_id = write_id;
-    entry->exec_id = 0;
-    return js_num((double)write_id);
-}
-
-static JSVal dbg_remove_wte(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
-{
-    xxdebug_script *s = S(u);
-    uint64_t value;
-    uint32_t id;
-    int i;
-    (void)self;
-    if (argc != 1 || !buffer_argument(argc, argv, 0, UINT32_MAX, &value) || !value) return js_bool(0);
-    id = (uint32_t)value;
-    for (i = 0; i < s->wte_count; ++i) {
-        WteEntry *wte = &s->wtes[i];
-        if (!wte->used || wte->user_id != id) continue;
-        if (wte->write_id) s->target.ops->remove_breakpoint(s->target.context, wte->write_id);
-        if (wte->exec_id) s->target.ops->remove_breakpoint(s->target.context, wte->exec_id);
-        js_release(c, wte->cb);
-        wte->used = 0;
-        return js_bool(1);
-    }
-    return js_bool(0);
 }
 
 static JSVal dbg_remove_bp(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
@@ -3921,8 +3822,6 @@ static void install_debugger_methods(xxdebug_script *s, JSVal dbg)
     js_def_method(c, dbg, "setHardwareBreakpoint", dbg_set_hw, 3, u);
     js_def_method(c, dbg, "setWriteWatch", dbg_write_watch, 4, u);
     js_def_method(c, dbg, "setAccessWatch", dbg_access_watch, 4, u);
-    js_def_method(c, dbg, "setWriteThenExecBreakpoint", dbg_set_wte, 4, u);
-    js_def_method(c, dbg, "removeWriteThenExecBreakpoint", dbg_remove_wte, 1, u);
     js_def_method(c, dbg, "removeBreakpoint", dbg_remove_bp, 1, u);
     js_def_method(c, dbg, "removeApiBreakpoint", dbg_remove_bp, 1, u);
     js_def_method(c, dbg, "removeApiHook", dbg_remove_bp, 1, u);
@@ -4100,61 +3999,6 @@ static void dispatch_api_hook(xxdebug_script *s, BpEntry *entry)
     js_release(c, result);
 }
 
-/* Called when a WATCHPOINT fires: if id belongs to a WTE write-watch, arm an
- * execute breakpoint over the same range, discard the write-watch, and return 1.
- * Returns 0 if id is not a WTE write-watch (caller should dispatch normally). */
-static int handle_wte_watchpoint(xxdebug_script *s, uint32_t id)
-{
-    int i;
-    for (i = 0; i < s->wte_count; ++i) {
-        WteEntry *wte = &s->wtes[i];
-        uint32_t exec_id = 0;
-        if (!wte->used || wte->write_id != id) continue;
-        /* Write confirmed: install the execute breakpoint covering the range. */
-        if (s->target.ops->set_breakpoint(s->target.context, XXDEBUGSCRIPT_BP_HW_EXECUTE,
-                                           wte->address, wte->size, &exec_id) == XXDEBUGSCRIPT_OK) {
-            wte->exec_id = exec_id;
-        } else {
-            /* Exec BP could not be installed; retire this tracker. */
-            js_release(s->js, wte->cb);
-            wte->used = 0;
-        }
-        s->target.ops->remove_breakpoint(s->target.context, id);
-        wte->write_id = 0;
-        return 1;
-    }
-    return 0;
-}
-
-/* Called when a BREAKPOINT fires: if id belongs to a WTE exec breakpoint,
- * dispatch the user callback, handle shot counting, and return 1.
- * Returns 0 if id is not a WTE exec breakpoint (caller should dispatch normally). */
-static int handle_wte_exec(xxdebug_script *s, uint32_t id)
-{
-    int i;
-    JSVal cb;
-    for (i = 0; i < s->wte_count; ++i)
-        if (s->wtes[i].used && s->wtes[i].exec_id == id) break;
-    if (i == s->wte_count) return 0;
-    cb = js_dup(s->wtes[i].cb);
-    dispatch(s, cb);
-    js_release(s->js, cb);
-    /* Re-search after dispatch: wtes may have been reallocated by a re-entrant
-     * setWriteThenExecBreakpoint call, or removed by removeWriteThenExecBreakpoint. */
-    for (i = 0; i < s->wte_count; ++i) {
-        WteEntry *wte = &s->wtes[i];
-        if (!wte->used || wte->exec_id != id) continue;
-        if (wte->shots > 0 && --wte->shots == 0) {
-            s->target.ops->remove_breakpoint(s->target.context, wte->exec_id);
-            wte->exec_id = 0;
-            js_release(s->js, wte->cb);
-            wte->used = 0;
-        }
-        break;
-    }
-    return 1;
-}
-
 static void dispatch_bp(xxdebug_script *s, uint32_t id)
 {
     BpEntry *e = bp_find(s, id);
@@ -4213,12 +4057,10 @@ static int drive(xxdebug_script *s, const char **error)
                 if (!js_is_undefined(s->create_cb)) dispatch(s, s->create_cb);
                 break;
             case XXDEBUGSCRIPT_EVENT_BREAKPOINT:
-                if (!handle_wte_exec(s, ev.breakpoint_id))
-                    dispatch_bp(s, ev.breakpoint_id);
+                dispatch_bp(s, ev.breakpoint_id);
                 break;
             case XXDEBUGSCRIPT_EVENT_WATCHPOINT:
-                if (!handle_wte_watchpoint(s, ev.breakpoint_id))
-                    dispatch_bp(s, ev.breakpoint_id);
+                dispatch_bp(s, ev.breakpoint_id);
                 break;
             case XXDEBUGSCRIPT_EVENT_STEP:
                 if (!js_is_undefined(s->step_cb)) dispatch(s, s->step_cb);
@@ -4568,13 +4410,6 @@ void xxdebug_script_free(xxdebug_script *s)
                 js_release(s->js, s->bps[i].cb);
                 free(s->bps[i].api_name);
             }
-        for (i = 0; i < s->wte_count; i++) {
-            WteEntry *wte = &s->wtes[i];
-            if (!wte->used) continue;
-            if (wte->write_id) target_remove_breakpoint(s, wte->write_id);
-            if (wte->exec_id) target_remove_breakpoint(s, wte->exec_id);
-            js_release(s->js, wte->cb);
-        }
         if (!js_is_undefined(s->create_cb)) js_release(s->js, s->create_cb);
         if (!js_is_undefined(s->step_cb)) js_release(s->js, s->step_cb);
         if (!js_is_undefined(s->input_cb)) js_release(s->js, s->input_cb);
@@ -4588,7 +4423,6 @@ void xxdebug_script_free(xxdebug_script *s)
     free(s->relocations);
     free(s->imports);
     free(s->bps);
-    free(s->wtes);
     free(s->file);
     free(s->target_path);
     free(s->error);
