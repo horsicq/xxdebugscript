@@ -815,10 +815,18 @@ static int script_mips_mode(xxdebug_script *s)
            (mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_MIPS64 || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE);
 }
 
+static int script_m68k_mode(xxdebug_script *s)
+{
+    xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
+    return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK && mode == XXDEBUGSCRIPT_MODE_M68K;
+}
+
 static int script_big_endian(xxdebug_script *s)
 {
     xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
-    return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK && (mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE);
+    return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK &&
+           (mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE ||
+            mode == XXDEBUGSCRIPT_MODE_M68K);
 }
 
 static int mips_reg_slot(const char *name, xxdebugscript_mode mode)
@@ -879,6 +887,26 @@ static int arm32_reg_slot(const char *name)
     return (int)index;
 }
 
+/* M68K: 0-7 D0-D7 (data), 8-15 A0-A7 (address), 32 PC, 33 SR/flags, 34 CCR.
+ * "sp" and "a7" both map to gpr index 15. */
+static int m68k_reg_slot(const char *name)
+{
+    char lower[8];
+    size_t i;
+    if (name == NULL) return -1;
+    for (i = 0; name[i] && i < sizeof(lower) - 1u; ++i)
+        lower[i] = name[i] >= 'A' && name[i] <= 'Z' ? (char)(name[i] - 'A' + 'a') : name[i];
+    if (name[i]) return -1;
+    lower[i] = '\0';
+    if (!strcmp(lower, "pc")) return 32;
+    if (!strcmp(lower, "sr") || !strcmp(lower, "flags")) return 33;
+    if (!strcmp(lower, "ccr")) return 34;
+    if (!strcmp(lower, "sp")) return 15;
+    if (lower[0] == 'd' && lower[1] >= '0' && lower[1] <= '7' && !lower[2]) return lower[1] - '0';
+    if (lower[0] == 'a' && lower[1] >= '0' && lower[1] <= '7' && !lower[2]) return 8 + (lower[1] - '0');
+    return -1;
+}
+
 static int reg_get(xxdebug_script *s, const char *name, uint64_t *out)
 {
     xxdebugscript_registers r;
@@ -913,6 +941,13 @@ static int reg_get(xxdebug_script *s, const char *name, uint64_t *out)
             default: *out = 0; break;
         }
         if (narrow) *out = (uint32_t)*out;
+        return 1;
+    }
+    if (script_m68k_mode(s)) {
+        if (target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
+        kind = m68k_reg_slot(name);
+        if (kind < 0) return 0;
+        *out = (uint32_t)(kind == 32 ? r.pc : kind == 33 ? r.flags : kind == 34 ? (r.flags & 0xffu) : kind == 15 ? r.sp : r.gpr[kind]);
         return 1;
     }
     if (target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
@@ -987,6 +1022,20 @@ static int reg_set(xxdebug_script *s, const char *name, uint64_t value)
             default: return 1; /* writes to the architectural zero register */
         }
         return target_set_registers(s, &arm) == XXDEBUGSCRIPT_OK;
+    }
+    if (script_m68k_mode(s)) {
+        if (target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
+        kind = m68k_reg_slot(name);
+        if (kind < 0) return 0;
+        value = (uint32_t)value;
+        if (kind == 32) { r.pc = r.ip = value; }
+        else if (kind == 33) { r.flags = value; }
+        else if (kind == 34) { r.flags = (r.flags & ~UINT64_C(0xff)) | (value & 0xffu); }
+        else {
+            r.gpr[kind] = value;
+            if (kind == 15) r.sp = value;
+        }
+        return target_set_registers(s, &r) == XXDEBUGSCRIPT_OK;
     }
     if (target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
     kind = reg_slot(name, &gpr);
@@ -3372,7 +3421,7 @@ static JSVal dbg_pointer_size(JSCtx *c, JSVal self, int argc, JSVal *argv, void 
     if (target_get_mode(S(u), &mode) != XXDEBUGSCRIPT_OK) return js_num(0.0);
     /* Preserve the existing script ABI for 16/32-bit x86 targets. */
     if (mode == XXDEBUGSCRIPT_MODE_X86_16 || mode == XXDEBUGSCRIPT_MODE_X86_32 || mode == XXDEBUGSCRIPT_MODE_ARM_A32 || mode == XXDEBUGSCRIPT_MODE_ARM_T32 ||
-        mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE)
+        mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_M68K)
         return js_num(4.0);
     return js_num(mode == XXDEBUGSCRIPT_MODE_X86_64 || mode == XXDEBUGSCRIPT_MODE_ARM64 || mode == XXDEBUGSCRIPT_MODE_ARM64E || mode == XXDEBUGSCRIPT_MODE_MIPS64 ||
                           mode == XXDEBUGSCRIPT_MODE_MIPS64_BE

@@ -112,6 +112,7 @@ static xxdebugscript_mode current_mode(const xxemul *emulator)
         case XXEMUL_MODE_MIPS32_BE: return XXDEBUGSCRIPT_MODE_MIPS32_BE;
         case XXEMUL_MODE_MIPS64: return XXDEBUGSCRIPT_MODE_MIPS64;
         case XXEMUL_MODE_MIPS64_BE: return XXDEBUGSCRIPT_MODE_MIPS64_BE;
+        case XXEMUL_MODE_M68K: return XXDEBUGSCRIPT_MODE_M68K;
         default: return XXDEBUGSCRIPT_MODE_UNKNOWN;
     }
 }
@@ -161,6 +162,8 @@ static xxdebugscript_format detect_format(const char *path)
         format = XXDEBUGSCRIPT_FORMAT_MACHO64;
     } else if (size >= 8 && read32(header) == 0xfeedfaceu) {
         format = XXDEBUGSCRIPT_FORMAT_MACHO32;
+    } else if (size >= 4 && header[0] == 0 && header[1] == 0 && header[2] == 3 && header[3] == 0xf3) {
+        format = XXDEBUGSCRIPT_FORMAT_AMIGA_HUNK;
     } else if (suffix_com(path)) {
         format = XXDEBUGSCRIPT_FORMAT_COM;
     }
@@ -179,6 +182,7 @@ static xxemul_image_format image_format(xxdebugscript_format format)
         case XXDEBUGSCRIPT_FORMAT_ELF64: return XXEMUL_IMAGE_ELF64;
         case XXDEBUGSCRIPT_FORMAT_MACHO32: return XXEMUL_IMAGE_MACHO32;
         case XXDEBUGSCRIPT_FORMAT_MACHO64: return XXEMUL_IMAGE_MACHO64;
+        case XXDEBUGSCRIPT_FORMAT_AMIGA_HUNK: return XXEMUL_IMAGE_AMIGA_HUNK;
         case XXDEBUGSCRIPT_FORMAT_LX: return XXEMUL_IMAGE_OS2_LX;
         default: return 0;
     }
@@ -562,6 +566,17 @@ static xxdebugscript_status emul_get_registers(void *context, xxdebugscript_regi
     if (target->emulator == NULL) return XXDEBUGSCRIPT_E_STATE;
     memset(registers, 0, sizeof(*registers));
     registers->mode = current_mode(target->emulator);
+    if (registers->mode == XXDEBUGSCRIPT_MODE_M68K) {
+        xxemul_m68k_state m68k;
+        xxemul_status status = xxemul_get_m68k_state(target->emulator, &m68k);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        for (index = 0; index < 8; ++index) registers->gpr[index] = m68k.d[index];
+        for (index = 0; index < 8; ++index) registers->gpr[8 + index] = m68k.a[index];
+        registers->pc = registers->ip = m68k.pc;
+        registers->sp = m68k.a[7];
+        registers->flags = m68k.sr;
+        return XXDEBUGSCRIPT_OK;
+    }
     if (registers->mode == XXDEBUGSCRIPT_MODE_MIPS64 || registers->mode == XXDEBUGSCRIPT_MODE_MIPS64_BE) {
         xxemul_mips64_state mips;
         xxemul_status status = xxemul_get_mips64_state(target->emulator, &mips);
@@ -620,6 +635,18 @@ static xxdebugscript_status emul_set_registers(void *context, const xxdebugscrip
     size_t index;
     if (registers == NULL) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     if (target->emulator == NULL || xxemul_is_halted(target->emulator)) return XXDEBUGSCRIPT_E_STATE;
+    if (current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_M68K) {
+        xxemul_m68k_state m68k;
+        xxemul_status status = xxemul_get_m68k_state(target->emulator, &m68k);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        if (registers->mode && registers->mode != XXDEBUGSCRIPT_MODE_M68K) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+        for (index = 0; index < 8; ++index) m68k.d[index] = (uint32_t)registers->gpr[index];
+        for (index = 0; index < 8; ++index) m68k.a[index] = (uint32_t)registers->gpr[8 + index];
+        m68k.pc = (uint32_t)registers->pc;
+        m68k.sr = (uint16_t)registers->flags;
+        m68k.a[7] = (uint32_t)registers->sp;
+        return map_status(xxemul_set_m68k_state(target->emulator, &m68k));
+    }
     if (current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_MIPS64 || current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_MIPS64_BE) {
         xxemul_mips64_state mips;
         if (registers->mode && registers->mode != current_mode(target->emulator)) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
