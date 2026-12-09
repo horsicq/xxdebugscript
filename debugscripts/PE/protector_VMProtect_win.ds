@@ -1,0 +1,104 @@
+// Author: hors <horsicq@gmail.com>
+/* Experimental PE32 outer-loader dump, without devirtualization.
+ * OEP_RVA must come from an independently verified original binary or other
+ * reliable evidence. A section's start address does not determine its entry.
+ * The output is a candidate: imports and runtime behavior require validation.
+ * No automatic CXVolkolak route should be registered before round-trip tests pass.
+ */
+var OUTFILE = "unpacked.exe";
+var oepRva = 0, oepVA = 0, saved = false;
+
+function getScriptInfo() {
+    return { name: "VMProtect (Windows PE32, outer unpack)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Experimental PE32 outer-loader dump using a caller-supplied, verified OEP RVA; the output must be independently validated.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";OEP_RVA=0;ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+
+function need(condition, message) {
+    if (!condition) throw "VMProtect: " + message;
+}
+
+/* Check that the supplied RVA lies inside a virtual-only code section. */
+function containsOepRva(file, candidate) {
+    var e_lfanew = file.read(0x3c, 4);
+    var nsect    = file.read(e_lfanew + 6, 2);
+    var optSize  = file.read(e_lfanew + 20, 2);
+    var tbl      = e_lfanew + 24 + optSize;
+    need(nsect > 0 && nsect <= 96, "invalid section count");
+    var i = 0;
+    while (i < nsect) {
+        var row = tbl + i * 40;
+        /* First four bytes of the name in little-endian order.
+         * ".vmp" = bytes [0x2e,0x76,0x6d,0x70] => LE uint32 0x706d762e.
+         * "vmp0" = bytes [0x76,0x6d,0x70,0x30] => LE uint32 0x30706d76. */
+        var name4   = file.read(row, 4);
+        var isVmp   = (name4 == 0x706d762e || name4 == 0x30706d76 || name4 == 0x31706d76);
+        var rawSize = file.read(row + 16, 4);
+        var chars   = file.read(row + 36, 4);
+        /* CNT_CODE flag 0x20 marks executable code sections. */
+        var va = file.read(row + 12, 4);
+        var size = file.read(row + 8, 4);
+        if (!isVmp && rawSize == 0 && (chars & 0x20) && candidate >= va && candidate - va < size) {
+            return true;
+        }
+        i++;
+    }
+    return false;
+}
+
+function init() {
+    need(PE.isPE(),                "expected a Windows PE image");
+    need(PE.getMachine() == 0x14c, "expected x86 PE32 (machine 0x14c)");
+    need(PE.isSectionNamePresent(".vmp0") || PE.isSectionNamePresent(".vmp1") ||
+         PE.isSectionNamePresent("vmp0")  || PE.isSectionNamePresent("vmp1"),
+         "expected VMProtect sections (.vmp0/.vmp1)");
+    var outfile = DEBUGGER.getOption("OUTFILE");
+    need(typeof outfile == "string" && outfile.length > 0, "OUTFILE must be a non-empty string");
+    need(typeof DEBUGGER.getOption("ADD_RELOCS")  == "boolean", "ADD_RELOCS must be boolean");
+    need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
+    OUTFILE = outfile;
+
+    var file = Binary.slice(0, Binary.size());
+    need(file != null, "cannot read input binary");
+    oepRva = DEBUGGER.getOption("OEP_RVA");
+    need(typeof oepRva == "number" && oepRva > 0 && oepRva <= 0xffffffff && oepRva % 1 == 0,
+         "supply an independently verified OEP_RVA");
+    need(containsOepRva(file, oepRva), "OEP_RVA is outside a virtual-only code section");
+
+    DEBUGGER.onExit(onEarlyExit);
+    DEBUGGER.create(onCreated);
+}
+
+function onCreated() {
+    DEBUGGER.setEntryPointBreakpoint(onVmpEntry);
+}
+
+function onEarlyExit() {
+    if (!saved) throw "VMProtect: target exited before OEP was restored";
+}
+
+function onVmpEntry() {
+    need(DEBUGGER.pointerSize() == 4, "expected 32-bit execution environment");
+    var base = DEBUGGER.imageBase();
+    oepVA = base + oepRva;
+    DEBUGGER.log("VMProtect: image base=" + hex(base) +
+                 " VMP entry=" + hex(DEBUGGER.ip()) +
+                 " expected OEP=" + hex(oepVA));
+    DEBUGGER.setHardwareBreakpoint(oepVA, onOEP, 1);
+}
+
+function onOEP() {
+    var ip = DEBUGGER.ip();
+    need(ip == oepVA, "OEP breakpoint fired at unexpected address " + hex(ip));
+    DEBUGGER.log("VMProtect: OEP reached at " + hex(ip) + ", dumping...");
+    var dump = DEBUGGER.dumpAndRebuildAsPE(oepVA);
+    need(dump != null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write rebuilt PE to " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("VMProtect: wrote candidate " + OUTFILE + " (" + dump.size() + " bytes); validate imports and execution. OEP=" + hex(oepVA));
+    DEBUGGER.stop();
+}
