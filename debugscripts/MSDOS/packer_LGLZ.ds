@@ -16,7 +16,7 @@ function getScriptInfo() {
     return { name: "LGLZ (MS-DOS EXE)", version: "1.0.0" };
 }
 function getDescription() {
-    return "Execute the supported LGLZ 1.04a/1.04e decoder and save its restored EXE program at the original entry.";
+    return "Execute the supported LGLZ 1.04a/1.04b/1.04e decoder and save its restored EXE program at the original entry.";
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe"; MAX_IMAGE_SIZE=0x90000; MAX_RELOCATIONS=0xffff;';
@@ -38,7 +38,7 @@ function requireInteger(v, low, high, name) {
 function requireFile(at, bytes) {
     var i = 0;
     while (i < bytes.length) {
-        if (fileValue(at + i, 1) != bytes[i]) throw "unsupported LGLZ 1.04a/1.04e loader layout";
+        if (fileValue(at + i, 1) != bytes[i]) throw "unsupported LGLZ 1.04a/1.04b/1.04e loader layout";
         i++;
     }
 }
@@ -105,7 +105,7 @@ function decoded() {
         originalIP != DEBUGGER.readU16(decoderBase + 18) || originalCS != DEBUGGER.readU16(decoderBase + 20))
         throw "LGLZ original MZ fields disagree with its restore metadata";
     imageSize = (pages-1)*512 + (last ? last : 512) - hdr;
-    if (decoderBase != loadBase + Math.ceil(imageSize / 16) * 16 || cursor < 0x1c || streamEnd > decoderTail)
+    if (decoderBase != loadBase + Math.ceil(imageSize / 16) * 16 || cursor < 0x1a || streamEnd > decoderTail)
         throw "invalid LGLZ original MZ fields or relocation storage bounds";
     if (imageSize < 1 || imageSize > MAX_IMAGE_SIZE || loadBase + imageSize > decoderBase)
         throw "invalid LGLZ restored-image extent";

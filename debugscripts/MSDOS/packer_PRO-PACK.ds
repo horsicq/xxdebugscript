@@ -1,5 +1,5 @@
 // Author: hors <horsicq@gmail.com>
-/* ProPack PC/RNC method-1 loader. Run its copied decoder, read the complete
+/* ProPack PC/RNC method-1 2.13-2.14 loader. Run its copied decoder, read the complete
  * group/delta SEG16 stream before mutation, and serialize at its real OEP. */
 var OUTFILE="unpacked.exe",MAX_IMAGE_SIZE=0x90000,MAX_RELOCATIONS=0xffff;
 var loadSegment=0,loadBase=0,decoder=0,decoderCS=0,copySize=0,imageSize=0;
@@ -10,7 +10,7 @@ function getScriptInfo() {
     return { name: "ProPack (MS-DOS EXE)", version: "1.0.0" };
 }
 function getDescription() {
-    return "Executes the supported ProPack PC RNC method-1 decoder and restores the original MZ module, segment relocations, entry, stack and allocation.";
+    return "Executes the supported ProPack PC RNC method-1 2.13-2.14 decoder and restores the original MZ module, segment relocations, entry, stack and allocation.";
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";MAX_IMAGE_SIZE=0x90000;MAX_RELOCATIONS=0xffff;';

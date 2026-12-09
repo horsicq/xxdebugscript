@@ -117,7 +117,29 @@ function retainedWord(base,limit,offset){
  return lo+hi*256;
 }
 function decoded(){
- var outputEnd=DEBUGGER.reg("es")*16+DEBUGGER.reg("di"),metadata=hasRelocationLoop?decoderBase+DEBUGGER.readU16(post+4):outputEnd,old=metadata-32;
+  var outputEnd=DEBUGGER.reg("es")*16+DEBUGGER.reg("di"),metadata=hasRelocationLoop?decoderBase+DEBUGGER.readU16(post+4):outputEnd,old=metadata-32;
+  if(hasRelocationLoop&&(metadata<loadBase+28||metadata>outputEnd||old<loadBase||
+     old+26>outputEnd||DEBUGGER.readU16(old)!=0x5a4d||DEBUGGER.readU16(old+24)!=metadata-old)){
+   /* PACK stores its relocation stream at e_lfarlc. Some builds retain a
+    * 0x20-byte MZ prefix; others retain only the 0x1c-byte fixed header.
+    * Locate the bounded MZ header by the stream pointer instead of assuming
+    * that every variant places it exactly 32 bytes before the stream. */
+   old=-1;
+   var delta=28;
+   while(delta<=0x100&&metadata-delta>=loadBase){
+    var candidate=metadata-delta;
+    if(candidate+26<=outputEnd&&DEBUGGER.readU16(candidate)==0x5a4d&&
+       DEBUGGER.readU16(candidate+24)==delta){
+     var candidateHeader=DEBUGGER.readU16(candidate+8)*16;
+     if(candidateHeader>=28&&candidateHeader<=0x10000&&candidate+candidateHeader<=codeBase){
+      if(old>=0)throw "ambiguous PACK retained MZ header before relocation stream";
+      old=candidate;
+     }
+    }
+    delta++;
+   }
+   if(old<0)throw "cannot find PACK retained MZ header from its relocation-table offset";
+  }
  if(!hasRelocationLoop){
   /* This template trims terminal zeros after the retained fixed header.
    * Find its unique exact-extent header within the final16-byte paragraph;
