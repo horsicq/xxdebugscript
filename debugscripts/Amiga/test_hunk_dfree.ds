@@ -1,0 +1,92 @@
+// Author: hors <horsicq@gmail.com>
+/*
+ * Integration test: load the Amiga dfree binary (plain HUNK_HEADER, 4 hunks)
+ * through xxemul and verify that M68K named registers are readable at entry.
+ *
+ * dfree is an Amiga utility distributed on Aminet (util/cli/dfree.lha)
+ * that reports free disk space.  It carries a standard HUNK_HEADER image
+ * with four hunks and no HUNK_OVERLAY, so xxemul loads it cleanly.
+ *
+ * This test breaks at the entry point, reads every M68K register alias that
+ * the scripting layer must expose (d0-d7, a0-a7, sp, pc, sr, flags, ccr),
+ * and then stops without attempting to run the program to completion.  The
+ * stop-at-entry design keeps the test self-contained and immune to whatever
+ * AmigaOS simulation state the emulator provides.
+ *
+ * Run from an external scratch directory:
+ *   xxdebug-script --emul --script /path/to/debugscripts/Amiga/test_hunk_dfree.ds \
+ *                  /path/to/dfree
+ *
+ * Expected result: CLI exits 0; output contains "TEST_PASS".
+ */
+
+function getScriptInfo() {
+    return { name: "Amiga dfree M68K register test", version: "1.0.0" };
+}
+
+function getDescription() {
+    return "Verifies named M68K register access (d0-d7, a0-a7, sp, pc, sr/flags/ccr) " +
+           "at the entry point of the plain HUNK_HEADER dfree program.";
+}
+
+function init() {
+    DEBUGGER.create(onCreate);
+}
+
+function onCreate() {
+    DEBUGGER.log("dfree loaded; mode=M68K entry=" + hex(DEBUGGER.ip()));
+    DEBUGGER.setEntryPointBreakpoint(onEntry);
+}
+
+function onEntry() {
+    var pc  = DEBUGGER.reg("pc");
+    var ip  = DEBUGGER.ip();
+    var sp  = DEBUGGER.reg("sp");
+    var a7  = DEBUGGER.reg("a7");
+    var sr  = DEBUGGER.reg("sr");
+    var fl  = DEBUGGER.reg("flags");
+    var ccr = DEBUGGER.reg("ccr");
+
+    var d0 = DEBUGGER.reg("d0");
+    var d1 = DEBUGGER.reg("d1");
+    var d2 = DEBUGGER.reg("d2");
+    var d3 = DEBUGGER.reg("d3");
+    var d4 = DEBUGGER.reg("d4");
+    var d5 = DEBUGGER.reg("d5");
+    var d6 = DEBUGGER.reg("d6");
+    var d7 = DEBUGGER.reg("d7");
+
+    var a0 = DEBUGGER.reg("a0");
+    var a1 = DEBUGGER.reg("a1");
+    var a2 = DEBUGGER.reg("a2");
+    var a3 = DEBUGGER.reg("a3");
+    var a4 = DEBUGGER.reg("a4");
+    var a5 = DEBUGGER.reg("a5");
+    var a6 = DEBUGGER.reg("a6");
+
+    if (pc === 0)
+        throw "pc is zero at M68K entry - register read failed";
+    if (sp === 0)
+        throw "sp is zero at M68K entry - register read failed";
+    if (a7 !== sp)
+        throw "a7 and sp aliases disagree: " + hex(a7) + " vs " + hex(sp);
+    if (ip !== pc)
+        throw "DEBUGGER.ip() and reg('pc') disagree: " + hex(ip) + " vs " + hex(pc);
+    if (sr !== fl)
+        throw "sr and flags aliases disagree: " + hex(sr) + " vs " + hex(fl);
+    if ((sr & 0xff) !== ccr)
+        throw "ccr does not match the low byte of sr";
+    if (!DEBUGGER.setReg("sr", 0x2015) || !DEBUGGER.setReg("ccr", 0x04) ||
+        DEBUGGER.reg("sr") !== 0x2004 || DEBUGGER.reg("ccr") !== 0x04 ||
+        !DEBUGGER.setReg("sr", sr))
+        throw "ccr writes must preserve the upper byte of sr";
+
+    DEBUGGER.log("pc=" + hex(pc) + " sp=" + hex(sp));
+    DEBUGGER.log("d0=" + hex(d0) + " d1=" + hex(d1) + " d2=" + hex(d2) + " d3=" + hex(d3));
+    DEBUGGER.log("d4=" + hex(d4) + " d5=" + hex(d5) + " d6=" + hex(d6) + " d7=" + hex(d7));
+    DEBUGGER.log("a0=" + hex(a0) + " a1=" + hex(a1) + " a2=" + hex(a2) + " a3=" + hex(a3));
+    DEBUGGER.log("a4=" + hex(a4) + " a5=" + hex(a5) + " a6=" + hex(a6) + " a7=" + hex(a7));
+    DEBUGGER.log("sr=" + hex(sr));
+    DEBUGGER.log("TEST_PASS: M68K named registers verified at dfree entry");
+    DEBUGGER.stop();
+}
