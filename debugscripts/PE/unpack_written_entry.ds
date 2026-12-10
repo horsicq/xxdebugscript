@@ -19,7 +19,10 @@
  *   OEP_RVA             break at this verified OEP RVA instead of detecting it
  *   SKIP_RVA            comma separated "start-end" ranges to ignore
  *   INCLUDE_ENTRY_SECTION  watch the packer stub section too (default false)
- *   RESET_ON_IGNORE     clear written pages after each ignored hit (default true)
+ *   RESET_ON_IGNORE     clear written pages after an ignored stub hit (default
+ *                       false: re-arming on every self-modifying stub instruction
+ *                       is far too slow; multi-stage packers usually write new
+ *                       pages anyway)
  *   POST_MORTEM         keep the last written-page dump and save it if the guest
  *                       exits before a clean entry was found (default false)
  *   ADD_RELOCS          keep the live base-relocation blob (default true)
@@ -42,7 +45,7 @@ function getDescription() {
     return "Runs the packer, stops at the first execution on a page the packer wrote, and dumps a rebuilt PE.";
 }
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe";OEP_RVA=0;SKIP_RVA="";INCLUDE_ENTRY_SECTION=false;RESET_ON_IGNORE=true;POST_MORTEM=false;ADD_RELOCS=true;ADD_OVERLAY=true;';
+    return 'OUTFILE="unpacked.exe";OEP_RVA=0;SKIP_RVA="";INCLUDE_ENTRY_SECTION=false;RESET_ON_IGNORE=false;POST_MORTEM=false;ADD_RELOCS=true;ADD_OVERLAY=true;';
 }
 function need(condition, message) { if (!condition) throw "Unpack: " + message; }
 
@@ -162,8 +165,31 @@ function armWritten() {
     }, 0);
 }
 
+/* Packers such as !EP relocate the decompressed image and run it at a new
+ * base. Read the MZ/PE header scanning down from the execution address. */
+function imageBaseBelow(address) {
+    var base = address & ~0xffff;
+    var k = 0;
+    for (; k < 128 && base > 0x10000; ++k, base -= 0x10000) {
+        if (DEBUGGER.readU16(base) !== 0x5a4d) continue; /* 'MZ' */
+        var nt = DEBUGGER.readU32(base + 0x3c);
+        if (nt > 0 && nt < 0x1000 && DEBUGGER.readU32(base + nt) === 0x4550) return base; /* 'PE\0\0' */
+    }
+    return 0;
+}
+
 function dumpAndSave(oepVa, source) {
-    var dump = postMortem && lastDump !== null ? lastDump : DEBUGGER.dumpAndRebuildAsPE(oepVa);
+    var dump = postMortem && lastDump !== null ? lastDump : null;
+    if (dump === null) {
+        try { dump = DEBUGGER.dumpAndRebuildAsPE(oepVa); } catch (e) { dump = null; }
+    }
+    if (dump === null) {
+        var relocated = imageBaseBelow(oepVa - imageBase > 0x20000000 ? oepVa : oepVa);
+        if (relocated && relocated !== imageBase) {
+            DEBUGGER.log("Unpack: image runs at relocated base " + hex(relocated) + ", dumping there");
+            dump = DEBUGGER.dumpAndRebuildAsPE(oepVa, relocated);
+        }
+    }
     need(dump !== null, "dumpAndRebuildAsPE returned null");
     need(dump.save(OUTFILE), "cannot write " + OUTFILE);
     saved = true;
