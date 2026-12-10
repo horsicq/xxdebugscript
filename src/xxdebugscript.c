@@ -1561,6 +1561,66 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                                   &mod_capacity, &mod_count))
             goto failure;
     } else {
+        /* Prefer the import directory the unpacker restored in the live image:
+         * its descriptors keep the original IAT RVAs the code calls through,
+         * including slots that are still zero at the OEP (MPRESS/MFC apps call
+         * such slots during CRT startup). Pointer discovery is the fallback. */
+        int live_imports = 0;
+        if (imp_rva && imp_size && pstride < img_size && imp_rva + 20u <= img_size) {
+            uint32_t descriptor = imp_rva, guard = 0u;
+            while (descriptor + 20u <= img_size && guard++ < 256u) {
+                uint32_t oft = rd32(img + descriptor), name_rva = rd32(img + descriptor + 12u), ft = rd32(img + descriptor + 16u);
+                if (!name_rva && !ft) break;
+                if (name_rva && name_rva + 4u < img_size) {
+                    const char *module = (const char *)(img + name_rva);
+                    size_t module_length = strnlen(module, 47u);
+                    if (module_length > 4u && module_length < 47u && module[module_length - 4u] == '.' &&
+                        isalpha((unsigned char)module[module_length - 3u])) {
+                        uint32_t ilt = oft ? oft : ft, slot = 0u;
+                        RebMod *run = NULL;
+                        while (slot < 4096u) {
+                            uint32_t thunk_rva = ilt + slot * pstride, slot_rva = ft + slot * pstride;
+                            uint64_t value;
+                            RebFunc *function;
+                            if (thunk_rva > img_size - pstride || slot_rva > img_size - pstride) break;
+                            value = is64 ? rd64(img + thunk_rva) : rd32(img + thunk_rva);
+                            if (value == 0u || func_count >= REB_MAX_IMPORTS) break;
+                            if (run == NULL) {
+                                if (!grow_import_runs(&mods, &mod_capacity, (size_t)mod_count + 1u)) goto failure;
+                                run = &mods[mod_count++];
+                                run->iat_rva = ft;
+                                run->first = func_count;
+                                run->count = 0;
+                                snprintf(run->module, sizeof(run->module), "%s", module);
+                            }
+                            function = &funcs[func_count];
+                            memset(function, 0, sizeof(*function));
+                            if (value & (is64 ? UINT64_C(0x8000000000000000) : UINT64_C(0x80000000))) {
+                                function->is_ordinal = 1;
+                                function->ordinal = (uint16_t)(value & 0xffffu);
+                                snprintf(function->name, sizeof(function->name), "#%u", (unsigned)function->ordinal);
+                            } else {
+                                uint32_t name_offset = (uint32_t)(value & UINT64_C(0x7fffffff));
+                                size_t function_length;
+                                const char *function_name;
+                                if (name_offset + 2u >= img_size) break;
+                                function_name = (const char *)(img + name_offset + 2u);
+                                function_length = strnlen(function_name, sizeof(function->name) - 1u);
+                                if (function_length == 0u || function_length >= sizeof(function->name)) break;
+                                memcpy(function->name, function_name, function_length + 1u);
+                            }
+                            function->is_crt = name_is_crt(function->name);
+                            ++func_count;
+                            ++run->count;
+                            ++slot;
+                        }
+                        if (run != NULL) live_imports = 1;
+                    }
+                }
+                descriptor += 20u;
+            }
+        }
+        if (!live_imports) {
         /* Legacy pointer discovery is retained when no explicit list is supplied. */
         uint32_t a = salign;
         int in_run = 0;
@@ -1621,6 +1681,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
             a += n ? pstride : 4u;
         }
         if (in_run) mod_count++;
+        }
     }
 
     /* find the last section (highest VA) to grow for the new import data. */
@@ -3196,6 +3257,13 @@ static JSVal dbg_set_bp(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     (void)self;
     return set_bp(S(u), XXDEBUGSCRIPT_BP_SOFTWARE, arg_u64(c, argc, argv, 0), 1, 0, argc > 1 ? argv[1] : js_undefined(), arg_int(c, argc, argv, 2, 0));
 }
+static JSVal dbg_set_written_exec(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    (void)self;
+    if (argc < 1 || !js_is_callable(argv[0])) return js_throw(c, "setWrittenExecBreakpoint expects a callback and an optional shot count");
+    return set_bp(S(u), XXDEBUGSCRIPT_BP_EXECUTE_WRITTEN, 0, 1, 0, argv[0], arg_int(c, argc, argv, 1, 0));
+}
+
 static JSVal dbg_set_bp_once(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     (void)self;
@@ -3819,6 +3887,7 @@ static void install_debugger_methods(xxdebug_script *s, JSVal dbg)
     js_def_method(c, dbg, "setApiBreakpoint", dbg_set_api_bp, 3, u);
     js_def_method(c, dbg, "hookApi", dbg_hook_api, 4, u);
     js_def_method(c, dbg, "setBreakpointOnce", dbg_set_bp_once, 2, u);
+    js_def_method(c, dbg, "setWrittenExecBreakpoint", dbg_set_written_exec, 2, u);
     js_def_method(c, dbg, "setHardwareBreakpoint", dbg_set_hw, 3, u);
     js_def_method(c, dbg, "setWriteWatch", dbg_write_watch, 4, u);
     js_def_method(c, dbg, "setAccessWatch", dbg_access_watch, 4, u);

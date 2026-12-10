@@ -110,6 +110,8 @@ typedef uint32_t xxdebugscript_bp_type;
 #define XXDEBUGSCRIPT_BP_HW_EXECUTE UINT32_C(2)
 #define XXDEBUGSCRIPT_BP_HW_WRITE UINT32_C(3)
 #define XXDEBUGSCRIPT_BP_HW_ACCESS UINT32_C(4)
+/* Execute on any page the guest wrote since the breakpoint was armed. */
+#define XXDEBUGSCRIPT_BP_EXECUTE_WRITTEN UINT32_C(5)
 
 typedef uint32_t xxdebugscript_event_kind;
 #define XXDEBUGSCRIPT_EVENT_NONE UINT32_C(0)

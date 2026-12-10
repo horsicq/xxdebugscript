@@ -60,8 +60,53 @@ typedef struct emul_target {
     xxdebugscript_event pending;
     int has_pending;
     int trace_enabled;
+    char fault_text[96];
     char symbol[256];
+    int written_tracking;
+    uint64_t *written_pages; /* open-addressed set of page numbers + 1 */
+    size_t written_capacity;
+    size_t written_count;
 } emul_target;
+
+#define EMUL_WRITTEN_CAPACITY ((size_t)1u << 16)
+
+static void emul_written_reset(emul_target *target)
+{
+    if (target->written_pages != NULL) memset(target->written_pages, 0, target->written_capacity * sizeof(uint64_t));
+    target->written_count = 0u;
+}
+
+static void emul_written_add(emul_target *target, uint64_t page)
+{
+    size_t slot, probes;
+    if (target->written_pages == NULL) return;
+    if (target->written_count >= target->written_capacity * 3u / 4u) return; /* bounded */
+    slot = (size_t)(page & (target->written_capacity - 1u));
+    for (probes = 0u; probes < target->written_capacity; ++probes) {
+        uint64_t value = target->written_pages[slot];
+        if (value == 0u) {
+            target->written_pages[slot] = page + 1u;
+            ++target->written_count;
+            return;
+        }
+        if (value == page + 1u) return;
+        slot = (slot + 1u) & (target->written_capacity - 1u);
+    }
+}
+
+static int emul_written_has(const emul_target *target, uint64_t page)
+{
+    size_t slot, probes;
+    if (target->written_pages == NULL) return 0;
+    slot = (size_t)(page & (target->written_capacity - 1u));
+    for (probes = 0u; probes < target->written_capacity; ++probes) {
+        uint64_t value = target->written_pages[slot];
+        if (value == 0u) return 0;
+        if (value == page + 1u) return 1;
+        slot = (slot + 1u) & (target->written_capacity - 1u);
+    }
+    return 0;
+}
 
 static uint16_t read16(const unsigned char *p)
 {
@@ -233,7 +278,12 @@ static void watch_memory(void *context, uint64_t address, size_t size, int is_wr
 {
     emul_target *target = (emul_target *)context;
     size_t index;
-    if (target->watch_hit || !size) return;
+    if (!size) return;
+    if (target->written_tracking && is_write) {
+        uint64_t first = address >> 12u, last = (address + size - 1u) >> 12u, page;
+        for (page = first; page <= last; ++page) emul_written_add(target, page);
+    }
+    if (target->watch_hit) return;
     for (index = 0; index < target->breakpoint_count; ++index) {
         const emul_breakpoint *bp = &target->breakpoints[index];
         if (bp->type != XXDEBUGSCRIPT_BP_HW_ACCESS && !(bp->type == XXDEBUGSCRIPT_BP_HW_WRITE && is_write)) continue;
@@ -281,6 +331,7 @@ static void emul_destroy(void *context)
     clear_hooks(target);
     if (target->owns_emulator) xxemul_destroy(target->emulator);
     free(target->breakpoints);
+    free(target->written_pages);
     free(target->output);
     free(target->reported_output);
     free(target);
@@ -437,7 +488,12 @@ static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *
             for (index = 0; !skip && index < target->breakpoint_count; ++index) {
                 const emul_breakpoint *bp = &target->breakpoints[index];
                 uint64_t range_end = bp->address + (bp->size ? bp->size : 1u);
-                if (address >= bp->address && address < range_end && (bp->type == XXDEBUGSCRIPT_BP_SOFTWARE || bp->type == XXDEBUGSCRIPT_BP_HW_EXECUTE)) {
+                if (bp->type == XXDEBUGSCRIPT_BP_EXECUTE_WRITTEN) {
+                    if (!target->written_tracking || !emul_written_has(target, address >> 12u)) continue;
+                } else if (!(address >= bp->address && address < range_end && (bp->type == XXDEBUGSCRIPT_BP_SOFTWARE || bp->type == XXDEBUGSCRIPT_BP_HW_EXECUTE))) {
+                    continue;
+                }
+                {
                     event->kind = XXDEBUGSCRIPT_EVENT_BREAKPOINT;
                     event->address = address;
                     event->breakpoint_id = bp->id;
@@ -502,7 +558,20 @@ static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *
             } else {
                 event->kind = XXDEBUGSCRIPT_EVENT_EXCEPTION;
                 event->address = address;
-                event->text = xxemul_status_string(status);
+                if (status == XXEMUL_STATUS_UNSUPPORTED_INSTRUCTION) {
+                    /* Include the faulting bytes so a batch log alone is
+                     * enough to identify the missing opcode. */
+                    uint8_t bytes[16];
+                    size_t k = 0;
+                    int n = snprintf(target->fault_text, sizeof(target->fault_text), "unsupported instruction");
+                    for (; k < sizeof(bytes) && n > 0 && (size_t)n + 3u < sizeof(target->fault_text); ++k) {
+                        if (xxemul_read_memory(target->emulator, address + k, &bytes[k], 1) != XXEMUL_STATUS_OK) break;
+                        n += snprintf(target->fault_text + n, sizeof(target->fault_text) - (size_t)n, " %02x", bytes[k]);
+                    }
+                    event->text = target->fault_text;
+                } else {
+                    event->text = xxemul_status_string(status);
+                }
                 stop = 1;
             }
             if (target->output_size) {
@@ -719,8 +788,18 @@ static xxdebugscript_status emul_set_breakpoint(void *context, xxdebugscript_bp_
     size_t capacity;
     if (id == NULL || !size) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     if (target->phase == EMUL_IDLE || target->phase == EMUL_DONE) return XXDEBUGSCRIPT_E_STATE;
-    if (type != XXDEBUGSCRIPT_BP_SOFTWARE && type != XXDEBUGSCRIPT_BP_HW_EXECUTE && type != XXDEBUGSCRIPT_BP_HW_WRITE && type != XXDEBUGSCRIPT_BP_HW_ACCESS)
+    if (type != XXDEBUGSCRIPT_BP_SOFTWARE && type != XXDEBUGSCRIPT_BP_HW_EXECUTE && type != XXDEBUGSCRIPT_BP_HW_WRITE && type != XXDEBUGSCRIPT_BP_HW_ACCESS &&
+        type != XXDEBUGSCRIPT_BP_EXECUTE_WRITTEN)
         return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    if (type == XXDEBUGSCRIPT_BP_EXECUTE_WRITTEN && !target->written_tracking) {
+        if (target->written_pages == NULL) {
+            target->written_pages = (uint64_t *)calloc(EMUL_WRITTEN_CAPACITY, sizeof(uint64_t));
+            if (target->written_pages == NULL) return XXDEBUGSCRIPT_E_OUT_OF_MEMORY;
+            target->written_capacity = EMUL_WRITTEN_CAPACITY;
+        }
+        emul_written_reset(target);
+        target->written_tracking = 1;
+    }
     if (target->next_id == UINT32_MAX) return XXDEBUGSCRIPT_E_OUT_OF_MEMORY;
     if (target->breakpoint_count == target->breakpoint_capacity) {
         capacity = target->breakpoint_capacity ? target->breakpoint_capacity * 2 : 8;
