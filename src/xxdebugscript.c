@@ -1433,7 +1433,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     RebMod *mods = NULL;
     size_t mod_capacity = 0;
     int mod_count = 0;
-    uint8_t hdr[0x400];
+    uint8_t hdr[0x1000];
     size_t hr = 0;
     uint32_t new_rva, cursor, desc_rva;
     uint32_t last_va = 0;
@@ -1497,6 +1497,16 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     if (falign == 0) falign = 0x200;
     if (salign == 0) salign = 0x1000;
     if ((falign & (falign - 1)) || falign > 0x10000u || (salign & (salign - 1)) || salign > 0x1000000u) goto failure;
+    /* Some protectors (Private EXE Protector) restore/generate code beyond the
+     * declared SizeOfImage and execute it there. Grow the dump window so the
+     * OEP is inside the image; the last section is grown below to cover it. */
+    if (oep >= base && oep - base >= soi) {
+        uint64_t needed = oep - base + 1u;
+        if (needed <= UINT64_C(64) * 1024u * 1024u) {
+            uint64_t grown = (needed + salign - 1u) / salign * salign;
+            if (grown < UINT64_C(64) * 1024u * 1024u * 2u) soi = (uint32_t)grown;
+        }
+    }
     dirbase = opt + (is64 ? 112u : 96u);
     imp_rva = rd32(hdr + dirbase + 8);
     imp_size = rd32(hdr + dirbase + 12);
@@ -2685,6 +2695,13 @@ static JSVal dumper_is_elf(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     (void)argv;
     return js_bool(e && e->size >= 16 && !memcmp(e->data, "\177ELF", 4) && (e->data[4] == 1 || e->data[4] == 2));
 }
+static JSVal dumper_is_macho(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    DumpEntry *e = dump_of((xxdebug_script *)u, c, self);
+    (void)argc;
+    (void)argv;
+    return js_bool(e && e->size >= 28 && (rd32(e->data) == UINT32_C(0xfeedface) || rd32(e->data) == UINT32_C(0xfeedfacf)));
+}
 static JSVal dumper_is_mz(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     DumpEntry *e = dump_of((xxdebug_script *)u, c, self);
@@ -2772,6 +2789,7 @@ static JSVal make_dumper(xxdebug_script *s, int index, int is_pe)
     js_def_method(c, o, "isPE", dumper_is_pe, 0, s);
     js_def_method(c, o, "isELF", dumper_is_elf, 0, s);
     js_def_method(c, o, "isMZ", dumper_is_mz, 0, s);
+    js_def_method(c, o, "isMachO", dumper_is_macho, 0, s);
     (void)is_pe;
     return o;
 }
@@ -3652,6 +3670,102 @@ static JSVal dbg_dump_elf(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     index = dump_add(s, buffer, size, 0, header);
     return make_dumper(s, index, 0);
 }
+/* Rebuild a little-endian Mach-O executable from its mapped segments. The
+ * header and load commands are read at `header`; each segment's file-backed
+ * bytes are copied from memory to their file offsets. The segment with file
+ * offset zero must contain `header`, and its distance gives the slide. */
+static uint8_t *rebuild_macho(xxdebug_script *s, uint64_t header, size_t *out, const char **error)
+{
+    const uint64_t limit = 256u * 1024u * 1024u;
+    uint8_t mh[32], *commands = NULL, *file = NULL;
+    uint64_t file_size = 0, preferred = UINT64_MAX, slide;
+    uint32_t magic, count, command_size, i;
+    size_t header_size, offset;
+    int is64;
+    const char *failure = "invalid or unreadable Mach-O header";
+#define MACHO_FAIL(message)  \
+    do {                     \
+        failure = (message); \
+        goto failed;         \
+    } while (0)
+    *out = 0;
+    if (!read_exact(s, header, mh, 28)) goto failed;
+    magic = rd32(mh);
+    if (magic != UINT32_C(0xfeedface) && magic != UINT32_C(0xfeedfacf)) goto failed;
+    is64 = magic == UINT32_C(0xfeedfacf);
+    header_size = is64 ? 32u : 28u;
+    if (rd32(mh + 12) != 2u) MACHO_FAIL("Mach-O rebuild requires MH_EXECUTE");
+    count = rd32(mh + 16);
+    command_size = rd32(mh + 20);
+    if (!count || command_size > 1024u * 1024u || count > command_size / 8u) MACHO_FAIL("invalid Mach-O load-command table");
+    commands = (uint8_t *)malloc(header_size + command_size);
+    if (!commands) MACHO_FAIL("out of memory reading Mach-O load commands");
+    if (!read_exact(s, header, commands, header_size + command_size)) MACHO_FAIL("cannot read the Mach-O load commands");
+    for (offset = header_size, i = 0; i < count; ++i) {
+        uint32_t command, length;
+        uint64_t address, file_offset, bytes, memory;
+        if (header_size + command_size - offset < 8u) MACHO_FAIL("truncated Mach-O load command");
+        command = rd32(commands + offset);
+        length = rd32(commands + offset + 4);
+        if (length < 8u || length > header_size + command_size - offset) MACHO_FAIL("invalid Mach-O load-command size");
+        if (command == (is64 ? 0x19u : 0x1u)) {
+            if (length < (is64 ? 72u : 56u)) MACHO_FAIL("short Mach-O segment command");
+            address = is64 ? rd64(commands + offset + 24) : rd32(commands + offset + 24);
+            memory = is64 ? rd64(commands + offset + 32) : rd32(commands + offset + 28);
+            file_offset = is64 ? rd64(commands + offset + 40) : rd32(commands + offset + 32);
+            bytes = is64 ? rd64(commands + offset + 48) : rd32(commands + offset + 36);
+            if (bytes > memory || file_offset > limit || bytes > limit - file_offset) MACHO_FAIL("invalid Mach-O segment bounds");
+            if (bytes && !file_offset) {
+                if (preferred != UINT64_MAX) MACHO_FAIL("several Mach-O segments map the header");
+                preferred = address;
+            }
+            if (bytes && file_offset + bytes > file_size) file_size = file_offset + bytes;
+        } else if (command == (is64 ? 0x1u : 0x19u)) MACHO_FAIL("mixed 32/64-bit Mach-O segment commands");
+        offset += length;
+    }
+    if (preferred == UINT64_MAX || file_size < header_size + command_size) MACHO_FAIL("no Mach-O segment maps the header and load commands");
+    slide = header - preferred;
+    file = (uint8_t *)calloc(1, (size_t)file_size);
+    if (!file) MACHO_FAIL("out of memory rebuilding the Mach-O file");
+    for (offset = header_size, i = 0; i < count; ++i) {
+        uint32_t command = rd32(commands + offset), length = rd32(commands + offset + 4);
+        if (command == (is64 ? 0x19u : 0x1u)) {
+            uint64_t address = (is64 ? rd64(commands + offset + 24) : rd32(commands + offset + 24)) + slide;
+            uint64_t file_offset = is64 ? rd64(commands + offset + 40) : rd32(commands + offset + 32);
+            uint64_t bytes = is64 ? rd64(commands + offset + 48) : rd32(commands + offset + 36);
+            if (bytes && !read_exact(s, address, file + file_offset, (size_t)bytes)) MACHO_FAIL("cannot read a mapped Mach-O segment");
+        }
+        offset += length;
+    }
+    free(commands);
+    *out = (size_t)file_size;
+    return file;
+failed:
+    free(commands);
+    free(file);
+    *error = failure;
+    return NULL;
+#undef MACHO_FAIL
+}
+static JSVal dbg_dump_macho(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebug_script *s = S(u);
+    uint64_t header = s->image_base;
+    uint8_t *buffer;
+    size_t size = 0;
+    const char *error = "Mach-O rebuild failed";
+    int index;
+    (void)self;
+    if (argc > 0 && !js_is_undefined(argv[0])) {
+        double value = js_to_number(c, argv[0]);
+        if (!isfinite(value) || value < 0 || value > 9007199254740991.0 || floor(value) != value) return js_throw(c, "invalid Mach-O rebuild address");
+        header = (uint64_t)value;
+    }
+    buffer = rebuild_macho(s, header, &size, &error);
+    if (!buffer) return js_throw(c, "%s", error);
+    index = dump_add(s, buffer, size, 0, header);
+    return make_dumper(s, index, 0);
+}
 static JSVal dbg_dump_mz(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     xxdebug_script *s = S(u);
@@ -3986,6 +4100,7 @@ static void install_debugger_methods(xxdebug_script *s, JSVal dbg)
     js_def_method(c, dbg, "dump", dbg_dump, 2, u);
     js_def_method(c, dbg, "dumpAndRebuildAsPE", dbg_dump_pe, 1, u);
     js_def_method(c, dbg, "dumpAndRebuildAsELF", dbg_dump_elf, 2, u);
+    js_def_method(c, dbg, "dumpAndRebuildAsMachO", dbg_dump_macho, 1, u);
     js_def_method(c, dbg, "dumpAndRebuildAsMZ", dbg_dump_mz, 4, u);
     js_def_method(c, dbg, "clearRelocations", dbg_clear_relocations, 0, u);
     js_def_method(c, dbg, "addRelocation", dbg_add_relocation, 2, u);

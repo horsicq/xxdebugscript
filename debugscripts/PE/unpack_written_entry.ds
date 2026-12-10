@@ -37,6 +37,8 @@ var writtenBp = 0;
 var hits = 0;
 var lastDump = null;
 var postMortem = false;
+var includeEntry = false;
+var resetOnIgnore = false;
 
 function getScriptInfo() {
     return { name: "Generic written-page unpack (PE32/PE32+)", version: "1.1.0" };
@@ -104,6 +106,8 @@ function init() {
     need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
     skipRanges = parseSkip(DEBUGGER.getOption("SKIP_RVA"));
     postMortem = DEBUGGER.getOption("POST_MORTEM");
+    includeEntry = DEBUGGER.getOption("INCLUDE_ENTRY_SECTION");
+    resetOnIgnore = DEBUGGER.getOption("RESET_ON_IGNORE");
 
     DEBUGGER.onExit(function () {
         if (saved) return;
@@ -138,20 +142,19 @@ function armWritten() {
     if (writtenBp) DEBUGGER.removeBreakpoint(writtenBp);
     writtenBp = DEBUGGER.setWrittenExecBreakpoint(function () {
         var ip = DEBUGGER.ip();
-        var includeEntry = DEBUGGER.getOption("INCLUDE_ENTRY_SECTION");
         if (!includeEntry && entrySection !== null) {
             var rva = ip - imageBase;
             if (rva >= entrySection.start && rva < entrySection.end) {
                 if (hits < 8) DEBUGGER.log("Unpack: ignoring packer-stub execution at " + hex(ip) + " (entry section)");
                 ++hits;
-                if (DEBUGGER.getOption("RESET_ON_IGNORE")) armWritten();
+                if (resetOnIgnore) armWritten();
                 return;
             }
         }
         if (skipped(ip)) {
             if (hits < 8) DEBUGGER.log("Unpack: ignoring written-page execution at " + hex(ip) + " (SKIP_RVA)");
             ++hits;
-            if (DEBUGGER.getOption("RESET_ON_IGNORE")) armWritten();
+            if (resetOnIgnore) armWritten();
             return;
         }
         ++hits;

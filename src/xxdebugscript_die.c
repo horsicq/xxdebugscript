@@ -75,6 +75,7 @@ static const die_connection connections[] = {
     {"MSDOS", "sfx", "PKSFX", {"MSDOS/sfx_PKARC.ds", NULL, XXDEBUGSCRIPT_DIE_DOS_SFX, NULL, NULL},
         NULL, "ARC"},
     {"ELF", "packer", "UPX", {"ELF/packer_UPX_linux.ds", "unpacked.elf"}},
+    {"MACH", "packer", "UPX", {"MACH/packer_UPX_macos.ds", "unpacked.macho"}},
     {"NE", "sfx", "SBX", {"NE/sfx_SBX.ds", NULL, XXDEBUGSCRIPT_DIE_WIN16_SCRIPT, "-e", NULL}},
     {"NE", "installer", "ARC v2", {"NE/installer_ARC_v2.ds", NULL, XXDEBUGSCRIPT_DIE_WIN16_SCRIPT, NULL, NULL},
         NULL, "F-MACROW"},
@@ -232,6 +233,7 @@ const xxdebugscript_die_route *xxdebugscript_die_lookup_result(
     if (!format || !name) return NULL;
     if (equal(format, "PE32") || equal(format, "PE64")) format = "PE";
     if (equal(format, "ELF32") || equal(format, "ELF64")) format = "ELF";
+    if (equal(format, "Mach-O32") || equal(format, "Mach-O64")) format = "MACH";
     for (size_t i = 0; i < sizeof(connections) / sizeof(*connections); ++i) {
         const die_connection *entry = &connections[i];
         if (!equal(format, entry->format) || !equal(name, entry->name) ||
