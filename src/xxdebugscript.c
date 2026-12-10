@@ -1441,10 +1441,14 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     uint32_t reloc_rva = 0, reloc_size = 0, reloc_dest = 0;
     uint8_t *relbuf = NULL; /* the base-relocation blob, if available */
 
+    static const char *reb_stage = "start";
     *out = 0;
+#define REB_STAGE(name) (reb_stage = (name))
+    REB_STAGE("options");
     if (!option_boolean(s, "ADD_RELOCS", 1, &add_relocs) || !option_boolean(s, "ADD_OVERLAY", 0, &add_overlay) ||
         !option_boolean(s, "RESTORE_SECTION_TABLE", 0, &restore_sections))
         goto failure;
+    REB_STAGE("overlay");
     if (add_overlay) {
         size_t disk_nt, disk_opt, disk_sections, headers_end;
         uint16_t disk_opt_size, disk_count;
@@ -1473,6 +1477,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
         if (overlay_size > 512u * 1024u * 1024u) goto failure;
     }
 
+    REB_STAGE("headers");
     /* headers */
     if (target_read(s, base, hdr, sizeof(hdr), &hr) != XXDEBUGSCRIPT_OK || hr < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z') goto failure;
     nt = rd32(hdr + 0x3c);
@@ -1506,6 +1511,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     if (target_read(s, base, img, img_size, &got) != XXDEBUGSCRIPT_OK || got != img_size) {
         goto failure;
     }
+    REB_STAGE("image");
     /* The table geometry above belongs to the initial bounded header read.
      * Reject a changing/inconsistent adapter snapshot before interpreting
      * any offsets from the complete image. Bytes outside the image are not
@@ -1519,6 +1525,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     put32(img + dirbase + 32, 0);
     put32(img + dirbase + 36, 0);
 
+    REB_STAGE("relocations");
     if (add_relocs && s->explicit_relocations) {
         if (!build_relocations(s, img_size, &relbuf, &reloc_size)) {
             goto failure;
@@ -1556,6 +1563,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
         if (relbuf == NULL) reloc_size = 0;
     }
 
+    REB_STAGE("imports");
     if (s->explicit_imports) {
         if (!explicit_import_runs(s, img, img_size, opt, soh, nsec, falign, is64, rd16(hdr + nt + 4) == 0x14c || rd16(hdr + nt + 4) == 0x8664, funcs, &func_count, &mods,
                                   &mod_capacity, &mod_count))
@@ -1568,6 +1576,39 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
         int live_imports = 0;
         if (imp_rva && imp_size && pstride < img_size && imp_rva + 20u <= img_size) {
             uint32_t descriptor = imp_rva, guard = 0u;
+            /* The live import directory belongs to the packer when its IAT
+             * sits in the section that still holds the packed entry point
+             * (MPRESS: .MPRESS2). The restored application imports live in
+             * the decompressed first section and are recovered by pointer
+             * discovery below. */
+            uint32_t stub_va = 0u, stub_end = 0u;
+            {
+                uint32_t sects2 = opt + rd16(hdr + nt + 20), live_entry = rd32(img + opt + 16), k = 0u;
+                for (; k < nsec && k < 96u; ++k) {
+                    uint32_t va2 = rd32(img + sects2 + k * 40u + 12u), vs2 = rd32(img + sects2 + k * 40u + 8u), rs2 = rd32(img + sects2 + k * 40u + 16u);
+                    uint32_t span2 = vs2 > rs2 ? vs2 : rs2;
+                    if (live_entry >= va2 && live_entry - va2 < span2) {
+                        stub_va = va2;
+                        stub_end = va2 + span2;
+                        break;
+                    }
+                }
+            }
+            if (stub_end > stub_va) {
+                uint32_t probe = imp_rva;
+                for (guard = 0u; guard < 256u && probe + 20u <= img_size; ++guard) {
+                    uint32_t name_rva2 = rd32(img + probe + 12u), ft2 = rd32(img + probe + 16u);
+                    if (!name_rva2 && !ft2) break;
+                    if (ft2 >= stub_va && ft2 - stub_va < stub_end - stub_va) {
+                        live_imports = -1; /* packer IAT, ignore the directory */
+                        break;
+                    }
+                    probe += 20u;
+                }
+            }
+            if (live_imports < 0) live_imports = 0;
+            else {
+            guard = 0u;
             while (descriptor + 20u <= img_size && guard++ < 256u) {
                 uint32_t oft = rd32(img + descriptor), name_rva = rd32(img + descriptor + 12u), ft = rd32(img + descriptor + 16u);
                 if (!name_rva && !ft) break;
@@ -1618,6 +1659,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                     }
                 }
                 descriptor += 20u;
+            }
             }
         }
         if (!live_imports) {
@@ -1684,6 +1726,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
         }
     }
 
+    REB_STAGE("layout");
     /* find the last section (highest VA) to grow for the new import data. */
     {
         uint32_t sects = opt + rd16(hdr + nt + 20);
@@ -1829,6 +1872,35 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
         }
     }
 
+    REB_STAGE("emit");
+    /* Packers (MPRESS) clear IMAGE_SCN_MEM_WRITE in the live header after
+     * VirtualProtect, but their restored application data still lives in that
+     * section. A fresh load of the dump would map it read-only and the app
+     * would fault on its first data write. Restore MEM_WRITE when the input
+     * section with the same RVA had it. */
+    if (s->file && s->pe.is_pe) {
+        uint32_t disk_nt = rd32(s->file + 0x3c);
+        if ((size_t)disk_nt + 24u + 20u <= s->file_size) {
+            uint16_t disk_opt = rd16(s->file + disk_nt + 20), disk_n = rd16(s->file + disk_nt + 6);
+            uint32_t disk_sects = disk_nt + 24u + (uint32_t)disk_opt;
+            uint32_t sects2 = opt + rd16(hdr + nt + 20), k, j;
+            if ((size_t)disk_sects + (size_t)disk_n * 40u <= s->file_size) {
+                for (k = 0; k < nsec && k < 96u; ++k) {
+                    uint8_t *sh = img + sects2 + (size_t)k * 40u;
+                    uint32_t va = rd32(sh + 12u), ch = rd32(sh + 36u);
+                    if (ch & 0x80000000u) continue;
+                    for (j = 0; j < disk_n && j < 96u; ++j) {
+                        const uint8_t *ds = s->file + disk_sects + (size_t)j * 40u;
+                        if (rd32(ds + 12u) == va && (rd32(ds + 36u) & 0x80000000u)) {
+                            put32(sh + 36u, ch | 0x80000000u);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /* emit the file: headers, then each section's raw = its virtual bytes. */
     {
         uint32_t sects = opt + rd16(hdr + nt + 20);
@@ -1873,6 +1945,9 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     free(mods);
     return file;
 failure:
+    if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+        fprintf(stderr, "[xxdebugscript] rebuild_pe failed at stage: %s\n", reb_stage);
+#undef REB_STAGE
     free(file);
     free(img);
     free(relbuf);

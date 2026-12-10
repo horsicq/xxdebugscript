@@ -25,7 +25,7 @@ function getDescription() {
     return "Waits for the packer to jump to the first executable section (in-place decompression) and dumps a rebuilt PE.";
 }
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe";ENTRY_RVA=0;ADD_RELOCS=true;ADD_OVERLAY=false;';
+    return 'OUTFILE="unpacked.exe";ENTRY_RVA=0;ADD_RELOCS=true;ADD_OVERLAY=true;';
 }
 function need(condition, message) { if (!condition) throw "Unpack: " + message; }
 

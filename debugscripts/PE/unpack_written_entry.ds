@@ -23,7 +23,7 @@
  *   POST_MORTEM         keep the last written-page dump and save it if the guest
  *                       exits before a clean entry was found (default false)
  *   ADD_RELOCS          keep the live base-relocation blob (default true)
- *   ADD_OVERLAY         append the input overlay (default false)
+ *   ADD_OVERLAY         append the input overlay (default true)
  */
 var OUTFILE = "unpacked.exe";
 var saved = false;
@@ -42,7 +42,7 @@ function getDescription() {
     return "Runs the packer, stops at the first execution on a page the packer wrote, and dumps a rebuilt PE.";
 }
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe";OEP_RVA=0;SKIP_RVA="";INCLUDE_ENTRY_SECTION=false;RESET_ON_IGNORE=true;POST_MORTEM=false;ADD_RELOCS=true;ADD_OVERLAY=false;';
+    return 'OUTFILE="unpacked.exe";OEP_RVA=0;SKIP_RVA="";INCLUDE_ENTRY_SECTION=false;RESET_ON_IGNORE=true;POST_MORTEM=false;ADD_RELOCS=true;ADD_OVERLAY=true;';
 }
 function need(condition, message) { if (!condition) throw "Unpack: " + message; }
 
