@@ -1,0 +1,250 @@
+// Author: hors <horsicq@gmail.com>
+/* Generic protector unpacker for images that restore their original sections
+ * at run time (VMProtect, Themida/WinLicense, Obsidium, DotFix, ExeCryptor,
+ * Enigma, ...).
+ *
+ * Strategy:
+ *   1. The packed file leaves the original sections virtual-only
+ *      (SizeOfRawData == 0, VirtualSize > 0). Watch the first bytes of each:
+ *      a write marks the section as restored by the protector.
+ *   2. A range execution breakpoint covers the whole section. The first
+ *      instruction executed in a section that was observed written is the
+ *      unpacked entry point.
+ *   3. On exit without such an execution, dump at the start of the first
+ *      section that was written (post-mortem): packers that restore and then
+ *      run a self-check (or exit) still leave a usable live image.
+ *
+ * Options:
+ *   OUTFILE          output file (default unpacked.exe)
+ *   OEP_RVA          break at this verified OEP RVA instead of detecting it
+ *   CODE_SECTION     only watch this section name (empty = all raw-0 sections)
+ *   SECTION_NAMES    comma list of section names considered application
+ *                    sections (default standard PE names)
+ *   REQUIRE_WRITE    only accept an entry in a section observed written
+ *                    (default true)
+ *   POST_MORTEM      dump at the first written section on exit (default true)
+ *   ADD_RELOCS       keep the live base-relocation blob (default true)
+ *   RESTORE_SECTION_TABLE  copy the on-disk section table (default false)
+ *   ADD_OVERLAY      append the input overlay (default true)
+ */
+var OUTFILE = "unpacked.exe";
+var saved = false;
+var imageBase = 0;
+var candidates = [];
+var bpIds = [];
+var watchIds = [];
+var hits = 0;
+var firstWritten = null;
+var requireWrite = true;
+
+function getScriptInfo() {
+    return { name: "Restored-section protector unpack (PE32/PE32+)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Watches virtual-only sections restored at run time, stops at the first execution inside a written one, and dumps a rebuilt PE.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";OEP_RVA=0;CODE_SECTION="";SECTION_NAMES="CODE,.text,DATA,.data,BSS,.bss,.idata,.rdata,.rsrc,.tls,.reloc,.edata,.pdata,.xdata,.crt,.itext";REQUIRE_WRITE=true;POST_MORTEM=true;ADD_RELOCS=true;RESTORE_SECTION_TABLE=false;ADD_OVERLAY=true;';
+}
+
+function need(condition, message) {
+    if (!condition) throw "Unpack: " + message;
+}
+function rd16(buffer, offset) { return buffer.read(offset, 2) & 0xffff; }
+function rd32(buffer, offset) { return buffer.read(offset, 4) >>> 0; }
+function name4(buffer, offset) {
+    var n = "";
+    var i = 0;
+    for (; i < 8; ++i) {
+        var c = buffer.read(offset + i, 1) & 0xff;
+        if (!c) break;
+        n += String.fromCharCode(c);
+    }
+    return n;
+}
+
+function collectSections(file) {
+    var e_lfanew = rd32(file, 0x3c);
+    var nsect = rd16(file, e_lfanew + 6);
+    var optSize = rd16(file, e_lfanew + 20);
+    var table = e_lfanew + 24 + optSize;
+    need(nsect > 0 && nsect <= 96, "invalid section count");
+    var list = [];
+    var i = 0;
+    while (i < nsect) {
+        var row = table + i * 40;
+        var name = name4(file, row);
+        var vsize = rd32(file, row + 8);
+        var va = rd32(file, row + 12);
+        var rawSize = rd32(file, row + 16);
+        var chars = rd32(file, row + 36);
+        list.push({
+            name: name,
+            va: va,
+            vsize: vsize,
+            rawSize: rawSize,
+            chars: chars,
+            executable: (chars & 0x20) !== 0,
+            restored: false,
+            needsArm: false
+        });
+        i++;
+    }
+    return list;
+}
+
+function imageBaseBelow(address) {
+    var base = address & ~0xffff;
+    var k = 0;
+    for (; k < 256 && base > 0x10000; ++k, base -= 0x10000) {
+        if (DEBUGGER.readU16(base) !== 0x5a4d) continue;
+        var nt = DEBUGGER.readU32(base + 0x3c);
+        if (nt > 0 && nt < 0x1000 && DEBUGGER.readU32(base + nt) === 0x4550) return base;
+    }
+    return 0;
+}
+
+function init() {
+    need(PE.isPE(), "expected a Windows PE image");
+    var file = Binary.slice(0, Binary.size());
+    need(file !== null, "cannot read the input binary");
+    var sections = collectSections(file);
+    var e_lfanew = rd32(file, 0x3c);
+    var entryRva = rd32(file, e_lfanew + 24 + 16);
+
+    var wanted = DEBUGGER.getOption("CODE_SECTION");
+    need(typeof wanted == "string", "CODE_SECTION must be a string");
+    /* The section that holds the packed entry point is the stub and is never
+     * a candidate. Everything else that is virtual-only, or executable and
+     * restored in place (Themida/WinLicense/DotFix), is watched. */
+    var entrySection = -1;
+    var i = 0;
+    for (; i < sections.length; ++i) {
+        var span0 = sections[i].vsize > sections[i].rawSize ? sections[i].vsize : sections[i].rawSize;
+        if (entryRva >= sections[i].va && entryRva - sections[i].va < span0) entrySection = i;
+    }
+    candidates = [];
+    for (i = 0; i < sections.length; ++i) {
+        var s = sections[i];
+        if (i === entrySection || s.vsize === 0) continue;
+        if (wanted !== "" && s.name !== wanted) continue;
+        /* Themida marks the original code section RW (not executable) until
+         * it restores it, so include initialized non-entry sections too. */
+        if (s.name === ".rsrc" || s.name === ".reloc") continue;
+        if (s.rawSize === 0 || s.executable || (s.chars & 0x40000000) !== 0) candidates.push(s);
+    }
+    need(candidates.length > 0, "no restorable section to watch: use unpack_written_entry.ds for this file");
+    need(candidates.length <= 24, "too many virtual-only sections to watch");
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(typeof DEBUGGER.getOption("REQUIRE_WRITE") == "boolean", "REQUIRE_WRITE must be boolean");
+    requireWrite = DEBUGGER.getOption("REQUIRE_WRITE");
+    need(typeof DEBUGGER.getOption("POST_MORTEM") == "boolean", "POST_MORTEM must be boolean");
+    need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
+
+    DEBUGGER.onExit(function () {
+        if (saved) return;
+        if (DEBUGGER.getOption("POST_MORTEM") && firstWritten !== null) {
+            var dump = null;
+            try { dump = DEBUGGER.dumpAndRebuildAsPE(firstWritten.va); } catch (e) { dump = null; }
+            need(dump !== null, "dumpAndRebuildAsPE returned null");
+            need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+            saved = true;
+            DEBUGGER.log("Unpack: wrote " + OUTFILE + " (post-mortem, restored section " + firstWritten.name + " at " + hex(firstWritten.va) + ")");
+            return;
+        }
+        throw "Unpack: target exited before the unpacked entry point was reached";
+    });
+
+    DEBUGGER.create(function () {
+        DEBUGGER.setEntryPointBreakpoint(function () {
+            need(DEBUGGER.pointerSize() === 4 || DEBUGGER.pointerSize() === 8, "expected a 32/64-bit x86 execution environment");
+            imageBase = DEBUGGER.imageBase();
+            var wantedOep = DEBUGGER.getOption("OEP_RVA");
+            if (typeof wantedOep == "number" && wantedOep > 0) {
+                var oepVa = imageBase + wantedOep;
+                DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", using supplied OEP " + hex(oepVa));
+                DEBUGGER.setHardwareBreakpoint(oepVa, function () {
+                    dumpAndSave(oepVa, "supplied OEP_RVA");
+                }, 1);
+                return;
+            }
+            var names = "," + DEBUGGER.getOption("SECTION_NAMES") + ",";
+            var watched = [];
+            var k = 0;
+            for (; k < candidates.length; ++k) {
+                if (names === ",," || names.indexOf("," + candidates[k].name + ",") >= 0) watched.push(k);
+            }
+            if (watched.length === 0) {
+                for (k = 0; k < candidates.length; ++k) watched.push(k);
+            }
+            for (k = 0; k < watched.length; ++k) armSection(watched[k]);
+            DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
+                ", watching " + watched.length + "/" + candidates.length + " virtual-only section(s)");
+        });
+    });
+}
+
+function armSection(index) {
+    armWrite(index);
+    armExec(index);
+}
+
+function armWrite(index) {
+    var section = candidates[index];
+    var start = imageBase + section.va;
+    watchIds[index] = DEBUGGER.setWriteWatch(start, 4, function () {
+        DEBUGGER.removeBreakpoint(watchIds[index]);
+        if (!section.restored) {
+            section.restored = true;
+            if (firstWritten === null) firstWritten = { va: start, name: section.name };
+            DEBUGGER.log("Unpack: section " + section.name + " restored (write at " + hex(start) + ")");
+            if (section.needsArm) {
+                section.needsArm = false;
+                armExec(index);
+            }
+        }
+    }, 0);
+}
+
+function armExec(index) {
+    var section = candidates[index];
+    var start = imageBase + section.va;
+    var span = section.vsize > section.rawSize ? section.vsize : section.rawSize;
+    bpIds[index] = DEBUGGER.setHardwareBreakpoint(start, function () {
+        onExecute(index);
+    }, 0, span);
+}
+
+function onExecute(index) {
+    var section = candidates[index];
+    var ip = DEBUGGER.ip();
+    DEBUGGER.removeBreakpoint(bpIds[index]);
+    if (requireWrite && !section.restored) {
+        section.needsArm = true;
+        if (hits < 8) DEBUGGER.log("Unpack: ignoring execution in unrestored section " + section.name + " at " + hex(ip));
+        ++hits;
+        return;
+    }
+    ++hits;
+    DEBUGGER.log("Unpack: first execution in restored section " + section.name + " at " + hex(ip) +
+        " (write observed=" + section.restored + ")");
+    dumpAndSave(ip, "first execution in restored section " + section.name);
+}
+
+function dumpAndSave(oepVa, source) {
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(oepVa); } catch (e) { dump = null; }
+    if (dump === null) {
+        var relocated = imageBaseBelow(oepVa);
+        if (relocated && relocated !== imageBase) {
+            DEBUGGER.log("Unpack: image runs at relocated base " + hex(relocated) + ", dumping there");
+            dump = DEBUGGER.dumpAndRebuildAsPE(oepVa, relocated);
+        }
+    }
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("Unpack: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(oepVa) + " [" + source + "]");
+    DEBUGGER.stop();
+}
