@@ -1,0 +1,172 @@
+// Author: hors <horsicq@gmail.com>
+/* Generic PE32/PE32+ outer unpacker: stop at the first execution on a page the
+ * unpacker wrote, then dump and rebuild the image.
+ *
+ * Strategy (multi-stage aware)
+ *   1. At the image entry point, arm DEBUGGER.setWrittenExecBreakpoint(): every
+ *      guest write is recorded per 4 KiB page and execution of any address in a
+ *      written page raises the callback.
+ *   2. Execution in the packer's own (entry) section is ignored; re-arming the
+ *      breakpoint clears the page set, so a later unpacking stage that writes
+ *      new pages is detected as a fresh hit.
+ *   3. The first execution on freshly written memory outside the stub is the
+ *      unpacked entry point.
+ *   4. dumpAndRebuildAsPE(entry) emits the live image with rebuilt imports and
+ *      a corrected AddressOfEntryPoint.
+ *
+ * Options:
+ *   OUTFILE             output file (default unpacked.exe)
+ *   OEP_RVA             break at this verified OEP RVA instead of detecting it
+ *   SKIP_RVA            comma separated "start-end" ranges to ignore
+ *   INCLUDE_ENTRY_SECTION  watch the packer stub section too (default false)
+ *   RESET_ON_IGNORE     clear written pages after each ignored hit (default true)
+ *   POST_MORTEM         keep the last written-page dump and save it if the guest
+ *                       exits before a clean entry was found (default false)
+ *   ADD_RELOCS          keep the live base-relocation blob (default true)
+ *   ADD_OVERLAY         append the input overlay (default false)
+ */
+var OUTFILE = "unpacked.exe";
+var saved = false;
+var imageBase = 0;
+var skipRanges = [];
+var entrySection = null;
+var writtenBp = 0;
+var hits = 0;
+var lastDump = null;
+var postMortem = false;
+
+function getScriptInfo() {
+    return { name: "Generic written-page unpack (PE32/PE32+)", version: "1.1.0" };
+}
+function getDescription() {
+    return "Runs the packer, stops at the first execution on a page the packer wrote, and dumps a rebuilt PE.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";OEP_RVA=0;SKIP_RVA="";INCLUDE_ENTRY_SECTION=false;RESET_ON_IGNORE=true;POST_MORTEM=false;ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+function need(condition, message) { if (!condition) throw "Unpack: " + message; }
+
+function parseSkip(text) {
+    var list = [];
+    if (typeof text != "string" || text.length === 0) return list;
+    var parts = text.split(",");
+    var i = 0;
+    for (; i < parts.length; ++i) {
+        var dash = parts[i].indexOf("-");
+        var start = dash > 0 ? parseInt(parts[i].substr(0, dash), 16) : parseInt(parts[i], 16);
+        var end = dash > 0 ? parseInt(parts[i].substr(dash + 1), 16) : start + 1;
+        if (!isNaN(start) && !isNaN(end) && end > start) list.push({ start: start, end: end });
+    }
+    return list;
+}
+function skipped(address) {
+    var rva = address - imageBase;
+    var i = 0;
+    for (; i < skipRanges.length; ++i)
+        if (rva >= skipRanges[i].start && rva < skipRanges[i].end) return true;
+    return false;
+}
+
+/* Section table of the input file: locate the packed entry section. */
+function findEntrySection(file) {
+    var e_lfanew = file.read(0x3c, 4);
+    var nsect = file.read(e_lfanew + 6, 2) & 0xffff;
+    var optSize = file.read(e_lfanew + 20, 2) & 0xffff;
+    var opt = e_lfanew + 24;
+    var entry = file.read(opt + 16, 4) >>> 0;
+    var table = opt + optSize;
+    var i = 0;
+    for (; i < nsect && i < 96; ++i) {
+        var row = table + i * 40;
+        var vsize = file.read(row + 8, 4) >>> 0;
+        var va = file.read(row + 12, 4) >>> 0;
+        var rawSize = file.read(row + 16, 4) >>> 0;
+        var span = vsize > rawSize ? vsize : rawSize;
+        if (entry >= va && entry - va < span) return { start: va, end: va + span };
+    }
+    return null;
+}
+
+function init() {
+    need(PE.isPE(), "expected a Windows PE image");
+    var file = Binary.slice(0, Binary.size());
+    need(file !== null, "cannot read the input binary");
+    entrySection = findEntrySection(file);
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(typeof DEBUGGER.getOption("INCLUDE_ENTRY_SECTION") == "boolean", "INCLUDE_ENTRY_SECTION must be boolean");
+    need(typeof DEBUGGER.getOption("RESET_ON_IGNORE") == "boolean", "RESET_ON_IGNORE must be boolean");
+    need(typeof DEBUGGER.getOption("POST_MORTEM") == "boolean", "POST_MORTEM must be boolean");
+    need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
+    need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
+    skipRanges = parseSkip(DEBUGGER.getOption("SKIP_RVA"));
+    postMortem = DEBUGGER.getOption("POST_MORTEM");
+
+    DEBUGGER.onExit(function () {
+        if (saved) return;
+        if (postMortem && lastDump !== null) {
+            need(lastDump.save(OUTFILE), "cannot write " + OUTFILE);
+            saved = true;
+            DEBUGGER.log("Unpack: wrote " + OUTFILE + " (post-mortem, last written-page hit)");
+            return;
+        }
+        throw "Unpack: target exited before the unpacked entry point was reached";
+    });
+    DEBUGGER.create(function () {
+        DEBUGGER.setEntryPointBreakpoint(function () {
+            imageBase = DEBUGGER.imageBase();
+            var supplied = DEBUGGER.getOption("OEP_RVA");
+            if (typeof supplied == "number" && supplied > 0) {
+                var oepVa = imageBase + supplied;
+                DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", using supplied OEP " + hex(oepVa));
+                DEBUGGER.setHardwareBreakpoint(oepVa, function () {
+                    dumpAndSave(oepVa, "supplied OEP_RVA");
+                }, 1);
+                return;
+            }
+            DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
+                "; waiting for execution on a written page");
+            armWritten();
+        });
+    });
+}
+
+function armWritten() {
+    if (writtenBp) DEBUGGER.removeBreakpoint(writtenBp);
+    writtenBp = DEBUGGER.setWrittenExecBreakpoint(function () {
+        var ip = DEBUGGER.ip();
+        var includeEntry = DEBUGGER.getOption("INCLUDE_ENTRY_SECTION");
+        if (!includeEntry && entrySection !== null) {
+            var rva = ip - imageBase;
+            if (rva >= entrySection.start && rva < entrySection.end) {
+                if (hits < 8) DEBUGGER.log("Unpack: ignoring packer-stub execution at " + hex(ip) + " (entry section)");
+                ++hits;
+                if (DEBUGGER.getOption("RESET_ON_IGNORE")) armWritten();
+                return;
+            }
+        }
+        if (skipped(ip)) {
+            if (hits < 8) DEBUGGER.log("Unpack: ignoring written-page execution at " + hex(ip) + " (SKIP_RVA)");
+            ++hits;
+            if (DEBUGGER.getOption("RESET_ON_IGNORE")) armWritten();
+            return;
+        }
+        ++hits;
+        DEBUGGER.log("Unpack: first written-page execution at " + hex(ip));
+        if (postMortem) {
+            /* Keep a dump for the exit handler in case this stage turns out to
+             * be a stub: the image is only readable now. */
+            lastDump = DEBUGGER.dumpAndRebuildAsPE(ip);
+        }
+        dumpAndSave(ip, "first written-page execution");
+    }, 0);
+}
+
+function dumpAndSave(oepVa, source) {
+    var dump = postMortem && lastDump !== null ? lastDump : DEBUGGER.dumpAndRebuildAsPE(oepVa);
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("Unpack: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(oepVa) + " [" + source + "]");
+    DEBUGGER.stop();
+}

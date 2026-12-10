@@ -1,0 +1,86 @@
+// Author: hors <horsicq@gmail.com>
+/* Outer unpacker for packers that decompress the original image in place and
+ * jump to its first executable section (MPRESS and similar loaders).
+ *
+ * The packer stub lives in a later section (e.g. .MPRESS2) and restores the
+ * original image into the first section; the original entry point is the first
+ * instruction executed there. Watching the section start therefore fires
+ * exactly on the unpacked entry, after every packer stage has finished.
+ *
+ * Options:
+ *   OUTFILE      output file (default unpacked.exe)
+ *   ENTRY_RVA    entry RVA to watch (default: start of the first executable
+ *                section of the input file)
+ *   ADD_RELOCS   keep the live base-relocation blob (default true)
+ *   ADD_OVERLAY  append the input overlay (default false)
+ */
+var OUTFILE = "unpacked.exe";
+var saved = false;
+var imageBase = 0;
+
+function getScriptInfo() {
+    return { name: "First-section entry unpack (PE32/PE32+)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Waits for the packer to jump to the first executable section (in-place decompression) and dumps a rebuilt PE.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ENTRY_RVA=0;ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+function need(condition, message) { if (!condition) throw "Unpack: " + message; }
+
+function firstExecutableSectionRva(file) {
+    var e_lfanew = file.read(0x3c, 4);
+    var nsect = file.read(e_lfanew + 6, 2) & 0xffff;
+    var optSize = file.read(e_lfanew + 20, 2) & 0xffff;
+    var table = e_lfanew + 24 + optSize;
+    var i = 0;
+    for (; i < nsect && i < 96; ++i) {
+        var row = table + i * 40;
+        var chars = file.read(row + 36, 4) >>> 0;
+        if (chars & 0x20000000) return file.read(row + 12, 4) >>> 0; /* IMAGE_SCN_MEM_EXECUTE */
+    }
+    return 0;
+}
+
+function init() {
+    need(PE.isPE(), "expected a Windows PE image");
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
+    need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
+
+    var entryRva = DEBUGGER.getOption("ENTRY_RVA");
+    if (!(typeof entryRva == "number" && entryRva > 0)) {
+        var file = Binary.slice(0, Binary.size());
+        need(file !== null, "cannot read the input binary");
+        entryRva = firstExecutableSectionRva(file);
+    }
+    need(entryRva > 0, "no executable section and no ENTRY_RVA supplied");
+
+    DEBUGGER.onExit(function () {
+        if (!saved) throw "Unpack: target exited before the unpacked entry point was reached";
+    });
+    DEBUGGER.create(function () {
+        DEBUGGER.setEntryPointBreakpoint(function () {
+            imageBase = DEBUGGER.imageBase();
+            var target = imageBase + entryRva;
+            DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
+                ", watching unpacked entry at " + hex(target));
+            DEBUGGER.setHardwareBreakpoint(target, function () {
+                var ip = DEBUGGER.ip();
+                DEBUGGER.log("Unpack: unpacked entry reached at " + hex(ip));
+                dumpAndSave(ip, "first executable section entry");
+            }, 1);
+        });
+    });
+}
+
+function dumpAndSave(oepVa, source) {
+    var dump = DEBUGGER.dumpAndRebuildAsPE(oepVa);
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("Unpack: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(oepVa) + " [" + source + "]");
+    DEBUGGER.stop();
+}
