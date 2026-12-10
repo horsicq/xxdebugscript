@@ -39,6 +39,7 @@ var lastDump = null;
 var postMortem = false;
 var includeEntry = false;
 var resetOnIgnore = false;
+var imageSize = 0;
 
 function getScriptInfo() {
     return { name: "Generic written-page unpack (PE32/PE32+)", version: "1.1.0" };
@@ -64,6 +65,14 @@ function parseSkip(text) {
     }
     return list;
 }
+/* Only accept an OEP that belongs to a PE image: inside the original image,
+ * or inside a relocated copy that still has an MZ/PE header. Raw heap buffers
+ * produced by stage-2 stubs are skipped so the guest keeps unpacking. */
+function plausibleEntry(address) {
+    if (imageBase && address >= imageBase && address - imageBase < (imageSize || 0x40000000)) return true;
+    return imageBaseBelow(address) !== 0;
+}
+
 function skipped(address) {
     var rva = address - imageBase;
     var i = 0;
@@ -97,6 +106,8 @@ function init() {
     var file = Binary.slice(0, Binary.size());
     need(file !== null, "cannot read the input binary");
     entrySection = findEntrySection(file);
+    var pe_offset = file.read(0x3c, 4);
+    imageSize = file.read(pe_offset + 24 + 56, 4) >>> 0;
     OUTFILE = DEBUGGER.getOption("OUTFILE");
     need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
     need(typeof DEBUGGER.getOption("INCLUDE_ENTRY_SECTION") == "boolean", "INCLUDE_ENTRY_SECTION must be boolean");
@@ -155,6 +166,11 @@ function armWritten() {
             if (hits < 8) DEBUGGER.log("Unpack: ignoring written-page execution at " + hex(ip) + " (SKIP_RVA)");
             ++hits;
             if (resetOnIgnore) armWritten();
+            return;
+        }
+        if (!plausibleEntry(ip)) {
+            if (hits < 8) DEBUGGER.log("Unpack: ignoring execution in a raw heap buffer at " + hex(ip));
+            ++hits;
             return;
         }
         ++hits;

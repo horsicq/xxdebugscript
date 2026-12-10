@@ -1452,29 +1452,44 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     if (add_overlay) {
         size_t disk_nt, disk_opt, disk_sections, headers_end;
         uint16_t disk_opt_size, disk_count;
+        int overlay_valid = 1;
         /* An overlay belongs to the input file, not its mapped image. Check
-         * every source raw range before treating the remaining tail as data. */
-        if (!s->file || s->file_size < 0x40 || !s->pe.is_pe) goto failure;
-        disk_nt = rd32(s->file + 0x3c);
-        if (disk_nt > s->file_size || s->file_size - disk_nt < 24u || memcmp(s->file + disk_nt, "PE\0\0", 4)) goto failure;
-        disk_opt = disk_nt + 24u;
-        disk_opt_size = rd16(s->file + disk_nt + 20);
-        disk_count = rd16(s->file + disk_nt + 6);
-        if (disk_opt_size < 64u || disk_opt_size > s->file_size - disk_opt || !disk_count || disk_count > 96u) goto failure;
-        disk_sections = disk_opt + disk_opt_size;
-        if (disk_count > (s->file_size - disk_sections) / 40u) goto failure;
-        headers_end = rd32(s->file + disk_opt + 60);
-        if (headers_end < disk_sections + (size_t)disk_count * 40u || headers_end > s->file_size) goto failure;
-        overlay_offset = headers_end;
-        for (i = 0; i < disk_count; ++i) {
-            const uint8_t *sh = s->file + disk_sections + (size_t)i * 40u;
-            size_t raw = rd32(sh + 20), raw_size = rd32(sh + 16);
-            if (!raw_size) continue;
-            if (raw < headers_end || raw > s->file_size || raw_size > s->file_size - raw) goto failure;
-            if (raw + raw_size > overlay_offset) overlay_offset = raw + raw_size;
+         * every source raw range before treating the remaining tail as data.
+         * Packed images may carry deliberately inconsistent raw ranges; the
+         * overlay is optional, so drop it instead of failing the dump. */
+        if (!s->file || s->file_size < 0x40 || !s->pe.is_pe) overlay_valid = 0;
+        else {
+            disk_nt = rd32(s->file + 0x3c);
+            if (disk_nt > s->file_size || s->file_size - disk_nt < 24u || memcmp(s->file + disk_nt, "PE\0\0", 4)) overlay_valid = 0;
         }
-        overlay_size = s->file_size - overlay_offset;
-        if (overlay_size > 512u * 1024u * 1024u) goto failure;
+        if (overlay_valid) {
+            disk_opt = disk_nt + 24u;
+            disk_opt_size = rd16(s->file + disk_nt + 20);
+            disk_count = rd16(s->file + disk_nt + 6);
+            disk_sections = disk_opt + disk_opt_size;
+            if (disk_opt_size < 64u || disk_opt_size > s->file_size - disk_opt || !disk_count || disk_count > 96u ||
+                disk_count > (s->file_size - disk_sections) / 40u || disk_sections > s->file_size)
+                overlay_valid = 0;
+            else {
+                headers_end = rd32(s->file + disk_opt + 60);
+                if (headers_end < disk_sections + (size_t)disk_count * 40u || headers_end > s->file_size) overlay_valid = 0;
+                else {
+                    overlay_offset = headers_end;
+                    for (i = 0; i < disk_count; ++i) {
+                        const uint8_t *sh = s->file + disk_sections + (size_t)i * 40u;
+                        size_t raw = rd32(sh + 20), raw_size = rd32(sh + 16);
+                        if (!raw_size) continue;
+                        if (raw < headers_end || raw > s->file_size || raw_size > s->file_size - raw) { overlay_valid = 0; break; }
+                        if (raw + raw_size > overlay_offset) overlay_offset = raw + raw_size;
+                    }
+                }
+            }
+        }
+        if (!overlay_valid) overlay_size = 0;
+        else {
+            overlay_size = s->file_size - overlay_offset;
+            if (overlay_size > 512u * 1024u * 1024u) overlay_size = 0;
+        }
     }
 
     REB_STAGE("headers");
@@ -1847,8 +1862,13 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                     put32(img + opt + 24, (uint32_t)declared_base);
                     put32(img + opt + 28, (uint32_t)(declared_base >> 32));
                 } else put32(img + opt + 28, (uint32_t)declared_base);
-                put32(img + dirbase + 8, mod_count ? desc_rva : s->explicit_imports ? 0u : imp_rva);
-                put32(img + dirbase + 12, mod_count ? (uint32_t)(mod_count + 1) * 20u : s->explicit_imports ? 0u : imp_size);
+                /* When neither the live directory nor pointer discovery yields
+                 * an import, do not keep a stale directory: it points at the
+                 * packer's table and the reloaded image would be rejected
+                 * ("invalid executable image"). An empty directory is honest
+                 * and loadable. */
+                put32(img + dirbase + 8, mod_count ? desc_rva : 0u);
+                put32(img + dirbase + 12, mod_count ? (uint32_t)(mod_count + 1) * 20u : 0u);
                 put32(img + opt + 56, new_soi);
                 /* Base relocations: restore the table when available, else
                  * mark the image as having its relocations stripped. */
