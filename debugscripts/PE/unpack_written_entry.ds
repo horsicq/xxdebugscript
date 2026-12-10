@@ -65,12 +65,27 @@ function parseSkip(text) {
     }
     return list;
 }
-/* Only accept an OEP that belongs to a PE image: inside the original image,
- * or inside a relocated copy that still has an MZ/PE header. Raw heap buffers
- * produced by stage-2 stubs are skipped so the guest keeps unpacking. */
+/* Only accept an OEP that lies inside a PE image: the original image or a
+ * relocated copy whose own SizeOfImage covers the address. Raw heap buffers
+ * that merely sit near the original image are skipped so the guest keeps
+ * unpacking (DotFix executes a stage at image_end+0x400000). */
+function imageCovers(base, address) {
+    if (!base || address < base) return false;
+    try {
+        if (DEBUGGER.readU16(base) !== 0x5a4d) return false;
+        var nt = DEBUGGER.readU32(base + 0x3c);
+        if (nt === 0 || nt >= 0x1000 || DEBUGGER.readU32(base + nt) !== 0x4550) return false;
+        var soi = DEBUGGER.readU32(base + nt + 24 + 56);
+        return soi > 0 && address - base < soi;
+    } catch (e) {
+        return false;
+    }
+}
+
 function plausibleEntry(address) {
-    if (imageBase && address >= imageBase && address - imageBase < (imageSize || 0x40000000)) return true;
-    return imageBaseBelow(address) !== 0;
+    if (imageBase && imageSize && address - imageBase < imageSize) return true;
+    var relocated = imageBaseBelow(address);
+    return relocated !== 0 && imageCovers(relocated, address);
 }
 
 function skipped(address) {
