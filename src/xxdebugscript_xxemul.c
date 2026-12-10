@@ -254,7 +254,13 @@ static void install_hooks(emul_target *target)
 {
     xxemul_set_output_callback(target->emulator, capture_output, target);
     xxemul_set_memory_hook(target->emulator, watch_memory, target);
-    xxemul_set_debug_traps(target->emulator, 1);
+    /* Breakpoints in this adapter are address-compared on every step, so the
+     * engine's debug-trap mode is not needed. Worse, debug_traps makes the
+     * engine skip Windows exception dispatch for int3 (xxemul_step), which
+     * protectors detect as an attached debugger (VMProtect "max protection"
+     * aborts with "A debugger has been found running"). Leave guest int3
+     * delivery to the guest SEH/VEH handlers; unhandled int3 still surfaces as
+     * XXEMUL_STATUS_BREAKPOINT and is ignored by emul_wait_event. */
     target->hooks_installed = 1;
 }
 
