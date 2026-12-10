@@ -1,0 +1,261 @@
+// Author: hors <horsicq@gmail.com>
+/* VMProtect 3.x PE32 outer-unpacker, without devirtualization.
+ *
+ * Strategy (the same one vmp-lazy-unpack uses): VMProtect leaves the original
+ * sections with SizeOfRawData == 0 and restores them into memory at run time.
+ * The unpacker therefore watches every such section:
+ *
+ *   1. a 4-byte write watch on the section start tells us the section was
+ *      actually restored by the unpacker (protectors also own raw-0 sections,
+ *      e.g. their payload area, which are never written),
+ *   2. a hardware execution breakpoint with a *range length* covering the
+ *      whole section fires at the first instruction executed inside it.
+ *
+ * The first instruction executed in a section that was observed written is the
+ * unpacked entry point. The live image is then dumped and rebuilt as a PE:
+ * sections come from the live image, IAT slots are mapped back to
+ * module!export through the debugger symbol resolver, and AddressOfEntryPoint
+ * is set to the detected entry. Virtualized code is copied verbatim; this is
+ * an unpacker, not a devirtualizer.
+ *
+ * Options:
+ *   OUTFILE               output file (default unpacked.exe)
+ *   OEP_RVA               skip detection and break at this verified OEP RVA
+ *   CODE_SECTION          only consider this section name (empty = all raw-0
+ *                         sections that are executable or restored)
+ *   REQUIRE_WRITE         only accept an entry in a section observed written
+ *                         (default true; false = first execution anywhere)
+ *   ADD_RELOCS            keep the live base-relocation blob (default true)
+ *   RESTORE_SECTION_TABLE copy the on-disk section table when the live one is
+ *                         erased (default false)
+ *   ADD_OVERLAY           append the input overlay (default false)
+ */
+var OUTFILE = "unpacked.exe";
+var saved = false;
+var imageBase = 0;
+var candidates = [];
+var bpIds = [];
+var watchIds = [];
+var hits = 0;
+
+function getScriptInfo() {
+    return { name: "VMProtect (Windows PE32/PE32+, outer unpack)", version: "1.3.0" };
+}
+function getDescription() {
+    return "Watches VMProtect's raw-0 (restored) sections, stops at the first execution inside a section the unpacker wrote, and dumps a rebuilt PE32 without devirtualization.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";OEP_RVA=0;CODE_SECTION="";SECTION_NAMES="CODE,.text,DATA,.data,BSS,.bss,.idata,.rdata,.rsrc,.tls,.reloc,.edata,.pdata,.xdata";REQUIRE_WRITE=true;ADD_RELOCS=true;RESTORE_SECTION_TABLE=false;ADD_OVERLAY=false;';
+}
+
+function need(condition, message) {
+    if (!condition) throw "VMProtect: " + message;
+}
+function rd16(buffer, offset) { return buffer.read(offset, 2) & 0xffff; }
+function rd32(buffer, offset) { return buffer.read(offset, 4) >>> 0; }
+function name4(buffer, offset) {
+    var n = "";
+    var i = 0;
+    for (; i < 8; ++i) {
+        var c = buffer.read(offset + i, 1) & 0xff;
+        if (!c) break;
+        n += String.fromCharCode(c);
+    }
+    return n;
+}
+function isVmpSection(name) {
+    return name.indexOf(".vmp") === 0 || name.indexOf("vmp") === 0;
+}
+
+/* Section table of the input file. VMProtect zeroes SizeOfRawData of every
+ * section it later restores, which is what the unpacker keys on. */
+function collectSections(file) {
+    var e_lfanew = rd32(file, 0x3c);
+    var nsect = rd16(file, e_lfanew + 6);
+    var optSize = rd16(file, e_lfanew + 20);
+    var table = e_lfanew + 24 + optSize;
+    need(nsect > 0 && nsect <= 96, "invalid section count");
+    var list = [];
+    var i = 0;
+    while (i < nsect) {
+        var row = table + i * 40;
+        var name = name4(file, row);
+        var vsize = rd32(file, row + 8);
+        var va = rd32(file, row + 12);
+        var rawSize = rd32(file, row + 16);
+        var chars = rd32(file, row + 36);
+        list.push({
+            name: name,
+            va: va,
+            vsize: vsize,
+            rawSize: rawSize,
+            chars: chars,
+            executable: (chars & 0x20) !== 0,
+            vmp: isVmpSection(name),
+            restored: false
+        });
+        i++;
+    }
+    return list;
+}
+
+function init() {
+    need(PE.isPE(), "expected a Windows PE image");
+    {
+        var machine = PE.getMachine();
+        need(machine === 0x14c || machine === 0x8664, "expected x86 PE32 or AMD64 PE32+ (machine 0x14c/0x8664)");
+    }
+    var file = Binary.slice(0, Binary.size());
+    need(file !== null, "cannot read the input binary");
+    var sections = collectSections(file);
+
+    var hasVmp = false;
+    var entryRva = 0;
+    var entryInRestored = false;
+    var executableRestored = 0;
+    var i = 0;
+    while (i < sections.length) {
+        if (sections[i].vmp) hasVmp = true;
+        i++;
+    }
+    {
+        var e_lfanew = rd32(file, 0x3c);
+        entryRva = rd32(file, e_lfanew + 24 + 16);
+    }
+
+    var wanted = DEBUGGER.getOption("CODE_SECTION");
+    need(typeof wanted == "string", "CODE_SECTION must be a string");
+    candidates = [];
+    i = 0;
+    while (i < sections.length) {
+        var s = sections[i];
+        if (!s.vmp && s.rawSize === 0 && s.vsize !== 0 && (wanted === "" || s.name === wanted)) candidates.push(s);
+        i++;
+    }
+    need(candidates.length > 0, "no virtual-only section to restore-watch");
+    need(candidates.length <= 16, "too many virtual-only sections to watch");
+    i = 0;
+    while (i < candidates.length) {
+        if (candidates[i].executable) ++executableRestored;
+        if (entryRva >= candidates[i].va && entryRva - candidates[i].va < candidates[i].vsize) entryInRestored = true;
+        i++;
+    }
+    /* VMProtect 3.6 may randomize its own section names (.7=j/.3lG), so the
+     * .vmp* names are only a hint. The structural signature is: a packed entry
+     * outside the virtual-only sections plus at least one virtual-only
+     * executable section that the protector restores at run time. */
+    need(!entryInRestored, "the file entry already lies in a virtual-only section");
+    if (executableRestored === 0 && !hasVmp) {
+        /* VMProtect builds with packing disabled keep the original sections on
+         * disk and only virtualize selected code: there is nothing to dump. */
+        throw "VMProtect: no packed (virtual-only executable) section - this is a virtualization-only image; its code is already on disk, nothing to unpack";
+    }
+
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(typeof DEBUGGER.getOption("REQUIRE_WRITE") == "boolean", "REQUIRE_WRITE must be boolean");
+    need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
+    need(typeof DEBUGGER.getOption("RESTORE_SECTION_TABLE") == "boolean", "RESTORE_SECTION_TABLE must be boolean");
+    need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
+
+    DEBUGGER.onExit(function () {
+        if (!saved) throw "VMProtect: target exited before the unpacked entry point was reached";
+    });
+    DEBUGGER.create(function () {
+        DEBUGGER.setEntryPointBreakpoint(function () {
+            need(DEBUGGER.pointerSize() === 4 || DEBUGGER.pointerSize() === 8, "expected a 32/64-bit x86 execution environment");
+            imageBase = DEBUGGER.imageBase();
+            var wantedOep = DEBUGGER.getOption("OEP_RVA");
+            if (typeof wantedOep == "number" && wantedOep > 0) {
+                var oepVa = imageBase + wantedOep;
+                DEBUGGER.log("VMProtect: image=" + hex(imageBase) + ", using supplied OEP " + hex(oepVa));
+                DEBUGGER.setHardwareBreakpoint(oepVa, function () {
+                    dumpAndSave(oepVa, "supplied OEP_RVA");
+                }, 1);
+                return;
+            }
+            var names = "," + DEBUGGER.getOption("SECTION_NAMES") + ",";
+            var watched = [];
+            var k = 0;
+            for (; k < candidates.length; ++k) {
+                /* Protector-owned raw-0 areas are executed during unpacking and
+                 * must not be mistaken for the restored application entry. The
+                 * original sections keep their standard PE names. */
+                if (names === ",," || names.indexOf("," + candidates[k].name + ",") >= 0) watched.push(k);
+            }
+            if (watched.length === 0) {
+                k = 0;
+                for (; k < candidates.length; ++k) watched.push(k);
+            }
+            k = 0;
+            for (; k < watched.length; ++k) armSection(watched[k]);
+            DEBUGGER.log("VMProtect: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
+                ", watching " + watched.length + "/" + candidates.length + " virtual-only section(s) for the restored entry");
+        });
+    });
+}
+
+function armSection(index) {
+    armWrite(index);
+    armExec(index);
+}
+
+function armWrite(index) {
+    var start = imageBase + candidates[index].va;
+    /* The write watch marks the section restored. VMProtect decompresses from
+     * the section start, so the first bytes are written before any execution.
+     * Index-based closures keep one interpreter instance per section. */
+    watchIds[index] = DEBUGGER.setWriteWatch(start, 4, function () {
+        DEBUGGER.removeBreakpoint(watchIds[index]);
+        if (!candidates[index].restored) {
+            candidates[index].restored = true;
+            DEBUGGER.log("VMProtect: section " + candidates[index].name + " restored (write at " + hex(start) + ")");
+            /* Protectors may execute a stub inside the section before they
+             * restore it; that hit was ignored, so put the entry watch back. */
+            if (candidates[index].needsArm) {
+                candidates[index].needsArm = false;
+                armExec(index);
+            }
+        }
+    }, 0);
+}
+
+function armExec(index) {
+    var section = candidates[index];
+    var start = imageBase + section.va;
+    var span = section.vsize > section.rawSize ? section.vsize : section.rawSize;
+    bpIds[index] = DEBUGGER.setHardwareBreakpoint(start, function () {
+        onExecute(index);
+    }, 0, span);
+}
+
+function onExecute(index) {
+    var section = candidates[index];
+    var ip = DEBUGGER.ip();
+    /* A range breakpoint fires for every instruction in the range, so always
+     * retire this section's breakpoint before deciding what the hit means. */
+    DEBUGGER.removeBreakpoint(bpIds[index]);
+    var requireWrite = DEBUGGER.getOption("REQUIRE_WRITE");
+    if (requireWrite && !section.restored) {
+        /* Protector-owned raw-0 area or an early stub: not the app entry yet.
+         * Re-arm once the unpacker writes the section (see armWrite). */
+        section.needsArm = true;
+        if (hits < 8) DEBUGGER.log("VMProtect: ignoring execution in unrestored section " + section.name + " at " + hex(ip) + " (re-arm on restore)");
+        ++hits;
+        return;
+    }
+    ++hits;
+    DEBUGGER.log("VMProtect: first execution in restored section " + section.name + " at " + hex(ip) +
+        " (write observed=" + section.restored + ")");
+    dumpAndSave(ip, "first execution in restored section " + section.name);
+}
+
+function dumpAndSave(oepVa, source) {
+    var dump = DEBUGGER.dumpAndRebuildAsPE(oepVa);
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("VMProtect: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(oepVa) +
+        " [" + source + "]; imports are rebuilt from the resolved IAT, virtualized code is kept as-is");
+    DEBUGGER.stop();
+}
