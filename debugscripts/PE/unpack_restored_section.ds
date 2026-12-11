@@ -36,6 +36,8 @@ var watchIds = [];
 var hits = 0;
 var firstWritten = null;
 var requireWrite = true;
+var headerWatch = 0;
+var headerEntryBp = 0;
 
 function getScriptInfo() {
     return { name: "Restored-section protector unpack (PE32/PE32+)", version: "1.0.0" };
@@ -144,7 +146,7 @@ function init() {
 
     DEBUGGER.onExit(function () {
         if (saved) return;
-        if (DEBUGGER.getOption("POST_MORTEM") && firstWritten !== null) {
+        if (DEBUGGER.getOption("POST_MORTEM") && firstWritten !== null && entryBytesSane(firstWritten.va)) {
             var dump = null;
             try { dump = DEBUGGER.dumpAndRebuildAsPE(firstWritten.va); } catch (e) { dump = null; }
             need(dump !== null, "dumpAndRebuildAsPE returned null");
@@ -179,10 +181,37 @@ function init() {
                 for (k = 0; k < candidates.length; ++k) watched.push(k);
             }
             for (k = 0; k < watched.length; ++k) armSection(watched[k]);
+            armHeaderWatch();
             DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
                 ", watching " + watched.length + "/" + candidates.length + " virtual-only section(s)");
         });
     });
+}
+
+/* Protectors that restore the original PE header give us the real entry in
+ * AddressOfEntryPoint. Watch that field and dump when it is hit. */
+function armHeaderWatch() {
+    var nt = 0;
+    try { nt = DEBUGGER.readU32(imageBase + 0x3c); } catch (e) { nt = 0; }
+    if (nt === 0 || nt >= 0x1000) return;
+    var field = imageBase + nt + 24 + 16;
+    try {
+        headerWatch = DEBUGGER.setWriteWatch(field, 4, function () {
+            var entryRva = DEBUGGER.readU32(field);
+            if (entryRva === 0 || entryRva >= (imageSize || 0x40000000)) return;
+            var va = imageBase + entryRva;
+            if (headerEntryBp) return;
+            headerEntryBp = DEBUGGER.setHardwareBreakpoint(va, function () {
+                var ip = DEBUGGER.ip();
+                DEBUGGER.removeBreakpoint(headerEntryBp);
+                headerEntryBp = 0;
+                DEBUGGER.log("Unpack: restored header entry " + hex(ip));
+                dumpAndSave(ip, "restored PE header entry");
+            }, 1);
+        }, 0);
+    } catch (e) {
+        DEBUGGER.log("Unpack: header watch unavailable: " + e);
+    }
 }
 
 function armSection(index) {
@@ -216,16 +245,35 @@ function armExec(index) {
     }, 0, span);
 }
 
+function entryBytesSane(address) {
+    var nz = 0, i = 0;
+    for (; i < 8; ++i) {
+        if (DEBUGGER.readU8(address + i) !== 0) nz++;
+    }
+    return nz >= 4;
+}
+
 function onExecute(index) {
     var section = candidates[index];
     var ip = DEBUGGER.ip();
-    DEBUGGER.removeBreakpoint(bpIds[index]);
     if (requireWrite && !section.restored) {
+        DEBUGGER.removeBreakpoint(bpIds[index]);
         section.needsArm = true;
         if (hits < 8) DEBUGGER.log("Unpack: ignoring execution in unrestored section " + section.name + " at " + hex(ip));
         ++hits;
         return;
     }
+    /* A restored section can still begin with the protector's faulting stub
+     * (ASProtect executes zero bytes at the section start right after the
+     * first write). Keep the range breakpoint armed and wait for real code. */
+    if (!entryBytesSane(ip)) {
+        section.bad = (section.bad || 0) + 1;
+        if (section.bad < 8) DEBUGGER.log("Unpack: ignoring zero/stub entry in " + section.name + " at " + hex(ip));
+        ++hits;
+        if (section.bad > 65536) DEBUGGER.removeBreakpoint(bpIds[index]);
+        return;
+    }
+    DEBUGGER.removeBreakpoint(bpIds[index]);
     ++hits;
     DEBUGGER.log("Unpack: first execution in restored section " + section.name + " at " + hex(ip) +
         " (write observed=" + section.restored + ")");

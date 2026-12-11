@@ -82,6 +82,26 @@ function imageCovers(base, address) {
     }
 }
 
+/* A real entry contains code. Zero pages are the protector's faulting
+ * restore stubs (ASProtect executes zeros at the section start right after a
+ * 4-byte write); they must not be dumped as the OEP. */
+function entryBytesSane(address) {
+    var nz = 0, i = 0;
+    for (; i < 8; ++i) {
+        if (DEBUGGER.readU8(address + i) !== 0) nz++;
+    }
+    return nz >= 4;
+}
+
+function entryInSection(address) {
+    var rva = address - imageBase;
+    var i = 0;
+    for (; i < allSections.length; ++i) {
+        if (rva >= allSections[i].start && rva < allSections[i].end) return true;
+    }
+    return false;
+}
+
 function plausibleEntry(address) {
     if (imageBase && imageSize && address - imageBase < imageSize) return true;
     var relocated = imageBaseBelow(address);
@@ -97,6 +117,8 @@ function skipped(address) {
 }
 
 /* Section table of the input file: locate the packed entry section. */
+var allSections = [];
+
 function findEntrySection(file) {
     var e_lfanew = file.read(0x3c, 4);
     var nsect = file.read(e_lfanew + 6, 2) & 0xffff;
@@ -105,15 +127,18 @@ function findEntrySection(file) {
     var entry = file.read(opt + 16, 4) >>> 0;
     var table = opt + optSize;
     var i = 0;
+    allSections = [];
+    var entrySection = null;
     for (; i < nsect && i < 96; ++i) {
         var row = table + i * 40;
         var vsize = file.read(row + 8, 4) >>> 0;
         var va = file.read(row + 12, 4) >>> 0;
         var rawSize = file.read(row + 16, 4) >>> 0;
         var span = vsize > rawSize ? vsize : rawSize;
-        if (entry >= va && entry - va < span) return { start: va, end: va + span };
+        if (span) allSections.push({ start: va, end: va + span });
+        if (entry >= va && entry - va < span && entrySection === null) entrySection = { start: va, end: va + span };
     }
-    return null;
+    return entrySection;
 }
 
 function init() {
@@ -183,9 +208,12 @@ function armWritten() {
             if (resetOnIgnore) armWritten();
             return;
         }
-        if (!plausibleEntry(ip)) {
-            if (hits < 8) DEBUGGER.log("Unpack: ignoring execution in a raw heap buffer at " + hex(ip));
+        if (!plausibleEntry(ip) || !entryBytesSane(ip) || (ip - imageBase < (imageSize || 0xffffffff) && !entryInSection(ip))) {
+            if (hits < 8) DEBUGGER.log("Unpack: ignoring implausible entry at " + hex(ip) +
+                " (inSection=" + (ip - imageBase < (imageSize || 0xffffffff) ? entryInSection(ip) : "n/a") +
+                ", saneBytes=" + entryBytesSane(ip) + ")");
             ++hits;
+            if (hits > 200000) throw "Unpack: no plausible entry after " + hits + " hits";
             return;
         }
         ++hits;
