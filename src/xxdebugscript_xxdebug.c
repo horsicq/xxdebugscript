@@ -372,7 +372,9 @@ static const xxdebugscript_target_ops debugger_ops = {XXDEBUGSCRIPT_TARGET_ABI,
                                                       debugger_symbol_name,
                                                       debugger_find_signature,
                                                       debugger_status_string,
-                                                      debugger_resolve_symbol};
+                                                      debugger_resolve_symbol,
+                                                      NULL,
+                                                      NULL};
 
 xxdebugscript_status xxdebugscript_target_from_xxdebug(xxdebugscript_target *target, xxdebug *debugger)
 {

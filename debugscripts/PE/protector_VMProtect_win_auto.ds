@@ -37,6 +37,7 @@ var candidates = [];
 var bpIds = [];
 var watchIds = [];
 var hits = 0;
+var firstRestored = null;
 
 function getScriptInfo() {
     return { name: "VMProtect (Windows PE32/PE32+, outer unpack)", version: "1.3.0" };
@@ -45,7 +46,7 @@ function getDescription() {
     return "Watches VMProtect's raw-0 (restored) sections, stops at the first execution inside a section the unpacker wrote, and dumps a rebuilt PE32 without devirtualization.";
 }
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe";OEP_RVA=0;CODE_SECTION="";SECTION_NAMES="CODE,.text,DATA,.data,BSS,.bss,.idata,.rdata,.rsrc,.tls,.reloc,.edata,.pdata,.xdata";REQUIRE_WRITE=true;ADD_RELOCS=true;RESTORE_SECTION_TABLE=false;ADD_OVERLAY=false;';
+    return 'OUTFILE="unpacked.exe";OEP_RVA=0;CODE_SECTION="";SECTION_NAMES="CODE,.text,DATA,.data,BSS,.bss,.idata,.rdata,.rsrc,.tls,.reloc,.edata,.pdata,.xdata";REQUIRE_WRITE=true;POST_MORTEM=false;ADD_RELOCS=true;RESTORE_SECTION_TABLE=false;ADD_OVERLAY=false;';
 }
 
 function need(condition, message) {
@@ -157,9 +158,20 @@ function init() {
     need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
     need(typeof DEBUGGER.getOption("RESTORE_SECTION_TABLE") == "boolean", "RESTORE_SECTION_TABLE must be boolean");
     need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
+    need(typeof DEBUGGER.getOption("POST_MORTEM") == "boolean", "POST_MORTEM must be boolean");
 
     DEBUGGER.onExit(function () {
-        if (!saved) throw "VMProtect: target exited before the unpacked entry point was reached";
+        if (saved) return;
+        if (DEBUGGER.getOption("POST_MORTEM") && firstRestored !== null && entryBytesSane(imageBase + firstRestored.va)) {
+            var dump = null;
+            try { dump = DEBUGGER.dumpAndRebuildAsPE(imageBase + firstRestored.va); } catch (e) { dump = null; }
+            need(dump !== null, "dumpAndRebuildAsPE returned null");
+            need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+            saved = true;
+            DEBUGGER.log("VMProtect: wrote " + OUTFILE + " (post-mortem, restored section " + firstRestored.name + ")");
+            return;
+        }
+        throw "VMProtect: target exited before the unpacked entry point was reached";
     });
     DEBUGGER.create(function () {
         DEBUGGER.setEntryPointBreakpoint(function () {
@@ -209,6 +221,7 @@ function armWrite(index) {
         DEBUGGER.removeBreakpoint(watchIds[index]);
         if (!candidates[index].restored) {
             candidates[index].restored = true;
+            if (firstRestored === null) firstRestored = candidates[index];
             DEBUGGER.log("VMProtect: section " + candidates[index].name + " restored (write at " + hex(start) + ")");
             /* Protectors may execute a stub inside the section before they
              * restore it; that hit was ignored, so put the entry watch back. */
@@ -250,8 +263,32 @@ function onExecute(index) {
     dumpAndSave(ip, "first execution in restored section " + section.name);
 }
 
+function imageBaseBelow(address) {
+    var base = address & ~0xffff;
+    var k = 0;
+    for (; k < 256 && base > 0x10000; ++k, base -= 0x10000) {
+        if (DEBUGGER.readU16(base) !== 0x5a4d) continue;
+        var nt = DEBUGGER.readU32(base + 0x3c);
+        if (nt > 0 && nt < 0x1000 && DEBUGGER.readU32(base + nt) === 0x4550) return base;
+    }
+    return 0;
+}
+function entryBytesSane(address) {
+    var nz = 0, i = 0;
+    for (; i < 8; ++i) if (DEBUGGER.readU8(address + i) !== 0) nz++;
+    return nz >= 4;
+}
+
 function dumpAndSave(oepVa, source) {
-    var dump = DEBUGGER.dumpAndRebuildAsPE(oepVa);
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(oepVa); } catch (e) { dump = null; }
+    if (dump === null) {
+        var relocated = imageBaseBelow(oepVa);
+        if (relocated && relocated !== imageBase) {
+            DEBUGGER.log("VMProtect: image runs at relocated base " + hex(relocated) + ", dumping there");
+            dump = DEBUGGER.dumpAndRebuildAsPE(oepVa, relocated);
+        }
+    }
     need(dump !== null, "dumpAndRebuildAsPE returned null");
     need(dump.save(OUTFILE), "cannot write " + OUTFILE);
     saved = true;

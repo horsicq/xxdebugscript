@@ -141,7 +141,7 @@ typedef struct xxdebugscript_event {
     int stream;
 } xxdebugscript_event;
 
-#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(6)
+#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(7)
 
 /* Synchronous operations on a stopped target. wait_event waits for the next
  * event after launch/resume; resume(step!=0) executes one instruction. Memory
@@ -170,6 +170,14 @@ typedef struct xxdebugscript_target_ops {
      * DLL matching is case insensitive; export names are case sensitive.
      * ABI 6 appends this operation; custom targets must be recompiled. */
     xxdebugscript_status (*resolve_symbol)(void *context, const char *module, const char *name, uint64_t *address);
+    /* ABI 7 appends C-side written-page filtering. When the guest executes an
+     * address inside [start,end) the EXECUTE_WRITTEN breakpoint is suppressed
+     * without crossing into the script engine (self-modifying packer stubs
+     * execute in their own section thousands of times per second). */
+    xxdebugscript_status (*set_execute_written_skip)(void *context, uint64_t start, uint64_t end);
+    /* Clear the recorded written-page set (multi-stage stubs), keeping the
+     * breakpoint armed. */
+    xxdebugscript_status (*reset_written_pages)(void *context);
 } xxdebugscript_target_ops;
 
 /* Common abstract target: no xxdebug or xxemul types in this interface.

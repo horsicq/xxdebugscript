@@ -38,6 +38,9 @@ var hits = 0;
 var lastDump = null;
 var postMortem = false;
 var includeEntry = false;
+var entryPolicy = "hit";
+var deferDump = false;
+var oepCandidate = null;
 var resetOnIgnore = false;
 var imageSize = 0;
 
@@ -48,7 +51,7 @@ function getDescription() {
     return "Runs the packer, stops at the first execution on a page the packer wrote, and dumps a rebuilt PE.";
 }
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe";OEP_RVA=0;SKIP_RVA="";INCLUDE_ENTRY_SECTION=false;RESET_ON_IGNORE=false;POST_MORTEM=false;ADD_RELOCS=true;ADD_OVERLAY=true;';
+    return 'OUTFILE="unpacked.exe";OEP_RVA=0;SKIP_RVA="";ENTRY_POLICY="hit";DEFER_DUMP=false;INCLUDE_ENTRY_SECTION=false;RESET_ON_IGNORE=false;POST_MORTEM=false;MAX_HITS=200000;ADD_RELOCS=true;ADD_OVERLAY=true;';
 }
 function need(condition, message) { if (!condition) throw "Unpack: " + message; }
 
@@ -108,6 +111,15 @@ function plausibleEntry(address) {
     return relocated !== 0 && imageCovers(relocated, address);
 }
 
+function sectionAt(address) {
+    var rva = address - imageBase;
+    var i = 0;
+    for (; i < allSections.length; ++i) {
+        if (rva >= allSections[i].start && rva < allSections[i].end) return allSections[i];
+    }
+    return null;
+}
+
 function skipped(address) {
     var rva = address - imageBase;
     var i = 0;
@@ -153,15 +165,35 @@ function init() {
     need(typeof DEBUGGER.getOption("INCLUDE_ENTRY_SECTION") == "boolean", "INCLUDE_ENTRY_SECTION must be boolean");
     need(typeof DEBUGGER.getOption("RESET_ON_IGNORE") == "boolean", "RESET_ON_IGNORE must be boolean");
     need(typeof DEBUGGER.getOption("POST_MORTEM") == "boolean", "POST_MORTEM must be boolean");
+    need(typeof DEBUGGER.getOption("DEFER_DUMP") == "boolean", "DEFER_DUMP must be boolean");
     need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
     need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
     skipRanges = parseSkip(DEBUGGER.getOption("SKIP_RVA"));
     postMortem = DEBUGGER.getOption("POST_MORTEM");
+    deferDump = DEBUGGER.getOption("DEFER_DUMP");
     includeEntry = DEBUGGER.getOption("INCLUDE_ENTRY_SECTION");
+    entryPolicy = DEBUGGER.getOption("ENTRY_POLICY");
+    if (typeof entryPolicy != "string" ||
+        (entryPolicy != "hit" && entryPolicy != "section-start" &&
+         entryPolicy != "entry-section" && entryPolicy != "entry-section-start" &&
+         entryPolicy != "section-start-hit"))
+        throw "Unpack: ENTRY_POLICY must be hit, section-start, entry-section, entry-section-start or section-start-hit";
     resetOnIgnore = DEBUGGER.getOption("RESET_ON_IGNORE");
+    if (typeof DEBUGGER.getOption("MAX_HITS") != "number") throw "Unpack: MAX_HITS must be a number";
 
     DEBUGGER.onExit(function () {
         if (saved) return;
+        /* Deferred mode keeps running after the OEP so lazily resolved IAT
+         * slots are filled before the image is captured. */
+        if (oepCandidate !== null) {
+            var deferred = null;
+            try { deferred = DEBUGGER.dumpAndRebuildAsPE(oepCandidate); } catch (e) { deferred = null; }
+            need(deferred !== null, "dumpAndRebuildAsPE returned null (deferred)");
+            need(deferred.save(OUTFILE), "cannot write " + OUTFILE);
+            saved = true;
+            DEBUGGER.log("Unpack: wrote " + OUTFILE + " (" + deferred.size() + " bytes), entry=" + hex(oepCandidate) + " [deferred exit dump]");
+            return;
+        }
         if (postMortem && lastDump !== null) {
             need(lastDump.save(OUTFILE), "cannot write " + OUTFILE);
             saved = true;
@@ -191,40 +223,86 @@ function init() {
 
 function armWritten() {
     if (writtenBp) DEBUGGER.removeBreakpoint(writtenBp);
+    /* Arm first: the adapter clears its skip list together with the written
+     * page set when the EXECUTE_WRITTEN breakpoint is (re)armed. */
     writtenBp = DEBUGGER.setWrittenExecBreakpoint(function () {
         var ip = DEBUGGER.ip();
-        if (!includeEntry && entrySection !== null) {
+        var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start";
+        if (!includeEntry && !wantEntry && entrySection !== null) {
             var rva = ip - imageBase;
             if (rva >= entrySection.start && rva < entrySection.end) {
                 if (hits < 8) DEBUGGER.log("Unpack: ignoring packer-stub execution at " + hex(ip) + " (entry section)");
                 ++hits;
-                if (resetOnIgnore) armWritten();
+                if (resetOnIgnore) { DEBUGGER.resetWrittenPages(); }
                 return;
             }
         }
+        var hitSection = sectionAt(ip);
+        if ((entryPolicy == "entry-section" || entryPolicy == "entry-section-start") &&
+            (entrySection === null || hitSection === null ||
+             hitSection.start != entrySection.start || hitSection.end != entrySection.end)) {
+            if (hits < 8) DEBUGGER.log("Unpack: ignoring written-page execution at " + hex(ip) + " (outside entry section)");
+            ++hits;
+            if (resetOnIgnore) { DEBUGGER.resetWrittenPages(); }
+            return;
+        }
+        /* section-start-hit: a relocated stage usually runs in the middle of
+         * the section before jumping to the restored entry at its start; wait
+         * for that exact hit instead of dumping the stage. */
+        if (entryPolicy == "section-start-hit" &&
+            (hitSection === null || ip - imageBase != hitSection.start)) {
+            if (hits < 8) DEBUGGER.log("Unpack: ignoring stage execution at " + hex(ip) + " (not a section start)");
+            ++hits;
+            if (resetOnIgnore) { DEBUGGER.resetWrittenPages(); }
+            return;
+        }
+        var dumpTarget = ip;
+        if ((entryPolicy == "section-start" || entryPolicy == "entry-section-start") && hitSection !== null)
+            dumpTarget = imageBase + hitSection.start;
+        if (dumpTarget != ip && !entryBytesSane(dumpTarget)) dumpTarget = ip;
         if (skipped(ip)) {
             if (hits < 8) DEBUGGER.log("Unpack: ignoring written-page execution at " + hex(ip) + " (SKIP_RVA)");
             ++hits;
             if (resetOnIgnore) armWritten();
             return;
         }
-        if (!plausibleEntry(ip) || !entryBytesSane(ip) || (ip - imageBase < (imageSize || 0xffffffff) && !entryInSection(ip))) {
-            if (hits < 8) DEBUGGER.log("Unpack: ignoring implausible entry at " + hex(ip) +
-                " (inSection=" + (ip - imageBase < (imageSize || 0xffffffff) ? entryInSection(ip) : "n/a") +
-                ", saneBytes=" + entryBytesSane(ip) + ")");
+        if (!plausibleEntry(dumpTarget) || !entryBytesSane(dumpTarget) || (dumpTarget - imageBase < (imageSize || 0xffffffff) && !entryInSection(dumpTarget))) {
+            if (hits < 8) DEBUGGER.log("Unpack: ignoring implausible entry at " + hex(dumpTarget) +
+                " (inSection=" + (dumpTarget - imageBase < (imageSize || 0xffffffff) ? entryInSection(dumpTarget) : "n/a") +
+                ", saneBytes=" + entryBytesSane(dumpTarget) + ")");
             ++hits;
-            if (hits > 200000) throw "Unpack: no plausible entry after " + hits + " hits";
+            var maxHits = DEBUGGER.getOption("MAX_HITS");
+            if (typeof maxHits != "number" || maxHits <= 0) maxHits = 200000;
+            if (hits > maxHits) throw "Unpack: no plausible entry after " + hits + " hits";
             return;
         }
         ++hits;
-        DEBUGGER.log("Unpack: first written-page execution at " + hex(ip));
+        if (deferDump) {
+            if (oepCandidate === null) {
+                oepCandidate = dumpTarget;
+                DEBUGGER.log("Unpack: OEP candidate " + hex(dumpTarget) + " (deferred dump at exit)");
+            }
+            return;
+        }
+        DEBUGGER.log("Unpack: first written-page execution at " + hex(ip) +
+            (dumpTarget != ip ? " (section start " + hex(dumpTarget) + ")" : ""));
         if (postMortem) {
             /* Keep a dump for the exit handler in case this stage turns out to
              * be a stub: the image is only readable now. */
-            lastDump = DEBUGGER.dumpAndRebuildAsPE(ip);
+            lastDump = DEBUGGER.dumpAndRebuildAsPE(dumpTarget);
         }
-        dumpAndSave(ip, "first written-page execution");
+        dumpAndSave(dumpTarget, "first written-page execution");
     }, 0);
+    /* Filter the packer's own section (and explicit SKIP_RVA ranges) in C so
+     * self-modifying stubs do not cross into the script engine per hit. */
+    var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start";
+    if (!includeEntry && !wantEntry && entrySection !== null && imageBase) {
+        DEBUGGER.setWrittenExecSkip(imageBase + entrySection.start, imageBase + entrySection.end);
+    }
+    var si = 0;
+    for (; si < skipRanges.length; ++si) {
+        if (imageBase) DEBUGGER.setWrittenExecSkip(imageBase + skipRanges[si].start, imageBase + skipRanges[si].end);
+    }
 }
 
 /* Packers such as !EP relocate the decompressed image and run it at a new

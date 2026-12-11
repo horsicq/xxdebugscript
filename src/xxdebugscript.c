@@ -1120,6 +1120,19 @@ typedef struct {
 /* Each recognized pointer may start a separate descriptor run. The import
  * budget therefore also bounds the number of runs, even when just two DLLs
  * alternate or the same IAT appears in several separate mapped arrays. */
+/* True when an address is already covered by a collected IAT run. Discovery
+ * must not re-add those slots when a restored directory supplied them. */
+static int reb_address_in_run(const RebMod *mods, int mod_count, uint32_t address, uint32_t stride)
+{
+    int m;
+    for (m = 0; m < mod_count; ++m) {
+        uint64_t start = mods[m].iat_rva;
+        uint64_t end = start + (uint64_t)(mods[m].count > 0 ? mods[m].count : 0) * stride;
+        if (address >= start && address < end) return 1;
+    }
+    return 0;
+}
+
 static int grow_import_runs(RebMod **runs, size_t *capacity, size_t needed)
 {
     size_t next;
@@ -1687,12 +1700,25 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
             }
             }
         }
-        if (!live_imports) {
-        /* Legacy pointer discovery is retained when no explicit list is supplied. */
+        {
+        /* Pointer discovery runs even when a restored directory supplied
+         * imports: old packers restore a stub directory with two functions
+         * while the application IAT (holding live thunk addresses) sits
+         * elsewhere in the same section. Slots already covered by a
+         * collected run are skipped to avoid duplicates. */
         uint32_t a = salign;
         int in_run = 0;
         while ((size_t)a + pstride <= img_size) {
-            uint64_t v = is64 ? ((uint64_t)rd32(img + a) | ((uint64_t)rd32(img + a + 4) << 32)) : rd32(img + a);
+            uint64_t v;
+            if (reb_address_in_run(mods, mod_count, a, pstride)) {
+                if (in_run) {
+                    ++mod_count;
+                    in_run = 0;
+                }
+                a += pstride;
+                continue;
+            }
+            v = is64 ? ((uint64_t)rd32(img + a) | ((uint64_t)rd32(img + a + 4) << 32)) : rd32(img + a);
             char exact_symbol[sizeof(mods[0].module) + sizeof(funcs[0].name)];
             const char *n =
                 v ? pe_import_symbol(s, v, is64, rd16(hdr + nt + 4) == 0x14c || rd16(hdr + nt + 4) == 0x8664, exact_symbol, sizeof(exact_symbol), NULL) : NULL;
@@ -3370,6 +3396,30 @@ static JSVal dbg_set_bp(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     (void)self;
     return set_bp(S(u), XXDEBUGSCRIPT_BP_SOFTWARE, arg_u64(c, argc, argv, 0), 1, 0, argc > 1 ? argv[1] : js_undefined(), arg_int(c, argc, argv, 2, 0));
 }
+static JSVal dbg_set_written_skip(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebug_script *s = S(u);
+    uint64_t start, size;
+    (void)self;
+    start = arg_u64(c, argc, argv, 0);
+    size = arg_u64(c, argc, argv, 1);
+    if (s->target.ops->set_execute_written_skip != NULL)
+        (void)s->target.ops->set_execute_written_skip(s->target.context, start, size > start ? size : start);
+    return js_undefined();
+}
+
+static JSVal dbg_reset_written_pages(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebug_script *s = S(u);
+    (void)c;
+    (void)self;
+    (void)argc;
+    (void)argv;
+    if (s->target.ops->reset_written_pages != NULL)
+        (void)s->target.ops->reset_written_pages(s->target.context);
+    return js_undefined();
+}
+
 static JSVal dbg_set_written_exec(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     (void)self;
@@ -4097,6 +4147,8 @@ static void install_debugger_methods(xxdebug_script *s, JSVal dbg)
     js_def_method(c, dbg, "hookApi", dbg_hook_api, 4, u);
     js_def_method(c, dbg, "setBreakpointOnce", dbg_set_bp_once, 2, u);
     js_def_method(c, dbg, "setWrittenExecBreakpoint", dbg_set_written_exec, 2, u);
+    js_def_method(c, dbg, "setWrittenExecSkip", dbg_set_written_skip, 2, u);
+    js_def_method(c, dbg, "resetWrittenPages", dbg_reset_written_pages, 0, u);
     js_def_method(c, dbg, "setHardwareBreakpoint", dbg_set_hw, 3, u);
     js_def_method(c, dbg, "setWriteWatch", dbg_write_watch, 4, u);
     js_def_method(c, dbg, "setAccessWatch", dbg_access_watch, 4, u);

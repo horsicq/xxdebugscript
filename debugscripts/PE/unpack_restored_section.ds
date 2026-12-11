@@ -46,7 +46,7 @@ function getDescription() {
     return "Watches virtual-only sections restored at run time, stops at the first execution inside a written one, and dumps a rebuilt PE.";
 }
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe";OEP_RVA=0;CODE_SECTION="";SECTION_NAMES="CODE,.text,DATA,.data,BSS,.bss,.idata,.rdata,.rsrc,.tls,.reloc,.edata,.pdata,.xdata,.crt,.itext";REQUIRE_WRITE=true;POST_MORTEM=true;ADD_RELOCS=true;RESTORE_SECTION_TABLE=false;ADD_OVERLAY=true;';
+    return 'OUTFILE="unpacked.exe";OEP_RVA=0;CODE_SECTION="";SECTION_NAMES="CODE,.text,DATA,.data,BSS,.bss,.idata,.rdata,.rsrc,.tls,.reloc,.edata,.pdata,.xdata,.crt,.itext";REQUIRE_WRITE=true;POST_MORTEM=true;MAX_BAD=65536;ADD_RELOCS=true;RESTORE_SECTION_TABLE=false;ADD_OVERLAY=true;';
 }
 
 function need(condition, message) {
@@ -149,6 +149,10 @@ function init() {
         if (DEBUGGER.getOption("POST_MORTEM") && firstWritten !== null && entryBytesSane(firstWritten.va)) {
             var dump = null;
             try { dump = DEBUGGER.dumpAndRebuildAsPE(firstWritten.va); } catch (e) { dump = null; }
+            if (dump === null) {
+                var relocated = imageBaseBelow(firstWritten.va);
+                if (relocated && relocated !== imageBase) dump = DEBUGGER.dumpAndRebuildAsPE(firstWritten.va, relocated);
+            }
             need(dump !== null, "dumpAndRebuildAsPE returned null");
             need(dump.save(OUTFILE), "cannot write " + OUTFILE);
             saved = true;
@@ -270,7 +274,9 @@ function onExecute(index) {
         section.bad = (section.bad || 0) + 1;
         if (section.bad < 8) DEBUGGER.log("Unpack: ignoring zero/stub entry in " + section.name + " at " + hex(ip));
         ++hits;
-        if (section.bad > 65536) DEBUGGER.removeBreakpoint(bpIds[index]);
+        var maxBad = DEBUGGER.getOption("MAX_BAD");
+        if (typeof maxBad != "number" || maxBad <= 0) maxBad = 65536;
+        if (section.bad > maxBad) DEBUGGER.removeBreakpoint(bpIds[index]);
         return;
     }
     DEBUGGER.removeBreakpoint(bpIds[index]);

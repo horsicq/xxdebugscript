@@ -13,10 +13,11 @@ var imageSize = 0;
 var sections = [];
 var entrySection = null;
 var hits = 0;
+var skipCalls = 0;
 
 function getScriptInfo() { return { name: "API-caller unpack (PE32/PE32+)", version: "1.0.0" }; }
 function getDescription() { return "Stops at the first API call made from image code outside the packed entry section, then dumps."; }
-function getDefaultOptions() { return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=true;'; }
+function getDefaultOptions() { return 'OUTFILE="unpacked.exe";MAX_HITS=8;SKIP_CALLS=0;ADD_RELOCS=true;ADD_OVERLAY=true;'; }
 function need(c, m) { if (!c) throw "Unpack: " + m; }
 
 function parseSections(file) {
@@ -45,14 +46,58 @@ function saneEntry(address) {
     for (; i < 8; ++i) { if (DEBUGGER.readU8(address + i) !== 0) nz++; }
     return nz >= 4;
 }
+/* Walk back to a classic function prologue so the dump entry is a real
+ * function boundary, not the instruction after a call. */
+function functionStart(address) {
+    var limit = address - 0x100;
+    if (limit < imageBase) limit = imageBase;
+    var i = address - 1;
+    for (; i >= limit; --i) {
+        var b = DEBUGGER.readU8(i);
+        if (b === 0x55 && DEBUGGER.readU8(i + 1) === 0x8b && DEBUGGER.readU8(i + 2) === 0xec) return i;
+        if (b === 0x55 && DEBUGGER.readU8(i + 1) === 0x89 && DEBUGGER.readU8(i + 2) === 0xe5) return i;
+        if (b === 0x48 && DEBUGGER.readU8(i + 1) === 0x83 && DEBUGGER.readU8(i + 2) === 0xec) return i;
+        if (b === 0x48 && DEBUGGER.readU8(i + 1) === 0x89 && DEBUGGER.readU8(i + 2) === 0x5c) return i;
+    }
+    return address;
+}
+
+var hookNames = ["kernel32.dll!VirtualAlloc", "kernel32.dll!VirtualProtect", "kernel32.dll!GetProcAddress",
+                 "kernel32.dll!LoadLibraryA", "kernel32.dll!LoadLibraryW", "kernel32.dll!GetModuleHandleA",
+                 "kernel32.dll!GetModuleHandleW", "kernel32.dll!HeapAlloc", "kernel32.dll!CreateFileA",
+                 "kernel32.dll!CreateFileW", "user32.dll!MessageBoxA", "user32.dll!MessageBoxW"];
+var hooked = {};
+
+/* Modules load lazily: a hook for user32 cannot be set at the packed entry
+ * point. Retry every pending hook after each observed API call. */
+function hookApis() {
+    var i = 0;
+    for (; i < hookNames.length; ++i) {
+        if (hooked[hookNames[i]]) continue;
+        try { DEBUGGER.setApiBreakpoint(hookNames[i], onCall, 0); hooked[hookNames[i]] = true; } catch (e) { }
+    }
+}
+
 function onCall() {
+    hookApis();
     if (saved) return;
     var sp = DEBUGGER.pointerSize() === 8 ? DEBUGGER.reg("rsp") : DEBUGGER.reg("esp");
     var ret = DEBUGGER.pointerSize() === 8 ? DEBUGGER.readU64(sp) : DEBUGGER.readU32(sp);
-    if (!inImageCode(ret) || !saneEntry(ret)) return;
+    if (!inImageCode(ret)) return;
+    /* The packer's own GetProcAddress/LoadLibrary loop also calls from image
+     * code; callers that need the final IAT dump after N such calls. */
+    skipCalls = DEBUGGER.getOption("SKIP_CALLS");
+    if (typeof skipCalls != "number" || skipCalls < 0) skipCalls = 0;
+    if (hits < skipCalls) { ++hits; return; }
+    var entry = functionStart(ret);
+    if (!saneEntry(entry)) entry = ret;
+    if (!saneEntry(entry)) return;
+    var max = DEBUGGER.getOption("MAX_HITS");
+    if (typeof max != "number" || max <= 0) max = 8;
     ++hits;
-    DEBUGGER.log("Unpack: API call from image code at " + hex(ret));
-    dumpAndSave(ret, "first API call from image code");
+    if (hits > max) return;
+    DEBUGGER.log("Unpack: API call from image code at " + hex(ret) + ", entry candidate " + hex(entry));
+    dumpAndSave(entry, "first API call from image code");
 }
 function dumpAndSave(oepVa, source) {
     var dump = null;
@@ -72,18 +117,12 @@ function init() {
     need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
     need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
     need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
+    need(typeof DEBUGGER.getOption("SKIP_CALLS") == "number", "SKIP_CALLS must be a number");
     DEBUGGER.onExit(function () { if (!saved) throw "Unpack: target exited before the unpacked entry point was reached"; });
     DEBUGGER.create(function () {
         DEBUGGER.setEntryPointBreakpoint(function () {
             imageBase = DEBUGGER.imageBase();
-            var names = ["kernel32.dll!VirtualAlloc", "kernel32.dll!VirtualProtect", "kernel32.dll!GetProcAddress",
-                         "kernel32.dll!LoadLibraryA", "kernel32.dll!LoadLibraryW", "kernel32.dll!GetModuleHandleA",
-                         "kernel32.dll!GetModuleHandleW", "kernel32.dll!HeapAlloc", "kernel32.dll!CreateFileA",
-                         "kernel32.dll!CreateFileW", "user32.dll!MessageBoxA", "user32.dll!MessageBoxW"];
-            var i = 0;
-            for (; i < names.length; ++i) {
-                try { DEBUGGER.setApiBreakpoint(names[i], onCall, 0); } catch (e) { }
-            }
+            hookApis();
             DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) + ", watching API callers");
         });
     });
