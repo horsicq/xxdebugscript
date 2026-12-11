@@ -1660,6 +1660,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                         isalpha((unsigned char)module[module_length - 3u])) {
                         uint32_t ilt = oft ? oft : ft, slot = 0u;
                         RebMod *run = NULL;
+                        int loader_stub = 1;
                         while (slot < 4096u) {
                             uint32_t thunk_rva = ilt + slot * pstride, slot_rva = ft + slot * pstride;
                             uint64_t value;
@@ -1692,23 +1693,30 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                                 memcpy(function->name, function_name, function_length + 1u);
                             }
                             function->is_crt = name_is_crt(function->name);
+                            if (strcmp(function->name, "LoadLibraryA") && strcmp(function->name, "LoadLibraryW") &&
+                                strcmp(function->name, "GetProcAddress") && strcmp(function->name, "GetModuleHandleA") &&
+                                strcmp(function->name, "GetModuleHandleW") && strcmp(function->name, "VirtualAlloc") &&
+                                strcmp(function->name, "VirtualProtect"))
+                                loader_stub = 0;
                             ++func_count;
                             ++run->count;
                             ++slot;
                         }
-                        if (run != NULL) live_imports = 1;
+                        if (run != NULL) live_imports = loader_stub ? 2 : 1;
                     }
                 }
                 descriptor += 20u;
             }
             }
         }
-        {
-        /* Pointer discovery runs even when a restored directory supplied
-         * imports: old packers restore a stub directory with two functions
-         * while the application IAT (holding live thunk addresses) sits
-         * elsewhere in the same section. Slots already covered by a
-         * collected run are skipped to avoid duplicates. */
+        /* A restored directory with a real application import list is
+         * authoritative. Old packers (FSG, ASPack, Petite, PECompact 1.1x)
+         * restore only a 0-2 function stub table while the application IAT
+         * sits elsewhere in the same section, so discovery still runs for
+         * that shape. */
+        /* live_imports == 2 means the restored table only loads DLLs (the
+         * packer's own loader); the application IAT is elsewhere. */
+        if (live_imports != 1) {
         uint32_t a = salign;
         int in_run = 0;
         while ((size_t)a + pstride <= img_size) {
