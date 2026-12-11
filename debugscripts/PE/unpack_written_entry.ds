@@ -180,8 +180,9 @@ function init() {
     if (typeof entryPolicy != "string" ||
         (entryPolicy != "hit" && entryPolicy != "section-start" &&
          entryPolicy != "entry-section" && entryPolicy != "entry-section-start" &&
-         entryPolicy != "section-start-hit" && entryPolicy != "page-start"))
-        throw "Unpack: ENTRY_POLICY must be hit, section-start, entry-section, entry-section-start, section-start-hit or page-start";
+         entryPolicy != "section-start-hit" && entryPolicy != "page-start" &&
+         entryPolicy != "prologue"))
+        throw "Unpack: ENTRY_POLICY must be hit, section-start, entry-section, entry-section-start, section-start-hit, page-start or prologue";
     resetOnIgnore = DEBUGGER.getOption("RESET_ON_IGNORE");
     if (typeof DEBUGGER.getOption("MAX_HITS") != "number") throw "Unpack: MAX_HITS must be a number";
 
@@ -197,6 +198,14 @@ function init() {
             saved = true;
             DEBUGGER.log("Unpack: wrote " + OUTFILE + " (" + deferred.size() + " bytes), entry=" + hex(oepCandidate) + " [deferred exit dump]");
             return;
+        }
+        if (entryPolicy == "prologue") {
+            var prologueEntry = scanPrologue();
+            if (prologueEntry !== 0) {
+                DEBUGGER.log("Unpack: prologue scan found " + hex(prologueEntry));
+                dumpAndSave(prologueEntry, "lowest function prologue");
+                return;
+            }
         }
         if (postMortem && lastDump !== null) {
             need(lastDump.save(OUTFILE), "cannot write " + OUTFILE);
@@ -260,13 +269,39 @@ function armHeaderWatch() {
     }
 }
 
+/* Scan executable-looking section bytes for a classic function prologue.
+ * Self-decoding packers (BIP 0.1) finish their loop by calling the real app
+ * function; the app start is the first prologue in the decoded image. */
+function scanPrologue() {
+    var limit = 0x10000;
+    var i = 0;
+    for (; i < allSections.length; ++i) {
+        var start = allSections[i].start;
+        var end = allSections[i].end;
+        if (end - start > limit) end = start + limit;
+        var rva = start;
+        for (; rva + 3 < end; ++rva) {
+            var address = imageBase + rva;
+            var b0 = DEBUGGER.readU8(address);
+            if (b0 != 0x55 && b0 != 0x8b && b0 != 0x6a) continue;
+            var b1 = DEBUGGER.readU8(address + 1);
+            if (b0 == 0x55 && ((b1 == 0x8b && DEBUGGER.readU8(address + 2) == 0xec) ||
+                               (b1 == 0x89 && DEBUGGER.readU8(address + 2) == 0xe5))) {
+                if (rva != packedEntryRva && entryBytesSane(address) && plausibleEntry(address)) return address;
+            }
+            if (b0 == 0x8b && b1 == 0xff && DEBUGGER.readU8(address + 2) == 0x55) return address;
+        }
+    }
+    return 0;
+}
+
 function armWritten() {
     if (writtenBp) DEBUGGER.removeBreakpoint(writtenBp);
     /* Arm first: the adapter clears its skip list together with the written
      * page set when the EXECUTE_WRITTEN breakpoint is (re)armed. */
     writtenBp = DEBUGGER.setWrittenExecBreakpoint(function () {
         var ip = DEBUGGER.ip();
-        var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start";
+        var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start" || entryPolicy == "page-start" || entryPolicy == "prologue";
         if (!includeEntry && !wantEntry && entrySection !== null) {
             var rva = ip - imageBase;
             if (rva >= entrySection.start && rva < entrySection.end) {
@@ -283,6 +318,13 @@ function armWritten() {
             if (hits < 8) DEBUGGER.log("Unpack: ignoring written-page execution at " + hex(ip) + " (outside entry section)");
             ++hits;
             if (resetOnIgnore) { DEBUGGER.resetWrittenPages(); }
+            return;
+        }
+        /* prologue: the payload is only decrypted late and its entry is a
+         * function start (55 8B EC). Wait for exit, then scan the decoded
+         * image for the lowest function prologue and dump there. */
+        if (entryPolicy == "prologue") {
+            ++hits;
             return;
         }
         /* page-start: packers run their loader from an unaligned stage and
@@ -343,7 +385,7 @@ function armWritten() {
     }, 0);
     /* Filter the packer's own section (and explicit SKIP_RVA ranges) in C so
      * self-modifying stubs do not cross into the script engine per hit. */
-    var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start";
+    var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start" || entryPolicy == "page-start" || entryPolicy == "prologue";
     if (!includeEntry && !wantEntry && entrySection !== null && imageBase) {
         DEBUGGER.setWrittenExecSkip(imageBase + entrySection.start, imageBase + entrySection.end);
     }
