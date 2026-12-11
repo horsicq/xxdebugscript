@@ -1,0 +1,90 @@
+// Author: hors <horsicq@gmail.com>
+/* Unpacker strategy for protectors that restore code in place and resolve
+ * imports lazily: dump at the first API call whose return address lies in a
+ * non-stub image section. Works without page-write tracking, so it covers
+ * in-place decompressors whose writes happen through API calls.
+ *
+ * Options: OUTFILE, ADD_RELOCS (default true), ADD_OVERLAY (default true).
+ */
+var OUTFILE = "unpacked.exe";
+var saved = false;
+var imageBase = 0;
+var imageSize = 0;
+var sections = [];
+var entrySection = null;
+var hits = 0;
+
+function getScriptInfo() { return { name: "API-caller unpack (PE32/PE32+)", version: "1.0.0" }; }
+function getDescription() { return "Stops at the first API call made from image code outside the packed entry section, then dumps."; }
+function getDefaultOptions() { return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=true;'; }
+function need(c, m) { if (!c) throw "Unpack: " + m; }
+
+function parseSections(file) {
+    var e_lfanew = file.read(0x3c, 4), nsect = file.read(e_lfanew + 6, 2) & 0xffff, optSize = file.read(e_lfanew + 20, 2) & 0xffff;
+    var opt = e_lfanew + 24, entry = file.read(opt + 16, 4) >>> 0, table = opt + optSize, i = 0;
+    imageSize = file.read(opt + 56, 4) >>> 0;
+    sections = [];
+    for (; i < nsect && i < 96; ++i) {
+        var row = table + i * 40, vsize = file.read(row + 8, 4) >>> 0, va = file.read(row + 12, 4) >>> 0, rawSize = file.read(row + 16, 4) >>> 0;
+        var span = vsize > rawSize ? vsize : rawSize;
+        if (!span) continue;
+        sections.push({ start: va, end: va + span });
+        if (entry >= va && entry - va < span) entrySection = { start: va, end: va + span };
+    }
+}
+function inImageCode(address) {
+    var rva = address - imageBase;
+    var i = 0;
+    if (rva < 0 || rva >= imageSize) return false;
+    if (entrySection && rva >= entrySection.start && rva < entrySection.end) return false;
+    for (; i < sections.length; ++i) if (rva >= sections[i].start && rva < sections[i].end) return true;
+    return false;
+}
+function saneEntry(address) {
+    var nz = 0, i = 0;
+    for (; i < 8; ++i) { if (DEBUGGER.readU8(address + i) !== 0) nz++; }
+    return nz >= 4;
+}
+function onCall() {
+    if (saved) return;
+    var sp = DEBUGGER.pointerSize() === 8 ? DEBUGGER.reg("rsp") : DEBUGGER.reg("esp");
+    var ret = DEBUGGER.pointerSize() === 8 ? DEBUGGER.readU64(sp) : DEBUGGER.readU32(sp);
+    if (!inImageCode(ret) || !saneEntry(ret)) return;
+    ++hits;
+    DEBUGGER.log("Unpack: API call from image code at " + hex(ret));
+    dumpAndSave(ret, "first API call from image code");
+}
+function dumpAndSave(oepVa, source) {
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(oepVa); } catch (e) { dump = null; }
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("Unpack: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(oepVa) + " [" + source + "]");
+    DEBUGGER.stop();
+}
+function init() {
+    need(PE.isPE(), "expected a Windows PE image");
+    var file = Binary.slice(0, Binary.size());
+    need(file !== null, "cannot read the input binary");
+    parseSections(file);
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
+    need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
+    DEBUGGER.onExit(function () { if (!saved) throw "Unpack: target exited before the unpacked entry point was reached"; });
+    DEBUGGER.create(function () {
+        DEBUGGER.setEntryPointBreakpoint(function () {
+            imageBase = DEBUGGER.imageBase();
+            var names = ["kernel32.dll!VirtualAlloc", "kernel32.dll!VirtualProtect", "kernel32.dll!GetProcAddress",
+                         "kernel32.dll!LoadLibraryA", "kernel32.dll!LoadLibraryW", "kernel32.dll!GetModuleHandleA",
+                         "kernel32.dll!GetModuleHandleW", "kernel32.dll!HeapAlloc", "kernel32.dll!CreateFileA",
+                         "kernel32.dll!CreateFileW", "user32.dll!MessageBoxA", "user32.dll!MessageBoxW"];
+            var i = 0;
+            for (; i < names.length; ++i) {
+                try { DEBUGGER.setApiBreakpoint(names[i], onCall, 0); } catch (e) { }
+            }
+            DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) + ", watching API callers");
+        });
+    });
+}
