@@ -1513,7 +1513,10 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     opt = nt + 24;
     if (opt > hr || hr - opt < 64u || (rd16(hdr + opt) != 0x10b && rd16(hdr + opt) != 0x20b)) goto failure;
     is64 = rd16(hdr + opt) == 0x20b;
-    if (hr - opt < (is64 ? 160u : 144u) || rd16(hdr + nt + 20) < (is64 ? 160u : 144u)) goto failure;
+    /* kkrunchy trims SizeOfOptionalHeader to 0x88 (the data directories it
+     * keeps). Windows locates the section table from the declared size, so
+     * only require the fixed fields up to NumberOfRvaAndSizes. */
+    if (hr - opt < (is64 ? 160u : 144u) || rd16(hdr + nt + 20) < (is64 ? 0x70u : 0x60u)) goto failure;
     is_wince = !is64 && rd16(hdr + opt + 68) == 9;
     pstride = is64 ? 8u : 4u;
     no_entry = oep == 0u && (rd16(hdr + nt + 22) & 0x2000u) && rd32(hdr + opt + 16) == 0u;

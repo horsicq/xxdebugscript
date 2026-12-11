@@ -62,6 +62,9 @@ typedef struct emul_target {
     int trace_enabled;
     char fault_text[96];
     char symbol[256];
+    /* Tight-loop watchdog: a protector stub that spins forever in one page
+     * without progress must not burn the whole batch timeout. */
+    uint64_t loop_page, loop_steps;
     int written_tracking;
 #define EMUL_WRITTEN_SKIP_MAX 8u
 
@@ -461,6 +464,24 @@ static int try_exec(emul_target *target, xxdebugscript_event *event)
     return 1;
 }
 
+#define EMUL_LOOP_STEPS UINT64_C(200000000)
+
+static int emul_loop_watchdog(emul_target *target, uint64_t address, xxdebugscript_event *event)
+{
+    uint64_t page = address & ~UINT64_C(0xfff);
+    if (page != target->loop_page) {
+        target->loop_page = page;
+        target->loop_steps = 0;
+        return 0;
+    }
+    if (++target->loop_steps < EMUL_LOOP_STEPS) return 0;
+    target->loop_steps = 0;
+    event->kind = XXDEBUGSCRIPT_EVENT_EXCEPTION;
+    event->address = address;
+    event->text = "protector loop (no progress within one page)";
+    return 1;
+}
+
 static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *event)
 {
     emul_target *target = (emul_target *)context;
@@ -489,6 +510,10 @@ static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *
             uint64_t address = current_address(target);
             size_t index;
             int stop = 0;
+            if (emul_loop_watchdog(target, address, event)) {
+                target->phase = EMUL_READY;
+                return XXDEBUGSCRIPT_OK;
+            }
             int skip = target->skip_breakpoint && target->skip_address == address;
             target->skip_breakpoint = 0;
             for (index = 0; !skip && index < target->breakpoint_count; ++index) {
