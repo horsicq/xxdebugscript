@@ -43,6 +43,9 @@ var deferDump = false;
 var oepCandidate = null;
 var resetOnIgnore = false;
 var imageSize = 0;
+var packedEntryRva = 0;
+var headerWatch = 0;
+var headerEntryBp = 0;
 
 function getScriptInfo() {
     return { name: "Generic written-page unpack (PE32/PE32+)", version: "1.1.0" };
@@ -137,6 +140,7 @@ function findEntrySection(file) {
     var optSize = file.read(e_lfanew + 20, 2) & 0xffff;
     var opt = e_lfanew + 24;
     var entry = file.read(opt + 16, 4) >>> 0;
+    packedEntryRva = entry;
     var table = opt + optSize;
     var i = 0;
     allSections = [];
@@ -203,7 +207,8 @@ function init() {
         throw "Unpack: target exited before the unpacked entry point was reached";
     });
     DEBUGGER.create(function () {
-        DEBUGGER.setEntryPointBreakpoint(function () {
+        var armed = 0;
+        function onEntryPoint() {
             imageBase = DEBUGGER.imageBase();
             var supplied = DEBUGGER.getOption("OEP_RVA");
             if (typeof supplied == "number" && supplied > 0) {
@@ -216,9 +221,43 @@ function init() {
             }
             DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
                 "; waiting for execution on a written page");
+            armHeaderWatch();
             armWritten();
-        });
+        }
+        /* Hardware breakpoint: no byte patching at the packed entry. */
+        if (packedEntryRva > 0) {
+            armed = DEBUGGER.setHardwareBreakpoint(DEBUGGER.imageBase() + packedEntryRva, onEntryPoint, 1);
+        } else {
+            DEBUGGER.setEntryPointBreakpoint(onEntryPoint);
+        }
+        if (!armed) DEBUGGER.setEntryPointBreakpoint(onEntryPoint);
     });
+}
+
+/* Petite/BIP and other self-restoring packers rewrite the original PE header
+ * (AddressOfEntryPoint) before transferring control. Watch that field: the
+ * restored entry is authoritative and avoids dumping a decryption stage. */
+function armHeaderWatch() {
+    var nt = 0;
+    try { nt = DEBUGGER.readU32(imageBase + 0x3c); } catch (e) { nt = 0; }
+    if (nt === 0 || nt >= 0x1000) return;
+    var field = imageBase + nt + 24 + 16;
+    try {
+        headerWatch = DEBUGGER.setWriteWatch(field, 4, function () {
+            var entryRva = DEBUGGER.readU32(field);
+            if (entryRva === 0 || entryRva >= (imageSize || 0x40000000)) return;
+            if (headerEntryBp) return;
+            headerEntryBp = DEBUGGER.setHardwareBreakpoint(imageBase + entryRva, function () {
+                var ip = DEBUGGER.ip();
+                if (headerEntryBp) DEBUGGER.removeBreakpoint(headerEntryBp);
+                headerEntryBp = 0;
+                DEBUGGER.log("Unpack: restored header entry " + hex(ip));
+                dumpAndSave(ip, "restored PE header entry");
+            }, 1);
+        }, 0);
+    } catch (e) {
+        DEBUGGER.log("Unpack: header watch unavailable: " + e);
+    }
 }
 
 function armWritten() {

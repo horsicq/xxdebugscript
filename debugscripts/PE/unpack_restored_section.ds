@@ -37,6 +37,7 @@ var hits = 0;
 var firstWritten = null;
 var requireWrite = true;
 var headerWatch = 0;
+var packedEntryRva = 0;
 var headerEntryBp = 0;
 
 function getScriptInfo() {
@@ -113,6 +114,7 @@ function init() {
     var sections = collectSections(file);
     var e_lfanew = rd32(file, 0x3c);
     var entryRva = rd32(file, e_lfanew + 24 + 16);
+    packedEntryRva = entryRva;
 
     var wanted = DEBUGGER.getOption("CODE_SECTION");
     need(typeof wanted == "string", "CODE_SECTION must be a string");
@@ -163,7 +165,7 @@ function init() {
     });
 
     DEBUGGER.create(function () {
-        DEBUGGER.setEntryPointBreakpoint(function () {
+        function onEntryPoint() {
             need(DEBUGGER.pointerSize() === 4 || DEBUGGER.pointerSize() === 8, "expected a 32/64-bit x86 execution environment");
             imageBase = DEBUGGER.imageBase();
             var wantedOep = DEBUGGER.getOption("OEP_RVA");
@@ -188,7 +190,11 @@ function init() {
             armHeaderWatch();
             DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
                 ", watching " + watched.length + "/" + candidates.length + " virtual-only section(s)");
-        });
+        }
+        /* Hardware breakpoint: a software int3 trips packers that checksum
+         * their own entry bytes (Petite 2.x, BIP, ...). */
+        if (!(packedEntryRva > 0 && DEBUGGER.setHardwareBreakpoint(DEBUGGER.imageBase() + packedEntryRva, onEntryPoint, 1)))
+            DEBUGGER.setEntryPointBreakpoint(onEntryPoint);
     });
 }
 

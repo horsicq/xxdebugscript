@@ -13,6 +13,7 @@ var imageSize = 0;
 var sections = [];
 var entrySection = null;
 var hits = 0;
+var packedEntryRva = 0;
 var skipCalls = 0;
 
 function getScriptInfo() { return { name: "API-caller unpack (PE32/PE32+)", version: "1.0.0" }; }
@@ -24,6 +25,7 @@ function parseSections(file) {
     var e_lfanew = file.read(0x3c, 4), nsect = file.read(e_lfanew + 6, 2) & 0xffff, optSize = file.read(e_lfanew + 20, 2) & 0xffff;
     var opt = e_lfanew + 24, entry = file.read(opt + 16, 4) >>> 0, table = opt + optSize, i = 0;
     imageSize = file.read(opt + 56, 4) >>> 0;
+    packedEntryRva = entry;
     sections = [];
     for (; i < nsect && i < 96; ++i) {
         var row = table + i * 40, vsize = file.read(row + 8, 4) >>> 0, va = file.read(row + 12, 4) >>> 0, rawSize = file.read(row + 16, 4) >>> 0;
@@ -120,10 +122,12 @@ function init() {
     need(typeof DEBUGGER.getOption("SKIP_CALLS") == "number", "SKIP_CALLS must be a number");
     DEBUGGER.onExit(function () { if (!saved) throw "Unpack: target exited before the unpacked entry point was reached"; });
     DEBUGGER.create(function () {
-        DEBUGGER.setEntryPointBreakpoint(function () {
+        function onEntryPoint() {
             imageBase = DEBUGGER.imageBase();
             hookApis();
             DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) + ", watching API callers");
-        });
+        }
+        if (!(packedEntryRva > 0 && DEBUGGER.setHardwareBreakpoint(DEBUGGER.imageBase() + packedEntryRva, onEntryPoint, 1)))
+            DEBUGGER.setEntryPointBreakpoint(onEntryPoint);
     });
 }

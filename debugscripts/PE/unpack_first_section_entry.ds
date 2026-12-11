@@ -16,6 +16,7 @@
  */
 var OUTFILE = "unpacked.exe";
 var saved = false;
+var packedEntryRva = 0;
 var imageBase = 0;
 
 function getScriptInfo() {
@@ -50,6 +51,15 @@ function init() {
     need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
     need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
 
+    var fileEntry = 0;
+    {
+        var hdr = Binary.slice(0, Binary.size());
+        if (hdr !== null) {
+            var nt0 = hdr.read(0x3c, 4);
+            fileEntry = hdr.read(nt0 + 24 + 16, 4) >>> 0;
+        }
+    }
+    packedEntryRva = fileEntry;
     var entryRva = DEBUGGER.getOption("ENTRY_RVA");
     if (!(typeof entryRva == "number" && entryRva > 0)) {
         var file = Binary.slice(0, Binary.size());
@@ -62,7 +72,7 @@ function init() {
         if (!saved) throw "Unpack: target exited before the unpacked entry point was reached";
     });
     DEBUGGER.create(function () {
-        DEBUGGER.setEntryPointBreakpoint(function () {
+        function onEntryPoint() {
             imageBase = DEBUGGER.imageBase();
             var target = imageBase + entryRva;
             DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
@@ -81,7 +91,9 @@ function init() {
                 }, 1);
             }
             arm(target);
-        });
+        }
+        if (!(packedEntryRva > 0 && DEBUGGER.setHardwareBreakpoint(DEBUGGER.imageBase() + packedEntryRva, onEntryPoint, 1)))
+            DEBUGGER.setEntryPointBreakpoint(onEntryPoint);
     });
 }
 

@@ -37,6 +37,7 @@ var candidates = [];
 var bpIds = [];
 var watchIds = [];
 var hits = 0;
+var packedEntryRva = 0;
 var firstRestored = null;
 
 function getScriptInfo() {
@@ -109,6 +110,7 @@ function init() {
     var file = Binary.slice(0, Binary.size());
     need(file !== null, "cannot read the input binary");
     var sections = collectSections(file);
+    packedEntryRva = rd32(file, rd32(file, 0x3c) + 24 + 16);
 
     var hasVmp = false;
     var entryRva = 0;
@@ -174,7 +176,7 @@ function init() {
         throw "VMProtect: target exited before the unpacked entry point was reached";
     });
     DEBUGGER.create(function () {
-        DEBUGGER.setEntryPointBreakpoint(function () {
+        function onEntryPoint() {
             need(DEBUGGER.pointerSize() === 4 || DEBUGGER.pointerSize() === 8, "expected a 32/64-bit x86 execution environment");
             imageBase = DEBUGGER.imageBase();
             var wantedOep = DEBUGGER.getOption("OEP_RVA");
@@ -203,7 +205,9 @@ function init() {
             for (; k < watched.length; ++k) armSection(watched[k]);
             DEBUGGER.log("VMProtect: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
                 ", watching " + watched.length + "/" + candidates.length + " virtual-only section(s) for the restored entry");
-        });
+        }
+        if (!(packedEntryRva > 0 && DEBUGGER.setHardwareBreakpoint(DEBUGGER.imageBase() + packedEntryRva, onEntryPoint, 1)))
+            DEBUGGER.setEntryPointBreakpoint(onEntryPoint);
     });
 }
 
