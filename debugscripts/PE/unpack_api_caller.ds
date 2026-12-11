@@ -14,11 +14,13 @@ var sections = [];
 var entrySection = null;
 var hits = 0;
 var packedEntryRva = 0;
+var pickMode = "first";
+var lowestEntry = 0;
 var skipCalls = 0;
 
 function getScriptInfo() { return { name: "API-caller unpack (PE32/PE32+)", version: "1.0.0" }; }
 function getDescription() { return "Stops at the first API call made from image code outside the packed entry section, then dumps."; }
-function getDefaultOptions() { return 'OUTFILE="unpacked.exe";MAX_HITS=8;SKIP_CALLS=0;ADD_RELOCS=true;ADD_OVERLAY=true;'; }
+function getDefaultOptions() { return 'OUTFILE="unpacked.exe";PICK="first";MAX_HITS=8;SKIP_CALLS=0;ADD_RELOCS=true;ADD_OVERLAY=true;'; }
 function need(c, m) { if (!c) throw "Unpack: " + m; }
 
 function parseSections(file) {
@@ -94,6 +96,16 @@ function onCall() {
     var entry = functionStart(ret);
     if (!saneEntry(entry)) entry = ret;
     if (!saneEntry(entry)) return;
+    if (pickMode == "lowest") {
+        /* Packers run their own resolver from high addresses; the original
+         * application code sits lower. Keep the lowest plausible function
+         * start and dump it at exit. */
+        if (lowestEntry === 0 || entry < lowestEntry) {
+            lowestEntry = entry;
+            DEBUGGER.log("Unpack: candidate " + hex(entry) + " (lowest so far)");
+        }
+        return;
+    }
     var max = DEBUGGER.getOption("MAX_HITS");
     if (typeof max != "number" || max <= 0) max = 8;
     ++hits;
@@ -120,7 +132,17 @@ function init() {
     need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
     need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
     need(typeof DEBUGGER.getOption("SKIP_CALLS") == "number", "SKIP_CALLS must be a number");
-    DEBUGGER.onExit(function () { if (!saved) throw "Unpack: target exited before the unpacked entry point was reached"; });
+    pickMode = DEBUGGER.getOption("PICK");
+    need(typeof pickMode == "string" && (pickMode == "first" || pickMode == "lowest"), "PICK must be first or lowest");
+    DEBUGGER.onExit(function () {
+        if (saved) return;
+        if (pickMode == "lowest" && lowestEntry !== 0 && saneEntry(lowestEntry)) {
+            DEBUGGER.log("Unpack: dumping lowest API caller at " + hex(lowestEntry));
+            dumpAndSave(lowestEntry, "lowest API caller at exit");
+            return;
+        }
+        throw "Unpack: target exited before the unpacked entry point was reached";
+    });
     DEBUGGER.create(function () {
         function onEntryPoint() {
             imageBase = DEBUGGER.imageBase();

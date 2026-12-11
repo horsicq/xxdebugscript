@@ -166,6 +166,11 @@ struct xxdebug_script {
     char *error;
     OptionList defaults, overrides;
     int running;
+
+    /* xxdebug_script_set_poll: the caller's callback, and whether it cancelled. */
+    xxdebug_script_poll_fn poll;
+    void *poll_context;
+    int cancelled;
 };
 
 /* ------------------------------------------------------------ util  */
@@ -4427,7 +4432,10 @@ static int drive(xxdebug_script *s, const char **error)
                 break;
             case XXDEBUGSCRIPT_EVENT_EXCEPTION: {
                 char message[256];
-                snprintf(message, sizeof(message), "target exception %s at 0x%llx", ev.text ? ev.text : "target fault", (unsigned long long)ev.address);
+                if (s->cancelled)
+                    snprintf(message, sizeof(message), "%s", XXDEBUGSCRIPT_CANCELLED);
+                else
+                    snprintf(message, sizeof(message), "target exception %s at 0x%llx", ev.text ? ev.text : "target fault", (unsigned long long)ev.address);
                 set_error(s, message);
                 if (error) *error = s->error;
                 ops->terminate(context, 1);
@@ -4732,6 +4740,117 @@ int xxdebug_script_run_file(xxdebug_script *s, const char *script_path, const ch
     rc = xxdebug_script_run(s, buf, size, script_path, error);
     free(buf);
     return rc;
+}
+
+void xxdebug_script_info_free(xxdebug_script_info *info)
+{
+    if (!info) return;
+    free(info->name);
+    free(info->version);
+    free(info->description);
+    free(info->default_options);
+    memset(info, 0, sizeof(*info));
+}
+
+/* A string result of fn(), or of fn().key when key is set; "" when the
+ * function or the property is missing. NULL on an exception or no memory. */
+static char *describe_call(JSCtx *c, const char *fn, const char *key)
+{
+    JSVal global = js_global(c), function = js_get(c, global, fn), result, value;
+    char *text = NULL;
+    if (!js_is_callable(function)) {
+        js_release(c, function);
+        js_release(c, global);
+        text = (char *)malloc(1);
+        if (text) text[0] = 0;
+        return text;
+    }
+    result = js_call(c, function, global, 0, NULL);
+    if (!js_has_exception(c)) {
+        if (key && result.tag == JT_OBJ) {
+            value = js_get(c, result, key);
+            text = js_is_undefined(value) ? NULL : js_to_cstr(c, value);
+            js_release(c, value);
+            if (!text && (text = (char *)malloc(1)) != NULL) text[0] = 0;
+        } else if (!key && !js_is_undefined(result))
+            text = js_to_cstr(c, result);
+        else if ((text = (char *)malloc(1)) != NULL)
+            text[0] = 0;
+    }
+    js_release(c, result);
+    js_release(c, function);
+    js_release(c, global);
+    return text;
+}
+
+int xxdebug_script_describe(const char *script_path, xxdebug_script_info *info, char *error, size_t error_capacity)
+{
+    xxdebug_script *s;
+    xx_io_device *file;
+    char *source = NULL;
+    const char *failure = NULL;
+    int64_t n;
+    if (error && error_capacity) error[0] = 0;
+    if (!info) return 0;
+    memset(info, 0, sizeof(*info));
+    if (!script_path) return 0;
+    file = xx_io_file_open(script_path, "rb");
+    if (!file) failure = "cannot open script";
+    else if ((n = xx_io_size(file)) < 0 || (uint64_t)n >= SIZE_MAX / 2) failure = "cannot read script";
+    else if (!(source = (char *)malloc((size_t)n + 1u)) || !xx_io_read_at(file, 0, source, (size_t)n)) failure = "cannot read script";
+    else source[n] = 0;
+    if (file) xx_io_close(file);
+    if (failure) {
+        free(source);
+        if (error && error_capacity) snprintf(error, error_capacity, "%s", failure);
+        return 0;
+    }
+    s = xxdebug_script_new_automation(NULL);
+    if (!s) {
+        free(source);
+        if (error && error_capacity) snprintf(error, error_capacity, "out of memory");
+        return 0;
+    }
+    js_clear_error(s->js);
+    if (js_is_bytecode(source, (size_t)n) ? !js_eval_nested_bytecode(s->js, source, (size_t)n, script_path) : !js_eval(s->js, source, script_path, NULL))
+        failure = js_error(s->js);
+    else {
+        info->name = describe_call(s->js, "getScriptInfo", "name");
+        info->version = describe_call(s->js, "getScriptInfo", "version");
+        info->description = describe_call(s->js, "getDescription", NULL);
+        info->default_options = describe_call(s->js, "getDefaultOptions", NULL);
+        if (!info->name || !info->version || !info->description || !info->default_options) failure = js_has_exception(s->js) ? js_error(s->js) : "out of memory";
+    }
+    if (failure && error && error_capacity) snprintf(error, error_capacity, "%s", failure && *failure ? failure : "script error");
+    xxdebug_script_free(s);
+    free(source);
+    if (failure) {
+        xxdebug_script_info_free(info);
+        return 0;
+    }
+    return 1;
+}
+
+/* Target-side poll: forward to the caller's callback and remember a cancel so
+ * the run reports exactly XXDEBUGSCRIPT_CANCELLED. */
+static int script_poll(void *context, uint64_t instructions)
+{
+    xxdebug_script *s = (xxdebug_script *)context;
+    if (!s->poll || !s->poll(s->poll_context, instructions)) return 0;
+    s->cancelled = 1;
+    return 1;
+}
+
+int xxdebug_script_set_poll(xxdebug_script *s, xxdebug_script_poll_fn poll, void *context)
+{
+    const xxdebugscript_target_ops *ops;
+    if (!s) return 0;
+    ops = s->target.ops;
+    s->poll = poll;
+    s->poll_context = context;
+    s->cancelled = 0;
+    if (!ops || !ops->set_poll) return poll == NULL;
+    return ops->set_poll(s->target.context, poll ? script_poll : NULL, s) == XXDEBUGSCRIPT_OK;
 }
 
 int xxdebug_script_exit_code(const xxdebug_script *s)

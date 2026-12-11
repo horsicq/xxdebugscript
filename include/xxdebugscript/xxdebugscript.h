@@ -146,8 +146,32 @@ XXDEBUGSCRIPT_API int xxdebug_script_run(xxdebug_script *script, const char *sou
 /* Convenience: read the script file from disk and run it. */
 XXDEBUGSCRIPT_API int xxdebug_script_run_file(xxdebug_script *script, const char *script_path, const char **error);
 
+/* Progress and cancellation. poll runs on the thread that called
+ * xxdebug_script_run/run_file, about every XXDEBUGSCRIPT_POLL_MS (200 ms)
+ * while the guest runs, with the guest instructions executed so far. Return
+ * nonzero to cancel: the run then fails with the error XXDEBUGSCRIPT_CANCELLED
+ * ("cancelled") and the target is terminated. Set it before running; NULL
+ * removes it. Returns 1, or 0 when the script's target cannot poll (only the
+ * xxemul target can at present; xxdebug targets cannot). */
+typedef int (*xxdebug_script_poll_fn)(void *context, uint64_t instructions);
+XXDEBUGSCRIPT_API int xxdebug_script_set_poll(xxdebug_script *script, xxdebug_script_poll_fn poll, void *context);
+
 /* The target's exit code, or -1 if it did not run to exit. */
 XXDEBUGSCRIPT_API int xxdebug_script_exit_code(const xxdebug_script *script);
+
+/*
+ * What a script says about itself, without running it: its top level is
+ * evaluated in a fresh automation context (no target, no file), then
+ * getScriptInfo() (name, version), getDescription() and getDefaultOptions()
+ * are called when present; init() is not. Missing functions leave "". Each
+ * string is malloc'd; release them with xxdebug_script_info_free. On failure
+ * returns 0, error (when given) holds a message, and info is all NULL.
+ */
+typedef struct xxdebug_script_info {
+    char *name, *version, *description, *default_options;
+} xxdebug_script_info;
+XXDEBUGSCRIPT_API int xxdebug_script_describe(const char *script_path, xxdebug_script_info *info, char *error, size_t error_capacity);
+XXDEBUGSCRIPT_API void xxdebug_script_info_free(xxdebug_script_info *info);
 
 XXDEBUGSCRIPT_API void xxdebug_script_free(xxdebug_script *script);
 

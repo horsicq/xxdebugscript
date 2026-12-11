@@ -374,7 +374,8 @@ static const xxdebugscript_target_ops debugger_ops = {XXDEBUGSCRIPT_TARGET_ABI,
                                                       debugger_status_string,
                                                       debugger_resolve_symbol,
                                                       NULL,
-                                                      NULL};
+                                                      NULL,
+                                                      NULL /* no set_poll yet: waits are not sliced */};
 
 xxdebugscript_status xxdebugscript_target_from_xxdebug(xxdebugscript_target *target, xxdebug *debugger)
 {

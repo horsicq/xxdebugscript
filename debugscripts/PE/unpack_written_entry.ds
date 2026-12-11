@@ -180,8 +180,8 @@ function init() {
     if (typeof entryPolicy != "string" ||
         (entryPolicy != "hit" && entryPolicy != "section-start" &&
          entryPolicy != "entry-section" && entryPolicy != "entry-section-start" &&
-         entryPolicy != "section-start-hit"))
-        throw "Unpack: ENTRY_POLICY must be hit, section-start, entry-section, entry-section-start or section-start-hit";
+         entryPolicy != "section-start-hit" && entryPolicy != "page-start"))
+        throw "Unpack: ENTRY_POLICY must be hit, section-start, entry-section, entry-section-start, section-start-hit or page-start";
     resetOnIgnore = DEBUGGER.getOption("RESET_ON_IGNORE");
     if (typeof DEBUGGER.getOption("MAX_HITS") != "number") throw "Unpack: MAX_HITS must be a number";
 
@@ -281,6 +281,15 @@ function armWritten() {
             (entrySection === null || hitSection === null ||
              hitSection.start != entrySection.start || hitSection.end != entrySection.end)) {
             if (hits < 8) DEBUGGER.log("Unpack: ignoring written-page execution at " + hex(ip) + " (outside entry section)");
+            ++hits;
+            if (resetOnIgnore) { DEBUGGER.resetWrittenPages(); }
+            return;
+        }
+        /* page-start: packers run their loader from an unaligned stage and
+         * transfer to the application entry at a page boundary (kkrunchy
+         * bundles, PECompact 3.x). Only page-aligned executions are entries. */
+        if (entryPolicy == "page-start" && (ip - imageBase) % 0x1000 != 0) {
+            if (hits < 8) DEBUGGER.log("Unpack: ignoring unaligned execution at " + hex(ip) + " (page-start)");
             ++hits;
             if (resetOnIgnore) { DEBUGGER.resetWrittenPages(); }
             return;

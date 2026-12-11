@@ -141,13 +141,24 @@ typedef struct xxdebugscript_event {
     int stream;
 } xxdebugscript_event;
 
-#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(7)
+#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(8)
+
+/* Progress/cancel poll (ABI 8). A target calls it on the thread running
+ * wait_event, about every XXDEBUGSCRIPT_POLL_MS of wall-clock time while it
+ * runs the guest, with the guest instructions executed so far by this target
+ * (0 when the target cannot count them). A nonzero return cancels: wait_event
+ * then returns an EXCEPTION event whose text is XXDEBUGSCRIPT_CANCELLED. One
+ * very slow guest instruction (a long emulated API call) can delay a call. */
+typedef int (*xxdebugscript_poll_fn)(void *context, uint64_t instructions);
+#define XXDEBUGSCRIPT_POLL_MS 200u
+#define XXDEBUGSCRIPT_CANCELLED "cancelled"
 
 /* Synchronous operations on a stopped target. wait_event waits for the next
  * event after launch/resume; resume(step!=0) executes one instruction. Memory
  * counts must describe actual bytes transferred, including partial reads.
  * All operations are required except destroy, symbol_name, find_signature
- * status_string and resolve_symbol. A missing signature operation uses the common scanner.
+ * status_string, resolve_symbol, set_execute_written_skip, reset_written_pages
+ * and set_poll. A missing signature operation uses the common scanner.
  * destroy releases adapter state; borrowed engines remain caller-owned. */
 typedef struct xxdebugscript_target_ops {
     uint32_t abi_version;
@@ -178,6 +189,8 @@ typedef struct xxdebugscript_target_ops {
     /* Clear the recorded written-page set (multi-stage stubs), keeping the
      * breakpoint armed. */
     xxdebugscript_status (*reset_written_pages)(void *context);
+    /* ABI 8 appends the optional poll; NULL poll removes it. */
+    xxdebugscript_status (*set_poll)(void *context, xxdebugscript_poll_fn poll, void *poll_context);
 } xxdebugscript_target_ops;
 
 /* Common abstract target: no xxdebug or xxemul types in this interface.

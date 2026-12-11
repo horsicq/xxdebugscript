@@ -13,6 +13,27 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+/* Declared here to keep <windows.h> and its macros out of this adapter. */
+__declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
+#else
+#include <time.h>
+#endif
+
+/* Monotonic wall-clock milliseconds for the progress poll. */
+static uint64_t emul_clock_ms(void)
+{
+#ifdef _WIN32
+    return (uint64_t)GetTickCount64();
+#else
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
+#endif
+}
+
+/* Read the clock only every 4,096 steps; a call costs far more than a step. */
+#define EMUL_POLL_STEP_MASK UINT64_C(0xfff)
 
 enum emul_phase {
     EMUL_IDLE,
@@ -75,6 +96,10 @@ typedef struct emul_target {
     uint64_t *written_pages; /* open-addressed set of page numbers + 1 */
     size_t written_capacity;
     size_t written_count;
+    /* Progress/cancel poll (set_poll): steps counted since it was set. */
+    xxdebugscript_poll_fn poll;
+    void *poll_context;
+    uint64_t poll_steps, poll_last_ms;
 } emul_target;
 
 #define EMUL_WRITTEN_CAPACITY ((size_t)1u << 16)
@@ -553,6 +578,18 @@ static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *
                 target->phase = EMUL_READY;
                 return XXDEBUGSCRIPT_OK;
             }
+            if (target->poll && (++target->poll_steps & EMUL_POLL_STEP_MASK) == 0) {
+                uint64_t now = emul_clock_ms();
+                if (now - target->poll_last_ms >= XXDEBUGSCRIPT_POLL_MS) {
+                    target->poll_last_ms = now;
+                    if (target->poll(target->poll_context, target->poll_steps)) {
+                        event->kind = XXDEBUGSCRIPT_EVENT_EXCEPTION;
+                        event->address = address;
+                        event->text = XXDEBUGSCRIPT_CANCELLED;
+                        break;
+                    }
+                }
+            }
             if (target->instruction_limit && target->instruction_count == target->instruction_limit) {
                 event->kind = XXDEBUGSCRIPT_EVENT_EXCEPTION;
                 event->address = address;
@@ -964,6 +1001,17 @@ static xxdebugscript_status emul_reset_written_pages(void *context)
     return XXDEBUGSCRIPT_OK;
 }
 
+static xxdebugscript_status emul_set_poll(void *context, xxdebugscript_poll_fn poll, void *poll_context)
+{
+    emul_target *target = (emul_target *)context;
+    if (target == NULL) return XXDEBUGSCRIPT_E_STATE;
+    target->poll = poll;
+    target->poll_context = poll_context;
+    target->poll_steps = 0;
+    target->poll_last_ms = emul_clock_ms();
+    return XXDEBUGSCRIPT_OK;
+}
+
 static const xxdebugscript_target_ops emul_ops = {XXDEBUGSCRIPT_TARGET_ABI,
                                                   emul_destroy,
                                                   emul_launch,
@@ -982,7 +1030,8 @@ static const xxdebugscript_target_ops emul_ops = {XXDEBUGSCRIPT_TARGET_ABI,
                                                   NULL,
                                                   emul_resolve_symbol,
                                                   emul_set_execute_written_skip,
-                                                  emul_reset_written_pages};
+                                                  emul_reset_written_pages,
+                                                  emul_set_poll};
 
 xxdebugscript_status xxdebugscript_target_from_xxemul(xxdebugscript_target *target, xxemul *emulator)
 {
