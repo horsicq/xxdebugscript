@@ -61,6 +61,10 @@ var packedEntryRva = 0;
 var headerWatch = 0;
 var pendingEntry = null;
 var apiHooksArmed = false;
+var iatWatch = 0;
+var savedHeader = null;
+var savedHeaderSize = 0;
+var apiDeferExitOnly = false;
 var headerEntryBp = 0;
 
 function getScriptInfo() {
@@ -70,7 +74,7 @@ function getDescription() {
     return "Runs the packer, stops at the first execution on a page the packer wrote, and dumps a rebuilt PE.";
 }
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe";OEP_RVA=0;SKIP_RVA="";ENTRY_POLICY="hit";DEFER_DUMP=false;INCLUDE_ENTRY_SECTION=false;RESET_ON_IGNORE=false;POST_MORTEM=false;MAX_HITS=200000;ADD_RELOCS=true;ADD_OVERLAY=true;';
+    return 'OUTFILE="unpacked.exe";OEP_RVA=0;SKIP_RVA="";ENTRY_POLICY="hit";DEFER_DUMP=false;API_DEFER_EXIT_ONLY=false;INCLUDE_ENTRY_SECTION=false;RESET_ON_IGNORE=false;POST_MORTEM=false;MAX_HITS=200000;ADD_RELOCS=true;ADD_OVERLAY=true;';
 }
 function need(condition, message) { if (!condition) throw "Unpack: " + message; }
 
@@ -186,6 +190,8 @@ function init() {
     need(typeof DEBUGGER.getOption("RESET_ON_IGNORE") == "boolean", "RESET_ON_IGNORE must be boolean");
     need(typeof DEBUGGER.getOption("POST_MORTEM") == "boolean", "POST_MORTEM must be boolean");
     need(typeof DEBUGGER.getOption("DEFER_DUMP") == "boolean", "DEFER_DUMP must be boolean");
+    need(typeof DEBUGGER.getOption("API_DEFER_EXIT_ONLY") == "boolean", "API_DEFER_EXIT_ONLY must be boolean");
+    apiDeferExitOnly = DEBUGGER.getOption("API_DEFER_EXIT_ONLY");
     need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
     need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
     skipRanges = parseSkip(DEBUGGER.getOption("SKIP_RVA"));
@@ -217,6 +223,7 @@ function init() {
         }
         if (entryPolicy == "api-defer" && pendingEntry !== null) {
             DEBUGGER.log("Unpack: dumping API-defer candidate at exit " + hex(pendingEntry));
+            restoreHeader();
             dumpAndSave(pendingEntry, "API-defer candidate at exit");
             return;
         }
@@ -346,6 +353,62 @@ function onAppApi() {
     dumpAndSave(pendingEntry, "first application API call");
 }
 
+/* Self-restoring packers rewrite or erase the header after the transfer. Keep
+ * a copy at the candidate so the exit dump can still be rebuilt. */
+function snapshotHeader() {
+    var nt = 0, size = 0, i = 0;
+    try { nt = DEBUGGER.readU32(imageBase + 0x3c); } catch (e) { return; }
+    if (nt < 0x40 || nt > 0x1000) return;
+    try { size = DEBUGGER.readU32(imageBase + nt + 24 + 60); } catch (e) { return; }
+    if (!size || size > 0x1000) size = 0x1000;
+    savedHeader = [];
+    for (; i < size; ++i) {
+        try { savedHeader.push(DEBUGGER.readU8(imageBase + i)); } catch (e) { break; }
+    }
+    savedHeaderSize = savedHeader.length;
+    DEBUGGER.log("Unpack: header snapshot " + savedHeaderSize + " bytes");
+}
+
+function restoreHeader() {
+    var i = 0;
+    if (savedHeader === null) return;
+    for (; i < savedHeaderSize; ++i) {
+        try { DEBUGGER.writeU8(imageBase + i, savedHeader[i]); } catch (e) { return; }
+    }
+    DEBUGGER.log("Unpack: header restored for the exit dump");
+}
+
+/* Watch the live import address table of the candidate image: the packer
+ * resolves the slots in place, so the first write is the earliest moment the
+ * application's imports exist. */
+function armIatWatch() {
+    if (iatWatch) return;
+    var nt = 0, opt = 0, ddir = 0, impRva = 0;
+    try { nt = DEBUGGER.readU32(imageBase + 0x3c); } catch (e) { return; }
+    if (nt < 0x40 || nt > 0x1000) return;
+    opt = nt + 24;
+    ddir = opt + (DEBUGGER.pointerSize() === 8 ? 112 : 96);
+    impRva = DEBUGGER.readU32(imageBase + ddir + 8);
+    if (!impRva) return;
+    var desc = imageBase + impRva;
+    var ft = 0;
+    try { ft = DEBUGGER.readU32(desc + 16); } catch (e) { return; }
+    if (!ft) return;
+    var iat = imageBase + ft;
+    var span = 0x100;
+    var sec = sectionAt(iat);
+    if (sec !== null && sec.end > ft && sec.end - ft < 0x1000) span = sec.end - ft;
+    try {
+        iatWatch = DEBUGGER.setWriteWatch(iat, span, function () {
+            if (saved || pendingEntry === null) return;
+            DEBUGGER.log("Unpack: IAT write at " + hex(iat) + ", dumping " + hex(pendingEntry));
+            dumpAndSave(pendingEntry, "first application IAT write");
+        }, 0);
+    } catch (e) {
+        DEBUGGER.log("Unpack: IAT watch unavailable: " + e);
+    }
+}
+
 function armApiHooks() {
     if (apiHooksArmed) return;
     apiHooksArmed = true;
@@ -366,6 +429,10 @@ function armWritten() {
      * page set when the EXECUTE_WRITTEN breakpoint is (re)armed. */
     writtenBp = DEBUGGER.setWrittenExecBreakpoint(function () {
         var ip = DEBUGGER.ip();
+        /* Once the api-defer candidate is recorded, further written-page hits
+         * are irrelevant (and can reach the hit cap); only the IAT/API hooks
+         * or the exit handler act. */
+        if (entryPolicy == "api-defer" && pendingEntry !== null) return;
         var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start" || entryPolicy == "page-start" || entryPolicy == "prologue" || entryPolicy == "api-defer";
         if (!includeEntry && !wantEntry && entrySection !== null) {
             var rva = ip - imageBase;
@@ -443,8 +510,12 @@ function armWritten() {
         if (entryPolicy == "api-defer") {
             if (pendingEntry === null) {
                 pendingEntry = dumpTarget;
-                DEBUGGER.log("Unpack: API-defer candidate " + hex(dumpTarget) + "; waiting for the first app API call");
-                armApiHooks();
+                DEBUGGER.log("Unpack: API-defer candidate " + hex(dumpTarget) + "; waiting for the first IAT write/app API call");
+                snapshotHeader();
+                if (!apiDeferExitOnly) {
+                    armApiHooks();
+                    armIatWatch();
+                }
             }
             return;
         }
