@@ -1889,6 +1889,12 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
         }
     }
 
+    if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL) {
+        int m;
+        fprintf(stderr, "[xxdebugscript] import runs: mods=%d funcs=%d\n", mod_count, func_count);
+        for (m = 0; m < mod_count; ++m)
+            fprintf(stderr, "[xxdebugscript]   run %d %-20s iat=%x count=%d\n", m, mods[m].module, (unsigned)mods[m].iat_rva, mods[m].count);
+    }
     REB_STAGE("layout");
     /* find the last section (highest VA) to grow for the new import data. */
     {

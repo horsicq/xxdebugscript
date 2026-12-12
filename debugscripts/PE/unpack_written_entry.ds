@@ -34,6 +34,8 @@
  *                       (kkrunchy bundles, PECompact 3.x)
  *                       prologue: wait for exit, then dump at the lowest
  *                       function prologue in the decoded image (BIP)
+ *                       heap-entry: dump at the first execution inside a PE
+ *                       image mapped outside the packed image (NTkrnl)
  *   DEFER_DUMP          keep running after the first entry and dump at exit
  *   ALLOW_HEADER_CHANGE, RESTORE_SECTION_TABLE
  *                       passed to dumpAndRebuildAsPE: accept a rewritten
@@ -57,6 +59,8 @@ var resetOnIgnore = false;
 var imageSize = 0;
 var packedEntryRva = 0;
 var headerWatch = 0;
+var pendingEntry = null;
+var apiHooksArmed = false;
 var headerEntryBp = 0;
 
 function getScriptInfo() {
@@ -193,8 +197,8 @@ function init() {
         (entryPolicy != "hit" && entryPolicy != "section-start" &&
          entryPolicy != "entry-section" && entryPolicy != "entry-section-start" &&
          entryPolicy != "section-start-hit" && entryPolicy != "page-start" &&
-         entryPolicy != "prologue"))
-        throw "Unpack: ENTRY_POLICY must be hit, section-start, entry-section, entry-section-start, section-start-hit, page-start or prologue";
+         entryPolicy != "prologue" && entryPolicy != "heap-entry" && entryPolicy != "api-defer"))
+        throw "Unpack: ENTRY_POLICY must be hit, section-start, entry-section, entry-section-start, section-start-hit, page-start, prologue, heap-entry or api-defer";
     resetOnIgnore = DEBUGGER.getOption("RESET_ON_IGNORE");
     if (typeof DEBUGGER.getOption("MAX_HITS") != "number") throw "Unpack: MAX_HITS must be a number";
 
@@ -209,6 +213,11 @@ function init() {
             need(deferred.save(OUTFILE), "cannot write " + OUTFILE);
             saved = true;
             DEBUGGER.log("Unpack: wrote " + OUTFILE + " (" + deferred.size() + " bytes), entry=" + hex(oepCandidate) + " [deferred exit dump]");
+            return;
+        }
+        if (entryPolicy == "api-defer" && pendingEntry !== null) {
+            DEBUGGER.log("Unpack: dumping API-defer candidate at exit " + hex(pendingEntry));
+            dumpAndSave(pendingEntry, "API-defer candidate at exit");
             return;
         }
         if (entryPolicy == "prologue") {
@@ -284,8 +293,25 @@ function armHeaderWatch() {
 /* Scan executable-looking section bytes for a classic function prologue.
  * Self-decoding packers (BIP 0.1) finish their loop by calling the real app
  * function; the app start is the first prologue in the decoded image. */
+/* An unpacked image can live in a guest allocation outside the packed image
+ * (NTkrnl Protector class). Walk down to a 4 KB boundary holding a PE header
+ * whose SizeOfImage covers the candidate address. */
+function heapImageBase(address) {
+    var floor = imageBase > address - 0x2000000 ? imageBase : address - 0x2000000;
+    var page = address - (address % 0x1000);
+    for (; page >= floor && page + 0x400 < address + 0x1000; page -= 0x1000) {
+        if (DEBUGGER.readU8(page) !== 0x4d || DEBUGGER.readU8(page + 1) !== 0x5a) continue;
+        var nt = DEBUGGER.readU32(page + 0x3c);
+        if (nt < 0x40 || nt > 0x1000) continue;
+        if (DEBUGGER.readU32(page + nt) !== 0x00004550) continue;
+        var size = DEBUGGER.readU32(page + nt + 24 + 56);
+        if (size > 0 && address - page < size) return page;
+    }
+    return 0;
+}
+
 function scanPrologue() {
-    var limit = 0x10000;
+    var limit = 0x40000;
     var i = 0;
     for (; i < allSections.length; ++i) {
         var start = allSections[i].start;
@@ -307,13 +333,40 @@ function scanPrologue() {
     return 0;
 }
 
+/* Dump a deferred candidate when the application section itself calls an
+ * API: by then the packer has resolved at least the used IAT slots. */
+function onAppApi() {
+    if (saved || pendingEntry === null) return;
+    var sp = DEBUGGER.reg("esp");
+    var ret = DEBUGGER.pointerSize() === 8 ? DEBUGGER.readU64(sp) : DEBUGGER.readU32(sp);
+    var candidate = sectionAt(pendingEntry);
+    var caller = sectionAt(ret);
+    if (candidate === null || caller === null || candidate.start !== caller.start) return;
+    DEBUGGER.log("Unpack: first app API call from " + hex(ret) + ", dumping " + hex(pendingEntry));
+    dumpAndSave(pendingEntry, "first application API call");
+}
+
+function armApiHooks() {
+    if (apiHooksArmed) return;
+    apiHooksArmed = true;
+    var names = ["user32.dll!MessageBoxA", "user32.dll!MessageBoxW", "user32.dll!CreateWindowExA",
+                 "kernel32.dll!GetProcAddress", "kernel32.dll!LoadLibraryA", "kernel32.dll!GetModuleHandleA",
+                 "kernel32.dll!VirtualAlloc", "kernel32.dll!VirtualProtect", "kernel32.dll!ExitProcess",
+                 "kernel32.dll!CreateFileA", "kernel32.dll!ReadFile", "kernel32.dll!WriteFile",
+                 "advapi32.dll!RegOpenKeyExA", "kernel32.dll!GetCommandLineA"];
+    var i = 0;
+    for (; i < names.length; ++i) {
+        try { DEBUGGER.setApiBreakpoint(names[i], onAppApi, 0); } catch (e) { }
+    }
+}
+
 function armWritten() {
     if (writtenBp) DEBUGGER.removeBreakpoint(writtenBp);
     /* Arm first: the adapter clears its skip list together with the written
      * page set when the EXECUTE_WRITTEN breakpoint is (re)armed. */
     writtenBp = DEBUGGER.setWrittenExecBreakpoint(function () {
         var ip = DEBUGGER.ip();
-        var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start" || entryPolicy == "page-start" || entryPolicy == "prologue";
+        var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start" || entryPolicy == "page-start" || entryPolicy == "prologue" || entryPolicy == "api-defer";
         if (!includeEntry && !wantEntry && entrySection !== null) {
             var rva = ip - imageBase;
             if (rva >= entrySection.start && rva < entrySection.end) {
@@ -324,7 +377,7 @@ function armWritten() {
             }
         }
         var hitSection = sectionAt(ip);
-        if ((entryPolicy == "entry-section" || entryPolicy == "entry-section-start") &&
+        if ((entryPolicy == "entry-section" || entryPolicy == "entry-section-start" || entryPolicy == "api-defer") &&
             (entrySection === null || hitSection === null ||
              hitSection.start != entrySection.start || hitSection.end != entrySection.end)) {
             if (hits < 8) DEBUGGER.log("Unpack: ignoring written-page execution at " + hex(ip) + " (outside entry section)");
@@ -368,6 +421,14 @@ function armWritten() {
             if (resetOnIgnore) armWritten();
             return;
         }
+        if (entryPolicy == "heap-entry" && !entryInSection(ip)) {
+            var heapBase = heapImageBase(ip);
+            if (heapBase !== 0) {
+                if (hits < 8) DEBUGGER.log("Unpack: heap image at " + hex(heapBase) + ", entry " + hex(ip - heapBase));
+                dumpAndSave(ip, "heap image entry", heapBase);
+                return;
+            }
+        }
         if (!plausibleEntry(dumpTarget) || !entryBytesSane(dumpTarget) || (dumpTarget - imageBase < (imageSize || 0xffffffff) && !entryInSection(dumpTarget))) {
             if (hits < 8) DEBUGGER.log("Unpack: ignoring implausible entry at " + hex(dumpTarget) +
                 " (inSection=" + (dumpTarget - imageBase < (imageSize || 0xffffffff) ? entryInSection(dumpTarget) : "n/a") +
@@ -379,6 +440,14 @@ function armWritten() {
             return;
         }
         ++hits;
+        if (entryPolicy == "api-defer") {
+            if (pendingEntry === null) {
+                pendingEntry = dumpTarget;
+                DEBUGGER.log("Unpack: API-defer candidate " + hex(dumpTarget) + "; waiting for the first app API call");
+                armApiHooks();
+            }
+            return;
+        }
         if (deferDump) {
             if (oepCandidate === null) {
                 oepCandidate = dumpTarget;
@@ -397,7 +466,7 @@ function armWritten() {
     }, 0);
     /* Filter the packer's own section (and explicit SKIP_RVA ranges) in C so
      * self-modifying stubs do not cross into the script engine per hit. */
-    var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start" || entryPolicy == "page-start" || entryPolicy == "prologue";
+    var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start" || entryPolicy == "page-start" || entryPolicy == "prologue" || entryPolicy == "api-defer";
     if (!includeEntry && !wantEntry && entrySection !== null && imageBase) {
         DEBUGGER.setWrittenExecSkip(imageBase + entrySection.start, imageBase + entrySection.end);
     }
@@ -420,8 +489,19 @@ function imageBaseBelow(address) {
     return 0;
 }
 
-function dumpAndSave(oepVa, source) {
-    var dump = postMortem && lastDump !== null ? lastDump : null;
+function dumpAndSave(oepVa, source, heapBase) {
+    var dump = null;
+    if (heapBase && heapBase !== 0) {
+        try { dump = DEBUGGER.dumpAndRebuildAsPE(oepVa, heapBase); } catch (e) { dump = null; }
+        need(dump !== null, "dumpAndRebuildAsPE (heap base) returned null");
+        need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+        saved = true;
+        DEBUGGER.log("Unpack: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(oepVa - heapBase) +
+            " base=" + hex(heapBase) + " [" + source + "]");
+        DEBUGGER.stop();
+        return;
+    }
+    if (postMortem && lastDump !== null) dump = lastDump;
     if (dump === null) {
         try { dump = DEBUGGER.dumpAndRebuildAsPE(oepVa); } catch (e) { dump = null; }
     }
