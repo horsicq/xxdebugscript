@@ -1534,7 +1534,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     if (!option_boolean(s, "ADD_RELOCS", 1, &add_relocs) || !option_boolean(s, "ADD_OVERLAY", 0, &add_overlay) ||
         !option_boolean(s, "RESTORE_SECTION_TABLE", 0, &restore_sections) ||
         !option_boolean(s, "ALLOW_HEADER_CHANGE", 0, &allow_header_change) ||
-        !option_boolean(s, "HEADER_FROM_FILE", 0, &header_from_file))
+        !option_boolean(s, "HEADER_FROM_FILE", 1, &header_from_file))
         goto failure;
     if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
         fprintf(stderr, "[xxdebugscript] rebuild options relocs=%d overlay=%d restore=%d hdrchange=%d\n", add_relocs, add_overlay, restore_sections, allow_header_change);
