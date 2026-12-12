@@ -1509,7 +1509,8 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     size_t img_size, got = 0, overlay_offset = 0, overlay_size = 0;
     uint32_t nt, opt, soh, falign, salign, soi, dirbase, imp_rva, imp_size;
     uint32_t nsec, i, entry_rva, pstride;
-    int is64, is_wince, add_relocs, add_overlay, no_entry, restore_sections, allow_header_change;
+    int is64, is_wince, add_relocs, add_overlay, no_entry, restore_sections, allow_header_change, header_from_file;
+    int header_replaced = 0;
     RebFunc funcs[REB_MAX_IMPORTS];
     int func_count = 0;
     RebMod *mods = NULL;
@@ -1532,7 +1533,8 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     REB_STAGE("options");
     if (!option_boolean(s, "ADD_RELOCS", 1, &add_relocs) || !option_boolean(s, "ADD_OVERLAY", 0, &add_overlay) ||
         !option_boolean(s, "RESTORE_SECTION_TABLE", 0, &restore_sections) ||
-        !option_boolean(s, "ALLOW_HEADER_CHANGE", 0, &allow_header_change))
+        !option_boolean(s, "ALLOW_HEADER_CHANGE", 0, &allow_header_change) ||
+        !option_boolean(s, "HEADER_FROM_FILE", 0, &header_from_file))
         goto failure;
     if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
         fprintf(stderr, "[xxdebugscript] rebuild options relocs=%d overlay=%d restore=%d hdrchange=%d\n", add_relocs, add_overlay, restore_sections, allow_header_change);
@@ -1582,9 +1584,21 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
 
     REB_STAGE("headers");
     /* headers */
-    if (target_read(s, base, hdr, sizeof(hdr), &hr) != XXDEBUGSCRIPT_OK || hr < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z') goto failure;
+    if (target_read(s, base, hdr, sizeof(hdr), &hr) != XXDEBUGSCRIPT_OK || hr < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z' ||
+        rd32(hdr + 0x3c) > hr || hr - rd32(hdr + 0x3c) < 24u || memcmp(hdr + rd32(hdr + 0x3c), "PE\0\0", 4)) {
+        /* Anti-dump packers can erase the live DOS/NT header entirely. With
+         * HEADER_FROM_FILE the input file's header supplies the geometry and
+         * the section table; the live code/data sections remain the dump. */
+        size_t file_header = s->file_size < sizeof(hdr) ? s->file_size : sizeof(hdr);
+        uint32_t file_nt;
+        if (!header_from_file || !s->file || file_header < 0x40u || s->file[0] != 'M' || s->file[1] != 'Z') goto failure;
+        file_nt = rd32(s->file + 0x3c);
+        if (file_nt > file_header || file_header - file_nt < 24u || memcmp(s->file + file_nt, "PE\0\0", 4)) goto failure;
+        memcpy(hdr, s->file, file_header);
+        hr = file_header;
+        header_replaced = 1;
+    }
     nt = rd32(hdr + 0x3c);
-    if (nt > hr || hr - nt < 24u || memcmp(hdr + nt, "PE\0\0", 4)) goto failure;
     opt = nt + 24;
     if (opt > hr || hr - opt < 64u || (rd16(hdr + opt) != 0x10b && rd16(hdr + opt) != 0x20b)) goto failure;
     is64 = rd16(hdr + opt) == 0x20b;
@@ -1628,6 +1642,10 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
         goto failure;
     }
     REB_STAGE("image");
+    if (header_replaced) {
+        size_t header_copy = hr < img_size ? hr : img_size;
+        memcpy(img, hdr, header_copy);
+    }
     /* The table geometry above belongs to the initial bounded header read.
      * Reject a changing/inconsistent adapter snapshot before interpreting
      * any offsets from the complete image. Bytes outside the image are not
