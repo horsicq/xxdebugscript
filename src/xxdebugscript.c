@@ -1390,13 +1390,17 @@ static int explicit_import_runs(xxdebug_script *s, const uint8_t *img, size_t im
  * file is already owned by this script session; never write erased rows back
  * into the guest, fabricate executable flags, or borrow another image's rows. */
 static int restore_pe_section_table(xxdebug_script *s, uint8_t *img, size_t img_size, uint64_t base, uint64_t declared_base, uint64_t oep, uint32_t nt, uint32_t opt,
-                                    uint32_t nsec, uint32_t soh, int is64)
+                                    uint32_t nsec, uint32_t soh, int is64, uint8_t *live_table, size_t live_capacity, size_t *live_size)
 {
     size_t disk_nt, disk_opt, disk_sections, sections, bytes, i;
     uint16_t optional_size;
     uint64_t cached_base, live_base;
     int entry_covered = 0;
+    int live_erased = 1;
     const char *error = "RESTORE_SECTION_TABLE input/snapshot geometry mismatch";
+    *live_size = 0;
+    if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+        fprintf(stderr, "[xxdebugscript] restore input: file=%p size=%llu pe=%d\n", (void *)s->file, (unsigned long long)s->file_size, s->pe.is_pe);
     if (!s->file || s->file_size < 0x40u || !s->pe.is_pe || s->file[0] != 'M' || s->file[1] != 'Z') goto invalid;
     disk_nt = rd32(s->file + 0x3cu);
     if (disk_nt > s->file_size || s->file_size - disk_nt < 24u || memcmp(s->file + disk_nt, "PE\0\0", 4u)) goto invalid;
@@ -1405,34 +1409,94 @@ static int restore_pe_section_table(xxdebug_script *s, uint8_t *img, size_t img_
     if (optional_size > s->file_size - disk_opt || optional_size < (is64 ? 160u : 144u) || disk_nt != nt || rd16(s->file + disk_nt + 4u) != rd16(img + nt + 4u) ||
         rd16(s->file + disk_nt + 6u) != nsec || optional_size != rd16(img + nt + 20u) || rd16(s->file + disk_opt) != (is64 ? 0x20bu : 0x10bu) ||
         rd32(s->file + disk_opt + 32u) != rd32(img + opt + 32u) || rd32(s->file + disk_opt + 36u) != rd32(img + opt + 36u) ||
-        rd32(s->file + disk_opt + 56u) != img_size || rd32(s->file + disk_opt + 60u) != soh)
+        rd32(s->file + disk_opt + 56u) != img_size || rd32(s->file + disk_opt + 60u) != soh) {
+        if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+            fprintf(stderr, "[xxdebugscript] restore geometry: disk_nt=%llx nt=%x mach=%x/%x nsec=%u/%u optsz=%u/%u mag=%x soc=%x/%x soid=%x/%x soi=%x/%llx soh=%x/%x\n",
+                    (unsigned long long)disk_nt, nt, rd16(s->file + disk_nt + 4u), rd16(img + nt + 4u), rd16(s->file + disk_nt + 6u), nsec, optional_size,
+                    rd16(img + nt + 20u), rd16(s->file + disk_opt), rd32(s->file + disk_opt + 32u), rd32(img + opt + 32u), rd32(s->file + disk_opt + 36u),
+                    rd32(img + opt + 36u), rd32(s->file + disk_opt + 56u), (unsigned long long)img_size, rd32(s->file + disk_opt + 60u), soh);
         goto invalid;
+    }
     cached_base = is64 ? rd64(s->file + disk_opt + 24u) : rd32(s->file + disk_opt + 28u);
     live_base = is64 ? rd64(img + opt + 24u) : rd32(img + opt + 28u);
-    if (base != (s->image_base ? s->image_base : s->pe.image_base) || base != cached_base || base != live_base || declared_base != base) goto invalid;
+    if (base != (s->image_base ? s->image_base : s->pe.image_base) || base != cached_base || base != live_base || declared_base != base) {
+        if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+            fprintf(stderr, "[xxdebugscript] restore base: base=%llx image=%llx cached=%llx live=%llx declared=%llx\n",
+                    (unsigned long long)base, (unsigned long long)(s->image_base ? s->image_base : s->pe.image_base),
+                    (unsigned long long)cached_base, (unsigned long long)live_base, (unsigned long long)declared_base);
+        goto invalid;
+    }
     disk_sections = disk_opt + optional_size;
     sections = (size_t)opt + optional_size;
     bytes = (size_t)nsec * 40u;
     if (disk_sections > s->file_size || bytes > s->file_size - disk_sections || sections > img_size || bytes > img_size - sections || disk_sections > soh ||
-        bytes > soh - disk_sections || sections > soh || bytes > soh - sections)
+        bytes > soh - disk_sections || sections > soh || bytes > soh - sections) {
+        if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+            fprintf(stderr, "[xxdebugscript] restore bounds: disk_sections=%llx file=%llu sections=%llx img=%llu bytes=%llu soh=%x\n",
+                    (unsigned long long)disk_sections, (unsigned long long)s->file_size, (unsigned long long)sections, (unsigned long long)img_size,
+                    (unsigned long long)bytes, soh);
         goto invalid;
-    for (i = 0u; i < bytes; ++i) {
-        if (img[sections + i]) {
-            error = "RESTORE_SECTION_TABLE requires a completely erased live section table";
-            goto invalid;
+    }
+    {
+        for (i = 0u; i < bytes; ++i) {
+            if (img[sections + i]) {
+                live_erased = 0;
+                break;
+            }
+        }
+        if (!live_erased) {
+            /* Anti-dump packers may overwrite the live table with garbage
+             * instead of zeroes (PESpin 1.33 writes random/0xFF rows). Accept
+             * the restore when no live row can describe a mapped section. */
+            int live_usable = 1;
+            for (i = 0u; i < nsec; ++i) {
+                const uint8_t *row = img + sections + i * 40u;
+                uint32_t va = rd32(row + 12u), vs = rd32(row + 8u), raw = rd32(row + 16u);
+                uint32_t amount = vs > raw ? vs : raw;
+                if (va == 0u || va >= img_size || amount > img_size - va) {
+                    live_usable = 0;
+                    break;
+                }
+            }
+            if (live_usable) {
+                /* The live table is intact: leave it alone instead of
+                 * replacing it with the on-disk copy. */
+                *live_size = 0;
+                return 1;
+            }
         }
     }
     for (i = 0u; i < nsec; ++i) {
         const uint8_t *row = s->file + disk_sections + i * 40u;
         uint32_t rva = rd32(row + 12u), vs = rd32(row + 8u), raw = rd32(row + 16u), offset = rd32(row + 20u);
-        uint32_t amount = vs > raw ? vs : raw;
-        if (rva > img_size || amount > img_size - rva || (raw && (offset < soh || offset > s->file_size || raw > s->file_size - offset))) goto invalid;
+        /* The virtual size bounds the mapped image; raw size is file-aligned
+         * and may legitimately extend past SizeOfImage by padding (PESpin
+         * 1.33's last section: vs 0x285cc, raw 0x28600). */
+        uint32_t amount = vs;
+        if (rva > img_size || amount > img_size - rva || (raw && (offset < soh || offset > s->file_size || raw > s->file_size - offset))) {
+            if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+                fprintf(stderr, "[xxdebugscript] restore row %llu bad: rva=%x vs=%x raw=%x off=%x img=%llu soh=%x file=%llu\n",
+                        (unsigned long long)i, rva, vs, raw, offset, (unsigned long long)img_size, soh, (unsigned long long)s->file_size);
+            goto invalid;
+        }
         if (amount && oep >= base + rva && oep - base - rva < amount) entry_covered = 1;
     }
-    if (!entry_covered) goto invalid;
+    if (!entry_covered) {
+        if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+            fprintf(stderr, "[xxdebugscript] restore entry %llx not covered\n", (unsigned long long)oep);
+        goto invalid;
+    }
+    /* Anti-dump packers such as PESpin 1.33 put live thunks over the section
+     * table. Keep those bytes so rebuild_pe can relocate them and retarget
+     * the relative calls that use them. */
+    if (!live_erased && live_table != NULL && bytes <= live_capacity) {
+        memcpy(live_table, img + sections, bytes);
+        *live_size = bytes;
+    }
     memcpy(img + sections, s->file + disk_sections, bytes);
     return 1;
 invalid:
+    if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL) fprintf(stderr, "[xxdebugscript] restore_pe_section_table rejected: %s\n", error);
     js_throw(s->js, "%s", error);
     return 0;
 }
@@ -1445,7 +1509,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     size_t img_size, got = 0, overlay_offset = 0, overlay_size = 0;
     uint32_t nt, opt, soh, falign, salign, soi, dirbase, imp_rva, imp_size;
     uint32_t nsec, i, entry_rva, pstride;
-    int is64, is_wince, add_relocs, add_overlay, no_entry, restore_sections;
+    int is64, is_wince, add_relocs, add_overlay, no_entry, restore_sections, allow_header_change;
     RebFunc funcs[REB_MAX_IMPORTS];
     int func_count = 0;
     RebMod *mods = NULL;
@@ -1453,6 +1517,9 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     int mod_count = 0;
     uint8_t hdr[0x1000];
     size_t hr = 0;
+    uint8_t live_table[96u * 40u];
+    size_t live_size = 0;
+    uint32_t thunk_dest = 0;
     uint32_t new_rva, cursor, desc_rva;
     uint32_t last_va = 0;
     int last_sec = -1;
@@ -1464,8 +1531,11 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
 #define REB_STAGE(name) (reb_stage = (name))
     REB_STAGE("options");
     if (!option_boolean(s, "ADD_RELOCS", 1, &add_relocs) || !option_boolean(s, "ADD_OVERLAY", 0, &add_overlay) ||
-        !option_boolean(s, "RESTORE_SECTION_TABLE", 0, &restore_sections))
+        !option_boolean(s, "RESTORE_SECTION_TABLE", 0, &restore_sections) ||
+        !option_boolean(s, "ALLOW_HEADER_CHANGE", 0, &allow_header_change))
         goto failure;
+    if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+        fprintf(stderr, "[xxdebugscript] rebuild options relocs=%d overlay=%d restore=%d hdrchange=%d\n", add_relocs, add_overlay, restore_sections, allow_header_change);
     REB_STAGE("overlay");
     if (add_overlay) {
         size_t disk_nt, disk_opt, disk_sections, headers_end;
@@ -1562,8 +1632,16 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
      * Reject a changing/inconsistent adapter snapshot before interpreting
      * any offsets from the complete image. Bytes outside the image are not
      * compared even if the initial header read covered a larger mapping. */
-    if (memcmp(img, hdr, hr < img_size ? hr : img_size) != 0) goto failure;
-    if (restore_sections && !restore_pe_section_table(s, img, img_size, base, declared_base, oep, nt, opt, nsec, soh, is64)) goto failure;
+    /* Self-restoring packers rewrite the PE header while unpacking (PESpin
+     * overwrites its section table with 0xFF bytes as an anti-dump measure).
+     * The stability check catches a changing adapter snapshot; with
+     * ALLOW_HEADER_CHANGE the caller certifies that the change is expected and
+     * RESTORE_SECTION_TABLE can put the on-disk table back. */
+    if (!allow_header_change && memcmp(img, hdr, hr < img_size ? hr : img_size) != 0) {
+        if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL) fprintf(stderr, "[xxdebugscript] header bytes changed after image read\n");
+        goto failure;
+    }
+    if (restore_sections && !restore_pe_section_table(s, img, img_size, base, declared_base, oep, nt, opt, nsec, soh, is64, live_table, sizeof(live_table), &live_size)) goto failure;
 
     /* Rewriting headers and sections invalidates the Authenticode signature;
      * its directory also contains a file offset that no longer names the
@@ -1851,6 +1929,11 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                 reloc_dest = cursor;
                 cursor += reloc_size;
             }
+            if (live_size) {
+                cursor = (cursor + 3u) & ~3u;
+                thunk_dest = cursor;
+                cursor += (uint32_t)live_size;
+            }
             need = cursor - new_rva;
             if (new_rva > 256u * 1024u * 1024u || need > 16u * 1024u * 1024u) {
                 goto failure;
@@ -1893,6 +1976,56 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                     memcpy(e + 2, funcs[f].name, strlen(funcs[f].name) + 1);
                 }
                 for (m = 0; m < mod_count; m++) memcpy(ni + mods[m].name_rva, mods[m].module, strlen(mods[m].module) + 1);
+                if (live_size) {
+                    uint32_t table_rva = (uint32_t)(opt + rd16(hdr + nt + 20));
+                    uint32_t rows = rd16(hdr + nt + 6);
+                    uint32_t r;
+                    uint32_t patch_at[4096];
+                    size_t patch_count = 0u, p;
+                    if (table_rva + live_size > new_soi) goto failure;
+                    memcpy(ni + thunk_dest, live_table, live_size);
+                    /* The copied thunks are position-dependent: rebase their
+                     * own relative jumps, mapping references that stay inside
+                     * the block to the new copy. */
+                    {
+                        uint32_t o2;
+                        for (o2 = 0u; o2 + 5u <= live_size; ++o2) {
+                            uint8_t op = ni[thunk_dest + o2];
+                            int64_t target, moved;
+                            if (op != 0xe8u && op != 0xe9u) continue;
+                            target = (int64_t)table_rva + (int64_t)o2 + 5 + (int32_t)rd32(ni + thunk_dest + o2 + 1u);
+                            if (target >= (int64_t)table_rva && target < (int64_t)table_rva + (int64_t)live_size)
+                                moved = (int64_t)thunk_dest + (target - (int64_t)table_rva);
+                            else
+                                moved = target;
+                            put32(ni + thunk_dest + o2 + 1u, (uint32_t)(uint64_t)(moved - ((int64_t)thunk_dest + (int64_t)o2 + 5)));
+                        }
+                    }
+                    /* Collect call/jump references first: patching during the
+                     * byte scan would let rewritten displacement bytes be
+                     * parsed as opcodes. */
+                    for (r = 0u; r < rows && r < 96u; ++r) {
+                        const uint8_t *sr = ni + table_rva + r * 40u;
+                        uint32_t va = rd32(sr + 12u), vs = rd32(sr + 8u), raw = rd32(sr + 16u), o;
+                        uint32_t amount = vs > raw ? vs : raw;
+                        if (va >= new_soi) continue;
+                        if (amount > new_soi - va) amount = new_soi - va;
+                        for (o = va; o + 5u <= va + amount; ++o) {
+                            uint8_t op = ni[o];
+                            int64_t target;
+                            if (op != 0xe8u && op != 0xe9u) continue;
+                            target = (int64_t)o + 5 + (int32_t)rd32(ni + o + 1u);
+                            if (target < (int64_t)table_rva || target >= (int64_t)table_rva + (int64_t)live_size) continue;
+                            if (patch_count < sizeof(patch_at) / sizeof(patch_at[0])) patch_at[patch_count++] = o;
+                        }
+                    }
+                    for (p = 0u; p < patch_count; ++p) {
+                        uint32_t o = patch_at[p];
+                        int64_t target = (int64_t)o + 5 + (int32_t)rd32(ni + o + 1u);
+                        int64_t moved = (int64_t)thunk_dest + (target - (int64_t)table_rva);
+                        put32(ni + o + 1u, (uint32_t)(uint64_t)(moved - ((int64_t)o + 5)));
+                    }
+                }
 
                 /* patch headers in img: entry, import dir, sizeofimage, and
                  * grow the last section to cover the new region. */

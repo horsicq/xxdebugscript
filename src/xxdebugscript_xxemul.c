@@ -491,15 +491,31 @@ static int try_exec(emul_target *target, xxdebugscript_event *event)
 
 #define EMUL_LOOP_STEPS UINT64_C(200000000)
 
+/* Some packers legitimately decode a whole payload from a single hot page
+ * (ANDpakk2 executes its LZMA loop for hundreds of millions of steps inside
+ * one 4 KB page). XXDEBUGSCRIPT_LOOP_STEPS overrides the watchdog limit and
+ * 0 disables it, so such samples can be given the time they need. */
+static uint64_t emul_loop_limit(void)
+{
+    static uint64_t limit = UINT64_MAX;
+    if (limit == UINT64_MAX) {
+        const char *value = getenv("XXDEBUGSCRIPT_LOOP_STEPS");
+        limit = (value != NULL && value[0] != '\0') ? strtoull(value, NULL, 0) : EMUL_LOOP_STEPS;
+    }
+    return limit;
+}
+
 static int emul_loop_watchdog(emul_target *target, uint64_t address, xxdebugscript_event *event)
 {
     uint64_t page = address & ~UINT64_C(0xfff);
+    uint64_t limit = emul_loop_limit();
     if (page != target->loop_page) {
         target->loop_page = page;
         target->loop_steps = 0;
         return 0;
     }
-    if (++target->loop_steps < EMUL_LOOP_STEPS) return 0;
+    if (limit == 0u) return 0;
+    if (++target->loop_steps < limit) return 0;
     target->loop_steps = 0;
     event->kind = XXDEBUGSCRIPT_EVENT_EXCEPTION;
     event->address = address;

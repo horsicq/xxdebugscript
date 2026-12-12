@@ -27,6 +27,18 @@
  *                       exits before a clean entry was found (default false)
  *   ADD_RELOCS          keep the live base-relocation blob (default true)
  *   ADD_OVERLAY         append the input overlay (default true)
+ *   ENTRY_POLICY        hit (default), section-start, entry-section,
+ *                       entry-section-start, section-start-hit, page-start,
+ *                       prologue
+ *                       page-start: only page-aligned executions are entries
+ *                       (kkrunchy bundles, PECompact 3.x)
+ *                       prologue: wait for exit, then dump at the lowest
+ *                       function prologue in the decoded image (BIP)
+ *   DEFER_DUMP          keep running after the first entry and dump at exit
+ *   ALLOW_HEADER_CHANGE, RESTORE_SECTION_TABLE
+ *                       passed to dumpAndRebuildAsPE: accept a rewritten
+ *                       header and rebuild the section table from the file
+ *                       (anti-dump packers such as PESpin)
  */
 var OUTFILE = "unpacked.exe";
 var saved = false;
