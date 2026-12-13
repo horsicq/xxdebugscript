@@ -1736,18 +1736,11 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                     }
                 }
             }
-            if (stub_end > stub_va) {
-                uint32_t probe = imp_rva;
-                for (guard = 0u; guard < 256u && probe + 20u <= img_size; ++guard) {
-                    uint32_t name_rva2 = rd32(img + probe + 12u), ft2 = rd32(img + probe + 16u);
-                    if (!name_rva2 && !ft2) break;
-                    if (ft2 >= stub_va && ft2 - stub_va < stub_end - stub_va) {
-                        live_imports = -1; /* packer IAT, ignore the directory */
-                        break;
-                    }
-                    probe += 20u;
-                }
-            }
+            /* A directory whose IAT sits in the packer's stub section used to
+             * be rejected here. The directory parse below already classifies
+             * loader-only tables as live_imports == 2, so let the contents
+             * decide: PECompact 2.78a restores the application IAT into the
+             * entry section itself and the old pre-check discarded it. */
             if (live_imports < 0) live_imports = 0;
             else {
             guard = 0u;
@@ -1817,6 +1810,8 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
          * that shape. */
         /* live_imports == 2 means the restored table only loads DLLs (the
          * packer's own loader); the application IAT is elsewhere. */
+        if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+            fprintf(stderr, "[xxdebugscript] live_imports=%d funcs=%d\n", live_imports, func_count);
         if (live_imports != 1) {
         uint32_t a = salign;
         int in_run = 0;
@@ -1848,6 +1843,8 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
              * Rebuild every resolved run, including those descriptors. */
             if (n) {
                 if (func_count >= REB_MAX_IMPORTS) {
+                    if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+                        fprintf(stderr, "[xxdebugscript] import discovery cap at rva=%x\n", (unsigned)a);
                     goto failure;
                 }
                 if (in_run && strcmp(mods[mod_count].module, module)) {

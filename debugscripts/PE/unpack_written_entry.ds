@@ -36,6 +36,13 @@
  *                       function prologue in the decoded image (BIP)
  *                       heap-entry: dump at the first execution inside a PE
  *                       image mapped outside the packed image (NTkrnl)
+ *                       section-change: skip the stage section and dump at the
+ *                       first execution in a different section (Petite)
+ *                       page-change: skip the stage page and dump at the first
+ *                       execution on another page (Petite 2.2 installers)
+ *                       heap-api: wait for the first API call made from a PE
+ *                       image mapped outside the packed image and dump that
+ *                       image (PECompact 2.78a DLL loaders)
  *   DEFER_DUMP          keep running after the first entry and dump at exit
  *   ALLOW_HEADER_CHANGE, RESTORE_SECTION_TABLE
  *                       passed to dumpAndRebuildAsPE: accept a rewritten
@@ -64,6 +71,9 @@ var apiHooksArmed = false;
 var iatWatch = 0;
 var savedHeader = null;
 var savedHeaderSize = 0;
+var firstHitSection = null;
+var firstHitPage = null;
+var dumpedCandidate = 0;
 var apiDeferExitOnly = false;
 var headerEntryBp = 0;
 
@@ -183,6 +193,12 @@ function init() {
     need(file !== null, "cannot read the input binary");
     entrySection = findEntrySection(file);
     var pe_offset = file.read(0x3c, 4);
+    fileSectionTable = [];
+    fileSectionTableOffset = pe_offset + 24 + (file.read(pe_offset + 20, 2) & 0xffff);
+    var file_section_count = file.read(pe_offset + 6, 2) & 0xffff;
+    var table_index = 0;
+    for (; table_index < file_section_count * 40 && table_index < 96 * 40; ++table_index)
+        fileSectionTable.push(file.read(fileSectionTableOffset + table_index, 1) & 0xff);
     imageSize = file.read(pe_offset + 24 + 56, 4) >>> 0;
     OUTFILE = DEBUGGER.getOption("OUTFILE");
     need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
@@ -203,8 +219,8 @@ function init() {
         (entryPolicy != "hit" && entryPolicy != "section-start" &&
          entryPolicy != "entry-section" && entryPolicy != "entry-section-start" &&
          entryPolicy != "section-start-hit" && entryPolicy != "page-start" &&
-         entryPolicy != "prologue" && entryPolicy != "heap-entry" && entryPolicy != "api-defer"))
-        throw "Unpack: ENTRY_POLICY must be hit, section-start, entry-section, entry-section-start, section-start-hit, page-start, prologue, heap-entry or api-defer";
+         entryPolicy != "prologue" && entryPolicy != "heap-entry" && entryPolicy != "api-defer" && entryPolicy != "section-change" && entryPolicy != "page-change" && entryPolicy != "heap-api"))
+        throw "Unpack: ENTRY_POLICY must be hit, section-start, entry-section, entry-section-start, section-start-hit, page-start, prologue, heap-entry, api-defer, section-change, page-change or heap-api";
     resetOnIgnore = DEBUGGER.getOption("RESET_ON_IGNORE");
     if (typeof DEBUGGER.getOption("MAX_HITS") != "number") throw "Unpack: MAX_HITS must be a number";
 
@@ -221,6 +237,11 @@ function init() {
             DEBUGGER.log("Unpack: wrote " + OUTFILE + " (" + deferred.size() + " bytes), entry=" + hex(oepCandidate) + " [deferred exit dump]");
             return;
         }
+        if ((entryPolicy == "section-change" || entryPolicy == "page-change") && dumpedCandidate !== 0) {
+            DEBUGGER.log("Unpack: stage fallback at exit " + hex(dumpedCandidate));
+            dumpAndSave(dumpedCandidate, "stage fallback at exit");
+            return;
+        }
         if (entryPolicy == "api-defer" && pendingEntry !== null) {
             DEBUGGER.log("Unpack: dumping API-defer candidate at exit " + hex(pendingEntry));
             restoreHeader();
@@ -233,6 +254,51 @@ function init() {
                 DEBUGGER.log("Unpack: prologue scan found " + hex(prologueEntry));
                 dumpAndSave(prologueEntry, "lowest function prologue");
                 return;
+            }
+        }
+        if (entryPolicy == "heap-api" && heapCandidateBase !== 0) {
+            DEBUGGER.log("Unpack: dumping heap image " + hex(heapCandidateBase) + " at exit (entry " + hex(heapCandidateEntry) + ")");
+            dumpAndSave(heapCandidateBase + heapCandidateEntry, "heap image at exit", heapCandidateBase);
+            return;
+        }
+        if (entryPolicy == "heap-api") {
+            var ci = allocCandidates.length - 1;
+            for (; ci >= 0; --ci) {
+                var cand = allocCandidates[ci];
+                DEBUGGER.log("Unpack: candidate at exit " + hex(cand.base) + " size=" + hex(cand.size) +
+                    " mz=" + hex(DEBUGGER.readU16(cand.base)) + " nt=" + hex(DEBUGGER.readU32(cand.base + 0x3c)));
+                if (DEBUGGER.readU16(cand.base) !== 0x5a4d) continue;
+                var cnt = DEBUGGER.readU32(cand.base + 0x3c);
+                if (cnt < 0x40 || cnt > 0x1000) continue;
+                if (DEBUGGER.readU32(cand.base + cnt) !== 0x4550) continue;
+                var copt = cnt + 24;
+                var csize = DEBUGGER.readU32(cand.base + copt + 56);
+                var centry = DEBUGGER.readU32(cand.base + copt + 16);
+                if (!csize || centry === 0 || centry >= csize) continue;
+                DEBUGGER.log("Unpack: dumping heap image " + hex(cand.base) + " at exit (entry " + hex(centry) + ")");
+                dumpAndSave(cand.base + centry, "heap image at exit", cand.base);
+                return;
+            }
+            /* PECompact 2.78a DLL: the payload is decompressed in place and the
+             * packed entry stub is rewritten to a jmp to the original entry. */
+            var cnt2 = DEBUGGER.readU32(imageBase + 0x3c);
+            var opt2 = cnt2 + 24;
+            var hdrEntry = DEBUGGER.readU32(imageBase + opt2 + 16);
+            if (hdrEntry && hdrEntry < (imageSize || 0x40000000) && DEBUGGER.readU8(imageBase + hdrEntry) === 0xe9) {
+                var rel = DEBUGGER.readU32(imageBase + hdrEntry + 1);
+                if (rel >= 0x80000000) rel -= 0x100000000;
+                var target = imageBase + hdrEntry + 5 + rel;
+                var trva = target - imageBase;
+                if (trva > 0 && trva < (imageSize || 0x40000000)) {
+                    DEBUGGER.log("Unpack: entry stub patched to jmp " + hex(target) + ", dumping the in-place image");
+                    /* Publish the real entry: the rebuilder uses the live entry
+                     * section to tell the packer's import stub from the
+                     * application imports. */
+                    try { DEBUGGER.writeU32(imageBase + opt2 + 16, trva); } catch (e) { }
+                    restoreFileSectionTable();
+                    dumpAndSave(target, "in-place unpack (patched entry stub)");
+                    return;
+                }
             }
         }
         if (postMortem && lastDump !== null) {
@@ -254,6 +320,13 @@ function init() {
                 DEBUGGER.setHardwareBreakpoint(oepVa, function () {
                     dumpAndSave(oepVa, "supplied OEP_RVA");
                 }, 1);
+                return;
+            }
+            if (entryPolicy == "heap-api") {
+                DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
+                    "; waiting for an API call from a mapped heap image");
+                armHeapHooks();
+                armAllocHook();
                 return;
             }
             DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
@@ -304,7 +377,7 @@ function armHeaderWatch() {
  * (NTkrnl Protector class). Walk down to a 4 KB boundary holding a PE header
  * whose SizeOfImage covers the candidate address. */
 function heapImageBase(address) {
-    var floor = imageBase > address - 0x2000000 ? imageBase : address - 0x2000000;
+    var floor = address > 0x2000000 ? address - 0x2000000 : 0x10000;
     var page = address - (address % 0x1000);
     for (; page >= floor && page + 0x400 < address + 0x1000; page -= 0x1000) {
         if (DEBUGGER.readU8(page) !== 0x4d || DEBUGGER.readU8(page + 1) !== 0x5a) continue;
@@ -423,6 +496,132 @@ function armApiHooks() {
     }
 }
 
+/* heap-api: loaders such as PECompact 2.78a DLL map the original image into a
+ * fresh allocation and call its entry. Waiting for written pages costs a JS
+ * callback per instruction of the whole decompression loop, so watch API
+ * calls instead: the first call whose caller lies in a mapped PE image
+ * identifies the payload image. */
+var heapHooks = {};
+var heapCandidateBase = 0;
+var heapCandidateEntry = 0;
+var allocCandidates = [];
+var fileSectionTable = [];
+var fileSectionTableOffset = 0;
+var pendingAllocSize = 0;
+function armHeapHooks() {
+    var names = ["kernel32.dll!GetModuleHandleA", "kernel32.dll!GetModuleHandleW",
+                 "kernel32.dll!GetCommandLineA", "kernel32.dll!GetCommandLineW",
+                 "kernel32.dll!LoadLibraryA",
+                 "kernel32.dll!GetProcAddress", "kernel32.dll!TlsGetValue",
+                 "kernel32.dll!InitializeCriticalSection", "user32.dll!MessageBoxA",
+                 "user32.dll!CreateWindowExA"];
+    var i = 0;
+    for (; i < names.length; ++i) {
+        if (heapHooks[names[i]]) continue;
+        try { DEBUGGER.setApiBreakpoint(names[i], onHeapApi, 0); heapHooks[names[i]] = true; } catch (e) { }
+    }
+}
+
+/* The loader allocates the original image with VirtualAlloc and then copies
+ * its header: watch the allocation for a PE header and break at its entry.
+ * This does not depend on the payload calling a hooked API. */
+function armAllocHook() {
+    if (heapHooks["alloc"]) return;
+    heapHooks["alloc"] = true;
+    try { DEBUGGER.setApiBreakpoint("kernel32.dll!VirtualAlloc", onAlloc, 0); } catch (e) { }
+    try { DEBUGGER.setApiBreakpoint("kernel32.dll!VirtualAllocEx", onAlloc, 0); } catch (e) { }
+}
+
+function onAlloc() {
+    if (saved) return;
+    armHeapHooks();
+    var sp = DEBUGGER.pointerSize() === 8 ? DEBUGGER.reg("rsp") : DEBUGGER.reg("esp");
+    var ret = DEBUGGER.pointerSize() === 8 ? DEBUGGER.readU64(sp) : DEBUGGER.readU32(sp);
+    if (ret < 0x10000) return;
+    /* x86 cdecl: [sp]=ret, [sp+4]=lpAddress, [sp+8]=dwSize */
+    pendingAllocSize = DEBUGGER.readU32(sp + 8);
+    try { DEBUGGER.setBreakpointOnce(ret, onAllocReturn); } catch (e) { }
+}
+
+function onAllocReturn() {
+    var size = pendingAllocSize;
+    pendingAllocSize = 0;
+    if (saved) return;
+    var base = DEBUGGER.pointerSize() === 8 ? DEBUGGER.reg("rax") : DEBUGGER.reg("eax");
+    if (!base || (base % 0x1000) !== 0) return;
+    if (size >= 0x10000) {
+        allocCandidates.push({ base: base, size: size });
+        DEBUGGER.log("Unpack: candidate image allocation at " + hex(base) + " (" + hex(size) + " bytes)");
+    }
+    if (heapImageBase(base) !== 0) return;
+    DEBUGGER.log("Unpack: allocation at " + hex(base) + ", watching for a PE header");
+    try {
+        DEBUGGER.setWriteWatch(base, 0x400, function () { checkHeapImage(base); }, 0);
+    } catch (e) { DEBUGGER.log("Unpack: allocation watch unavailable: " + e); }
+}
+
+function checkHeapImage(base) {
+    if (saved) return;
+    if (DEBUGGER.readU16(base) !== 0x5a4d) return;
+    var nt = DEBUGGER.readU32(base + 0x3c);
+    if (nt < 0x40 || nt > 0x1000) return;
+    if (DEBUGGER.readU32(base + nt) !== 0x4550) return;
+    var opt = nt + 24;
+    var size = DEBUGGER.readU32(base + opt + 56);
+    var entry = DEBUGGER.readU32(base + opt + 16);
+    if (!size || size > 0x4000000 || entry === 0 || entry >= size) return;
+    DEBUGGER.log("Unpack: heap image header at " + hex(base) + ", entry " + hex(entry));
+    heapCandidateBase = base;
+    heapCandidateEntry = entry;
+    DEBUGGER.setHardwareBreakpoint(base + entry, function () {
+        if (saved) return;
+        DEBUGGER.log("Unpack: heap image entry hit " + hex(DEBUGGER.ip()));
+        dumpAndSave(DEBUGGER.ip(), "heap image entry", base);
+    }, 1);
+}
+
+function heapFunctionStart(address) {
+    var limit = address - 0x100;
+    var i = address - 1;
+    for (; i >= limit; --i) {
+        var b = DEBUGGER.readU8(i);
+        if (b === 0x55 && DEBUGGER.readU8(i + 1) === 0x8b && DEBUGGER.readU8(i + 2) === 0xec) return i;
+        if (b === 0x55 && DEBUGGER.readU8(i + 1) === 0x89 && DEBUGGER.readU8(i + 2) === 0xe5) return i;
+    }
+    return address;
+}
+
+function onHeapApi() {
+    if (saved) return;
+    armHeapHooks();
+    var sp = DEBUGGER.pointerSize() === 8 ? DEBUGGER.reg("rsp") : DEBUGGER.reg("esp");
+    var ret = DEBUGGER.pointerSize() === 8 ? DEBUGGER.readU64(sp) : DEBUGGER.readU32(sp);
+    var rva = ret - imageBase;
+    if (rva >= 0 && rva < (imageSize || 0x40000000)) return; /* packer stage */
+    var base = heapImageBase(ret);
+    if (base === 0) return;
+    var nt = DEBUGGER.readU32(base + 0x3c);
+    var opt = nt + 24;
+    var size = DEBUGGER.readU32(base + opt + 56);
+    var entryRva = DEBUGGER.readU32(base + opt + 16);
+    var oep = (entryRva !== 0 && (size === 0 || entryRva < size)) ? base + entryRva : heapFunctionStart(ret);
+    DEBUGGER.log("Unpack: API call from heap image " + hex(base) + " (caller " + hex(ret) +
+        ", entry " + hex(oep - base) + "), dumping");
+    dumpAndSave(oep, "first API call from a heap image", base);
+}
+
+/* Anti-dump packers zero the live section table after unpacking (PECompact
+ * 2.78a). Put the input file's table back so the rebuilt image gets a usable
+ * geometry; the virtual sizes are the unpacked ones. */
+function restoreFileSectionTable() {
+    if (!fileSectionTable.length) return;
+    var i = 0;
+    for (; i < fileSectionTable.length; ++i) {
+        try { DEBUGGER.writeU8(imageBase + fileSectionTableOffset + i, fileSectionTable[i]); } catch (e) { return; }
+    }
+    DEBUGGER.log("Unpack: restored the input section table for the dump");
+}
+
 function armWritten() {
     if (writtenBp) DEBUGGER.removeBreakpoint(writtenBp);
     /* Arm first: the adapter clears its skip list together with the written
@@ -458,6 +657,39 @@ function armWritten() {
         if (entryPolicy == "prologue") {
             ++hits;
             return;
+        }
+        /* section-change: the first written-page hit is a stage in one section;
+         * the application entry is the first execution in a different section
+         * (Petite 2.2 installers, several real-world samples). */
+        if (entryPolicy == "section-change") {
+            if (firstHitSection === null) {
+                firstHitSection = hitSection;
+                dumpedCandidate = ip;
+                if (hits < 8) DEBUGGER.log("Unpack: section-change stage at " + hex(ip) + " (section " + hex(firstHitSection ? firstHitSection.start : 0) + ")");
+                ++hits;
+                return;
+            }
+            if (hitSection !== null && firstHitSection !== null && hitSection.start === firstHitSection.start) {
+                ++hits;
+                return;
+            }
+        }
+        /* page-change: the first written-page hit is a stage (Petite runs its
+         * decompressor from the tail of the destination section); the payload
+         * entry is the first execution on a different page after that. */
+        if (entryPolicy == "page-change") {
+            var hitPage = ip & ~0xfff;
+            if (firstHitPage === null) {
+                firstHitPage = hitPage;
+                dumpedCandidate = ip;
+                if (hits < 8) DEBUGGER.log("Unpack: page-change stage at " + hex(ip));
+                ++hits;
+                return;
+            }
+            if (hitPage === firstHitPage) {
+                ++hits;
+                return;
+            }
         }
         /* page-start: packers run their loader from an unaligned stage and
          * transfer to the application entry at a page boundary (kkrunchy
@@ -562,6 +794,17 @@ function imageBaseBelow(address) {
 
 function dumpAndSave(oepVa, source, heapBase) {
     var dump = null;
+    /* Publish the dump entry in the live header before rebuilding: the
+     * rebuilder uses the live entry section to tell the packer's import stub
+     * from the application imports (PECompact 2.78a keeps its stub entry). */
+    if (!heapBase && imageBase && oepVa > imageBase && oepVa - imageBase < (imageSize || 0x40000000)) {
+        try {
+            var liveNt = DEBUGGER.readU32(imageBase + 0x3c);
+            if (liveNt > 0x40 && liveNt < 0x1000) DEBUGGER.writeU32(imageBase + liveNt + 24 + 16, oepVa - imageBase);
+            DEBUGGER.log("Unpack: live header entry now " + hex(DEBUGGER.readU32(imageBase + liveNt + 24 + 16)) +
+                " importDir " + hex(DEBUGGER.readU32(imageBase + liveNt + 24 + 96 + 8)));
+        } catch (e) { }
+    }
     if (heapBase && heapBase !== 0) {
         try { dump = DEBUGGER.dumpAndRebuildAsPE(oepVa, heapBase); } catch (e) { dump = null; }
         need(dump !== null, "dumpAndRebuildAsPE (heap base) returned null");
