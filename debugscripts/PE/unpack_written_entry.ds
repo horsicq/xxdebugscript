@@ -543,7 +543,9 @@ function onAlloc() {
     if (ret < 0x10000) return;
     /* x86 cdecl: [sp]=ret, [sp+4]=lpAddress, [sp+8]=dwSize */
     pendingAllocSize = DEBUGGER.readU32(sp + 8);
-    try { DEBUGGER.setBreakpointOnce(ret, onAllocReturn); } catch (e) { }
+    /* Hidden one-shot breakpoint: a software breakpoint would write 0xCC into
+     * the loader (tElock and other anti-BPX stubs hash/scan their own code). */
+    try { DEBUGGER.setHardwareBreakpoint(ret, onAllocReturn, 1); } catch (e) { }
 }
 
 function onAllocReturn() {
