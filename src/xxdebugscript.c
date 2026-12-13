@@ -1617,6 +1617,39 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     if (falign == 0) falign = 0x200;
     if (salign == 0) salign = 0x1000;
     if ((falign & (falign - 1)) || falign > 0x10000u || (salign & (salign - 1)) || salign > 0x1000000u) goto failure;
+    /* Anti-dump protectors keep a recognizable NT header but corrupt its
+     * geometry: tElock 0.80/0.90 set NumberOfSections to 0xFFFF while the
+     * entry, SizeOfImage and SizeOfHeaders still describe the mapped image.
+     * Use the input file's header in that case; the dump entry is written back
+     * below, and RESTORE_SECTION_TABLE keeps the table authoritative. */
+    if (header_from_file && !header_replaced && s->file && s->file_size >= 0x40u && s->file[0] == 'M' && s->file[1] == 'Z' &&
+        (nsec == 0u || nsec > 96u || soi == 0u || soh == 0u || soh > soi ||
+         (uint64_t)opt + rd16(hdr + nt + 20) + (uint64_t)nsec * 40u > soh)) {
+        size_t file_header = s->file_size < sizeof(hdr) ? s->file_size : sizeof(hdr);
+        uint32_t file_nt = rd32(s->file + 0x3c);
+        if (file_nt <= file_header && file_header - file_nt >= 24u && !memcmp(s->file + file_nt, "PE\0\0", 4) &&
+            rd16(s->file + file_nt + 6) > 0u && rd16(s->file + file_nt + 6) <= 96u) {
+            memcpy(hdr, s->file, file_header);
+            hr = file_header;
+            header_replaced = 1;
+            nt = rd32(hdr + 0x3c);
+            opt = nt + 24;
+            if (opt > hr || hr - opt < 64u) goto failure;
+            is64 = rd16(hdr + opt) == 0x20b;
+            is_wince = !is64 && rd16(hdr + opt + 68) == 9;
+            pstride = is64 ? 8u : 4u;
+            no_entry = oep == 0u && (rd16(hdr + nt + 22) & 0x2000u) && rd32(hdr + opt + 16) == 0u;
+            nsec = rd16(hdr + nt + 6);
+            soi = rd32(hdr + opt + 56);
+            soh = rd32(hdr + opt + 60);
+            salign = rd32(hdr + opt + 32);
+            falign = rd32(hdr + opt + 36);
+            if (falign == 0) falign = 0x200;
+            if (salign == 0) salign = 0x1000;
+            if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+                fprintf(stderr, "[xxdebugscript] degenerate live geometry, using the file header\n");
+        }
+    }
     /* Some protectors (Private EXE Protector) restore/generate code beyond the
      * declared SizeOfImage and execute it there. Grow the dump window so the
      * OEP is inside the image; the last section is grown below to cover it. */
