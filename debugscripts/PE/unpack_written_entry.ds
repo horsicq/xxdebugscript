@@ -27,6 +27,9 @@
  *                       exits before a clean entry was found (default false)
  *   ADD_RELOCS          keep the live base-relocation blob (default true)
  *   ADD_OVERLAY         append the input overlay (default true)
+ *   BYPASS_TELOCK_CRC   patch the tElock 0.92+-1.00 header CRC branch
+ *                       (the file is intact; the stub's anti-tamper check
+ *                       rejects emulated timing) before the entry detection
  *   ENTRY_POLICY        hit (default), section-start, entry-section,
  *                       entry-section-start, section-start-hit, page-start,
  *                       prologue
@@ -76,6 +79,7 @@ var firstHitPage = null;
 var dumpedCandidate = 0;
 var apiDeferExitOnly = false;
 var headerEntryBp = 0;
+var telockBypass = false;
 
 function getScriptInfo() {
     return { name: "Generic written-page unpack (PE32/PE32+)", version: "1.1.0" };
@@ -84,7 +88,7 @@ function getDescription() {
     return "Runs the packer, stops at the first execution on a page the packer wrote, and dumps a rebuilt PE.";
 }
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe";OEP_RVA=0;SKIP_RVA="";ENTRY_POLICY="hit";DEFER_DUMP=false;API_DEFER_EXIT_ONLY=false;INCLUDE_ENTRY_SECTION=false;RESET_ON_IGNORE=false;POST_MORTEM=false;MAX_HITS=200000;ADD_RELOCS=true;ADD_OVERLAY=true;';
+    return 'OUTFILE="unpacked.exe";OEP_RVA=0;SKIP_RVA="";ENTRY_POLICY="hit";DEFER_DUMP=false;BYPASS_TELOCK_CRC=false;API_DEFER_EXIT_ONLY=false;INCLUDE_ENTRY_SECTION=false;RESET_ON_IGNORE=false;POST_MORTEM=false;MAX_HITS=200000;ADD_RELOCS=true;ADD_OVERLAY=true;';
 }
 function need(condition, message) { if (!condition) throw "Unpack: " + message; }
 
@@ -208,6 +212,8 @@ function init() {
     need(typeof DEBUGGER.getOption("DEFER_DUMP") == "boolean", "DEFER_DUMP must be boolean");
     need(typeof DEBUGGER.getOption("API_DEFER_EXIT_ONLY") == "boolean", "API_DEFER_EXIT_ONLY must be boolean");
     apiDeferExitOnly = DEBUGGER.getOption("API_DEFER_EXIT_ONLY");
+    need(typeof DEBUGGER.getOption("BYPASS_TELOCK_CRC") == "boolean", "BYPASS_TELOCK_CRC must be boolean");
+    telockBypass = DEBUGGER.getOption("BYPASS_TELOCK_CRC");
     need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
     need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
     skipRanges = parseSkip(DEBUGGER.getOption("SKIP_RVA"));
@@ -332,6 +338,7 @@ function init() {
             }
             DEBUGGER.log("Unpack: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
                 "; waiting for execution on a written page");
+            armTelockBypass();
             armHeaderWatch();
             armWritten();
         }
@@ -668,6 +675,51 @@ function restoreFileSectionTable() {
         try { DEBUGGER.writeU8(imageBase + fileSectionTableOffset + i, fileSectionTable[i]); } catch (e) { return; }
     }
     DEBUGGER.log("Unpack: restored the input section table for the dump");
+}
+
+/* tElock 0.92a-1.00 verify a CRC of the transformed packed section before
+ * transferring control. The stub decrypts itself first, so the check bytes are
+ * not readable at the packed entry; scan again from the first API call (the
+ * stub has decrypted itself by then) and force ZF at the failing branch. */
+var telockScans = 0, telockArmed = 0;
+function telockScan() {
+    if (!telockBypass || imageBase === 0 || telockArmed) return;
+    telockScans++;
+    var start = entrySection !== null ? entrySection.start : 0x1000;
+    var end = entrySection !== null ? entrySection.end : 0x40000;
+    if (end - start > 0x80000) end = start + 0x80000;
+    for (var a = start; a + 40 < end; ++a) {
+        var addr = imageBase + a;
+        if (DEBUGGER.readU8(addr) !== 0xf7 || DEBUGGER.readU8(addr + 1) !== 0xd0) continue;
+        if (DEBUGGER.readU8(addr + 2) !== 0x33 || (DEBUGGER.readU8(addr + 3) & 0xf8) !== 0x80) continue;
+        if (DEBUGGER.readU8(addr + 8) !== 0x35) continue;
+        if (DEBUGGER.readU8(addr + 13) !== 0x33 || DEBUGGER.readU8(addr + 14) !== 0x85) continue;
+        if (DEBUGGER.readU8(addr + 19) !== 0xf7 || DEBUGGER.readU8(addr + 20) !== 0xd0) continue;
+        if (DEBUGGER.readU8(addr + 21) !== 0x2b || DEBUGGER.readU8(addr + 22) !== 0x85) continue;
+        if (DEBUGGER.readU8(addr + 27) !== 0x61) continue;
+        if (DEBUGGER.readU8(addr + 28) !== 0x0f || DEBUGGER.readU8(addr + 29) !== 0x85) continue;
+        telockArmed = 1;
+        var jne = addr + 28;
+        DEBUGGER.log("Unpack: tElock CRC branch at " + hex(jne) + ", forcing ZF");
+        try {
+            DEBUGGER.setHardwareBreakpoint(jne, function () {
+                DEBUGGER.setReg("eflags", DEBUGGER.reg("eflags") | 0x40);
+            }, 0);
+        } catch (e) { DEBUGGER.log("Unpack: tElock bypass unavailable: " + e); }
+        return;
+    }
+    if (telockScans < 6) {
+        try {
+            DEBUGGER.setApiBreakpoint("kernel32.dll!GetModuleHandleA", function () { telockScan(); }, 0);
+        } catch (e) { }
+    } else {
+        DEBUGGER.log("Unpack: no tElock CRC branch found");
+    }
+}
+
+function armTelockBypass() {
+    if (!telockBypass) return;
+    telockScan();
 }
 
 function armWritten() {
