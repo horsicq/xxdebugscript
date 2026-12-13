@@ -295,6 +295,7 @@ function init() {
                      * section to tell the packer's import stub from the
                      * application imports. */
                     try { DEBUGGER.writeU32(imageBase + opt2 + 16, trva); } catch (e) { }
+                    restoreImportTable();
                     restoreFileSectionTable();
                     dumpAndSave(target, "in-place unpack (patched entry stub)");
                     return;
@@ -505,6 +506,8 @@ var heapHooks = {};
 var heapCandidateBase = 0;
 var heapCandidateEntry = 0;
 var allocCandidates = [];
+var importSnapshot = null;
+var snapshotPending = false;
 var fileSectionTable = [];
 var fileSectionTableOffset = 0;
 var pendingAllocSize = 0;
@@ -551,6 +554,7 @@ function onAllocReturn() {
     if (!base || (base % 0x1000) !== 0) return;
     if (size >= 0x10000) {
         allocCandidates.push({ base: base, size: size });
+        snapshotPending = true;
         DEBUGGER.log("Unpack: candidate image allocation at " + hex(base) + " (" + hex(size) + " bytes)");
     }
     if (heapImageBase(base) !== 0) return;
@@ -597,6 +601,17 @@ function onHeapApi() {
     var sp = DEBUGGER.pointerSize() === 8 ? DEBUGGER.reg("rsp") : DEBUGGER.reg("esp");
     var ret = DEBUGGER.pointerSize() === 8 ? DEBUGGER.readU64(sp) : DEBUGGER.readU32(sp);
     var rva = ret - imageBase;
+    /* First API call after the payload allocation: the image is decompressed
+     * and the loader has not resolved a single slot yet. Keep a copy so the
+     * import names/ordinals survive the in-place IAT fixup (PECompact 2.78a). */
+    if (snapshotPending && importSnapshot === null && imageBase && imageSize) {
+        try {
+            importSnapshot = DEBUGGER.read(imageBase, imageSize);
+            snapshotPending = false;
+            if (importSnapshot !== null)
+                DEBUGGER.log("Unpack: snapshot of " + hex(imageSize) + " image bytes for the import table");
+        } catch (e) { }
+    }
     if (rva >= 0 && rva < (imageSize || 0x40000000)) return; /* packer stage */
     var base = heapImageBase(ret);
     if (base === 0) return;
@@ -608,6 +623,39 @@ function onHeapApi() {
     DEBUGGER.log("Unpack: API call from heap image " + hex(base) + " (caller " + hex(ret) +
         ", entry " + hex(oep - base) + "), dumping");
     dumpAndSave(oep, "first API call from a heap image", base);
+}
+
+/* Restore the import look-up table captured before the loader resolved it.
+ * PECompact 2.78a overwrites every ILT slot with the resolved thunk address;
+ * the original names/ordinals are only readable at the first API call after
+ * the payload allocation. */
+function restoreImportTable() {
+    if (importSnapshot === null || !imageBase || !imageSize) return;
+    var nt = DEBUGGER.readU32(imageBase + 0x3c);
+    if (nt < 0x40 || nt > 0x1000) return;
+    var opt = nt + 24;
+    var impRva = DEBUGGER.readU32(imageBase + opt + 96 + 8);
+    if (!impRva || impRva + 20 > imageSize) return;
+    var desc = imageBase + impRva;
+    var restored = 0, k = 0, j = 0;
+    for (; k < 64; ++k) {
+        var oft = DEBUGGER.readU32(desc + k * 20);
+        var nrva = DEBUGGER.readU32(desc + k * 20 + 12);
+        var ft = DEBUGGER.readU32(desc + k * 20 + 16);
+        if (!oft && !nrva && !ft) break;
+        if (!oft || oft >= imageSize) continue;
+        for (j = 0; j < 4096; ++j) {
+            var off = oft + j * 4;
+            if (off + 4 > imageSize) break;
+            var value = importSnapshot.read(off, 4) >>> 0;
+            if (value === 0) { DEBUGGER.writeU32(imageBase + off, 0); break; }
+            /* Keep only original metadata: name RVAs and ordinal thunks. */
+            if ((value & 0x80000000) === 0 && value >= imageSize) break;
+            DEBUGGER.writeU32(imageBase + off, value);
+            ++restored;
+        }
+    }
+    if (restored) DEBUGGER.log("Unpack: restored " + restored + " import slots from the snapshot");
 }
 
 /* Anti-dump packers zero the live section table after unpacking (PECompact
