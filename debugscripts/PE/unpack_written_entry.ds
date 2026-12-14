@@ -76,6 +76,7 @@ var firstHitPage = null;
 var dumpedCandidate = 0;
 var apiDeferExitOnly = false;
 var headerEntryBp = 0;
+var stageReturnArmed = false;
 
 function getScriptInfo() {
     return { name: "Generic written-page unpack (PE32/PE32+)", version: "1.1.0" };
@@ -219,8 +220,8 @@ function init() {
         (entryPolicy != "hit" && entryPolicy != "section-start" &&
          entryPolicy != "entry-section" && entryPolicy != "entry-section-start" &&
          entryPolicy != "section-start-hit" && entryPolicy != "page-start" &&
-         entryPolicy != "prologue" && entryPolicy != "heap-entry" && entryPolicy != "api-defer" && entryPolicy != "section-change" && entryPolicy != "page-change" && entryPolicy != "heap-api"))
-        throw "Unpack: ENTRY_POLICY must be hit, section-start, entry-section, entry-section-start, section-start-hit, page-start, prologue, heap-entry, api-defer, section-change, page-change or heap-api";
+         entryPolicy != "prologue" && entryPolicy != "heap-entry" && entryPolicy != "api-defer" && entryPolicy != "section-change" && entryPolicy != "page-change" && entryPolicy != "stage-return" && entryPolicy != "heap-api"))
+        throw "Unpack: ENTRY_POLICY must be hit, section-start, entry-section, entry-section-start, section-start-hit, page-start, prologue, heap-entry, api-defer, section-change, page-change, stage-return or heap-api";
     resetOnIgnore = DEBUGGER.getOption("RESET_ON_IGNORE");
     if (typeof DEBUGGER.getOption("MAX_HITS") != "number") throw "Unpack: MAX_HITS must be a number";
 
@@ -682,6 +683,7 @@ function armWritten() {
          * are irrelevant (and can reach the hit cap); only the IAT/API hooks
          * or the exit handler act. */
         if (entryPolicy == "api-defer" && pendingEntry !== null) return;
+        if (stageReturnArmed) return;
         var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start" || entryPolicy == "page-start" || entryPolicy == "prologue" || entryPolicy == "api-defer";
         if (!includeEntry && !wantEntry && entrySection !== null) {
             var rva = ip - imageBase;
@@ -700,6 +702,34 @@ function armWritten() {
             ++hits;
             if (resetOnIgnore) { DEBUGGER.resetWrittenPages(); }
             return;
+        }
+        /* stage-return: a stub pushes the payload entry on the stack and jumps
+         * into a written stage (Upack 0.399: push entry; jmp decompressor;
+         * ...; ret). The deepest stack value inside the entry section is the
+         * return address the stage will use. Skip the stage in C so its
+         * per-instruction hits do not cross into the script, then break at the
+         * candidate and dump there. */
+        if (entryPolicy == "stage-return" && entrySection !== null &&
+            (hitSection === null || hitSection.start != entrySection.start || hitSection.end != entrySection.end)) {
+            var sp = DEBUGGER.pointerSize() === 8 ? DEBUGGER.reg("rsp") : DEBUGGER.reg("esp");
+            var slot = 0, best = 0, bestSlot = -1;
+            for (; slot < 64; ++slot) {
+                var value = DEBUGGER.pointerSize() === 8 ? DEBUGGER.readU64(sp + slot * 8) : DEBUGGER.readU32(sp + slot * 4);
+                if (value < imageBase + entrySection.start || value >= imageBase + entrySection.end) continue;
+                best = value;
+                bestSlot = slot;
+            }
+            if (best !== 0) {
+                stageReturnArmed = true;
+                if (hitSection !== null)
+                    DEBUGGER.setWrittenExecSkip(imageBase + hitSection.start, imageBase + hitSection.end);
+                DEBUGGER.log("Unpack: stage at " + hex(ip) + " (section " + hex(hitSection === null ? 0 : hitSection.start) +
+                    "), entry candidate " + hex(best) + " at stack slot " + bestSlot);
+                DEBUGGER.setHardwareBreakpoint(best, function () {
+                    dumpAndSave(best, "stage return address");
+                }, 1);
+                return;
+            }
         }
         /* prologue: the payload is only decrypted late and its entry is a
          * function start (55 8B EC). Wait for exit, then scan the decoded
