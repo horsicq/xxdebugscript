@@ -1,0 +1,170 @@
+// Author: hors <horsicq@gmail.com>
+/* ANDpakk2 (0.06/0.18) unpacker.
+ *
+ * The packed file is one huge "ANDpakk2" section. Its entry is the classic
+ * aPLib x86 depacker: it decodes the stream that starts right after the
+ * section table into a scratch mapping and 'ret's into the decoded stage-2
+ * loader. Stage 2 resolves its APIs, allocates the original image and
+ * transfers to the original entry - the guest-side cost is dominated by
+ * stage 2, so this script decodes stage 1 statically (native aPLib, the
+ * exact semantics of the embedded depacker) and re-enters the guest at the
+ * stage-2 blob with the register/stack state the depacker leaves behind. */
+var OUTFILE = "unpacked.exe";
+var base = 0, entryVA = 0, streamOff = 0, stageVA = 0, imageEnd = 0;
+var saved = false;
+
+function getScriptInfo() {
+    return { name: "ANDpakk2 (Windows)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Decodes ANDpakk2's aPLib stage statically, runs the decoded stage-2 loader in the emulator and dumps the restored image at the original entry.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";MAX_BLOB=0x2000000;';
+}
+function need(condition, message) { if (!condition) throw "ANDpakk2: " + message; }
+
+function fileValue(offset, width) {
+    var value = 0, factor = 1, i = 0;
+    if (offset < 0 || width < 1 || offset + width > Binary.size()) throw "ANDpakk2: truncated PE metadata";
+    for (; i < width; ++i) { value += Binary.readU8(offset + i) * factor; factor *= 256; }
+    return value;
+}
+
+function init() {
+    need(Binary.size() >= 0x100 && fileValue(0, 2) === 0x5a4d, "expected a Windows PE");
+    var nt = fileValue(0x3c, 4);
+    need(nt > 0 && nt + 24 <= Binary.size() && fileValue(nt, 4) === 0x4550, "invalid PE signature");
+    need(fileValue(nt + 4, 2) === 0x14c, "ANDpakk2 requires an x86 PE32 image");
+    var optsz = fileValue(nt + 20, 2) & 0xffff, nsect = fileValue(nt + 6, 2) & 0xffff;
+    var opt = nt + 24;
+    need(optsz >= 96 && fileValue(opt, 2) === 0x10b, "invalid PE32 optional header");
+    base = fileValue(opt + 28, 4);
+    var imageSize = fileValue(opt + 56, 4);
+    entryVA = base + fileValue(opt + 16, 4);
+    imageEnd = base + imageSize;
+    streamOff = opt + optsz + nsect * 40;
+    var table = opt + optsz, i = 0, section = null;
+    for (; i < nsect && i < 96; ++i) {
+        var row = table + i * 40, name = "";
+        var k = 0;
+        for (; k < 8; ++k) {
+            var ch = fileValue(row + k, 1);
+            if (!ch) break;
+            name += String.fromCharCode(ch);
+        }
+        if (name === "ANDpakk2") { section = row; break; }
+    }
+    need(section !== null, "no ANDpakk2 section");
+    var sectVA = fileValue(section + 12, 4), sectRaw = fileValue(section + 20, 4);
+    need(entryVA >= base + sectVA && entryVA < imageEnd, "entry outside the ANDpakk2 section");
+    /* The entry stub loads the stream source and the stage destination:
+     * [60] fc be <srcVA> bf <stageVA>. */
+    var entryFile = sectRaw + (entryVA - base - sectVA);
+    var j = 0, srcVA = 0, stageVAfound = 0;
+    for (; j < 24; ++j) {
+        var op = fileValue(entryFile + j, 1);
+        if (op === 0xbe && !srcVA) srcVA = fileValue(entryFile + j + 1, 4);
+        if (op === 0xbf && !stageVAfound) stageVAfound = fileValue(entryFile + j + 1, 4);
+    }
+    need(srcVA === base + streamOff, "ANDpakk2 stream source differs from the section table end");
+    stageVA = stageVAfound;
+    need(stageVA !== 0 && stageVA >= base && stageVA < imageEnd, "invalid ANDpakk2 stage destination");
+
+    DEBUGGER.create(function () {
+        var maximum = DEBUGGER.getOption("MAX_BLOB");
+        if (typeof maximum != "number" || maximum < 0x1000 || maximum > 0x40000000) throw "ANDpakk2: invalid MAX_BLOB";
+        OUTFILE = DEBUGGER.getOption("OUTFILE");
+        need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+        var blob = Binary.slice(streamOff, Binary.size() - streamOff).decompressAplib(maximum);
+        need(blob !== null, "the aPLib stage did not decode");
+        /* Publish the decoded stage exactly where the depacker would leave it. */
+        var i = 0, size = blob.size();
+        for (; i < size; ++i) DEBUGGER.writeU8(stageVA + i, blob.read(i, 1));
+        /* The depacker ends with 'ret' into the stage while the pushad frame
+         * stays on the stack (esp-32 .. esp-4: EDI,ESI,EBP,ESP,EBX,EDX,ECX,EAX). */
+        var esp0 = DEBUGGER.reg("esp");
+        var frame = [DEBUGGER.reg("edi"), DEBUGGER.reg("esi"), DEBUGGER.reg("ebp"), esp0,
+                     DEBUGGER.reg("ebx"), DEBUGGER.reg("edx"), DEBUGGER.reg("ecx"), DEBUGGER.reg("eax")];
+        var f = 0;
+        for (; f < 8; ++f) DEBUGGER.writeU32(esp0 - 32 + f * 4, frame[f]);
+        /* Written-page watch: skip the entry stub page and the stage blob's
+         * own pages so only the restored image raises the callback. */
+        var entryPage = entryVA & ~0xfff;
+        DEBUGGER.setWrittenExecSkip(entryPage, entryPage + 0x1000);
+        var stageFirst = stageVA & ~0xfff;
+        var stageLast = (stageVA + size + 0xfff) & ~0xfff;
+        DEBUGGER.setWrittenExecSkip(stageFirst, stageLast);
+        DEBUGGER.setWrittenExecBreakpoint(function () {
+            var ip = DEBUGGER.ip();
+            var dumpBase = imageBaseBelow(ip);
+            if (dumpBase === 0) dumpBase = base;
+            try {
+                var liveNt = DEBUGGER.readU32(dumpBase + 0x3c);
+                if (liveNt > 0x40 && liveNt < 0x1000)
+                    DEBUGGER.writeU32(dumpBase + liveNt + 24 + 16, ip - dumpBase);
+            } catch (e) { }
+            provideResolvedImports(dumpBase);
+            var output = DEBUGGER.dumpAndRebuildAsPE(ip, dumpBase);
+            need(output !== null, "cannot rebuild the ANDpakk2 PE");
+            need(output.save(OUTFILE), "cannot save the rebuilt ANDpakk2 PE");
+            saved = true;
+            DEBUGGER.log("wrote " + OUTFILE + " (" + output.size() + " bytes), entry=" + hex(ip) + " base=" + hex(dumpBase));
+            DEBUGGER.stop();
+        }, 0);
+        DEBUGGER.setReg("esp", esp0 - 32);
+        DEBUGGER.setReg("ecx", 0);
+        DEBUGGER.setReg("eip", stageVA);
+        DEBUGGER.log("ANDpakk2 stage-2 at " + hex(stageVA) + " (" + size + " bytes); waiting for the original entry");
+    });
+    DEBUGGER.onExit(function () {
+        if (!saved) throw "ANDpakk2: stage 2 exited before the original entry";
+    });
+}
+
+function imageBaseBelow(address) {
+    var a = address & ~0xffff;
+    var k = 0;
+    for (; k < 4096 && a > 0x10000; ++k, a -= 0x10000) {
+        if (DEBUGGER.readU16(a) !== 0x5a4d) continue;
+        var nt = DEBUGGER.readU32(a + 0x3c);
+        if (nt > 0 && nt < 0x1000 && DEBUGGER.readU32(a + nt) === 0x4550) return a;
+    }
+    return 0;
+}
+
+/* ANDpakk2's single-section layout makes the rebuilder's "IAT inside the
+ * entry section" check treat the restored imports as the packer's own table,
+ * so the live thunk addresses would be kept verbatim. Walk the live import
+ * directory ourselves: every resolved slot is a runtime thunk whose symbol
+ * name the engine knows, and the explicit inventory forces a name-based
+ * rebuild. */
+function provideResolvedImports(dumpBase) {
+    var nt = DEBUGGER.readU32(dumpBase + 0x3c);
+    if (!(nt > 0 && nt < 0x1000)) return;
+    /* ANDpakk2 relays application imports through the bound-IAT region the
+     * optional header's IAT directory still describes; each slot holds a
+     * runtime thunk. Collect the symbol names first and commit an explicit
+     * inventory only when it covers a real import set - a partial stage-2
+     * table must not leave the rebuilt image with unresolved slots. */
+    var iatRVA = DEBUGGER.readU32(dumpBase + nt + 24 + 96 + 12);
+    var iatSize = DEBUGGER.readU32(dumpBase + nt + 24 + 96 + 16);
+    if (!iatRVA || iatSize < 4 || iatSize > 0x100000 || iatRVA % 4) return;
+    var slots = [], j = 0, count = iatSize / 4;
+    for (; j < count && slots.length < 8192; ++j) {
+        var slotRVA = iatRVA + j * 4;
+        var value = DEBUGGER.readU32(dumpBase + slotRVA);
+        if (!value) continue;
+        var qualified = DEBUGGER.symbolName(value, true);
+        if (qualified === null || qualified.indexOf("!") < 0) continue;
+        var bang = qualified.indexOf("!");
+        slots.push({ rva: slotRVA, module: qualified.substr(0, bang), symbol: qualified.substr(bang + 1) });
+    }
+    if (slots.length < 8) return;
+    DEBUGGER.clearImports();
+    var i = 0;
+    for (; i < slots.length; ++i)
+        DEBUGGER.addImport(slots[i].rva, slots[i].module, slots[i].symbol);
+    DEBUGGER.setImportsComplete();
+    DEBUGGER.log("ANDpakk2: restored " + slots.length + " bound-IAT slots by symbol name");
+}
