@@ -53,7 +53,9 @@ function init() {
 
     var fileEntry = 0;
     {
-        var hdr = Binary.slice(0, Binary.size());
+        var hdrLength = Binary.size();
+        if (hdrLength > 0x2000000) hdrLength = 0x2000000;
+        var hdr = Binary.slice(0, hdrLength);
         if (hdr !== null) {
             var nt0 = hdr.read(0x3c, 4);
             fileEntry = hdr.read(nt0 + 24 + 16, 4) >>> 0;
@@ -62,7 +64,9 @@ function init() {
     packedEntryRva = fileEntry;
     var entryRva = DEBUGGER.getOption("ENTRY_RVA");
     if (!(typeof entryRva == "number" && entryRva > 0)) {
-        var file = Binary.slice(0, Binary.size());
+        var fileLength = Binary.size();
+        if (fileLength > 0x2000000) fileLength = 0x2000000;
+        var file = Binary.slice(0, fileLength);
         need(file !== null, "cannot read the input binary");
         entryRva = firstExecutableSectionRva(file);
     }

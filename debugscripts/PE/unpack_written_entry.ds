@@ -43,6 +43,10 @@
  *                       heap-api: wait for the first API call made from a PE
  *                       image mapped outside the packed image and dump that
  *                       image (PECompact 2.78a DLL loaders)
+ *                       stage-return: the stub pushes the payload entry on the
+ *                       stack and jumps into a written stage; skip that stage
+ *                       and break at the deepest stack value inside the entry
+ *                       section (Upack 0.399)
  *   DEFER_DUMP          keep running after the first entry and dump at exit
  *   ALLOW_HEADER_CHANGE, RESTORE_SECTION_TABLE
  *                       passed to dumpAndRebuildAsPE: accept a rewritten
@@ -190,7 +194,13 @@ function findEntrySection(file) {
 
 function init() {
     need(PE.isPE(), "expected a Windows PE image");
-    var file = Binary.slice(0, Binary.size());
+    /* Only the headers and the section table are read from the input file.
+     * Very large images (UPX [NRV,brute] corpus files are 176-361 MB) exceed
+     * the script engine's 256 MB buffer limit, so slice just the header area
+     * and keep the overlay handling on the engine side. */
+    var fileLength = Binary.size();
+    if (fileLength > 0x2000000) fileLength = 0x2000000;
+    var file = Binary.slice(0, fileLength);
     need(file !== null, "cannot read the input binary");
     entrySection = findEntrySection(file);
     var pe_offset = file.read(0x3c, 4);
@@ -673,6 +683,30 @@ function restoreFileSectionTable() {
     DEBUGGER.log("Unpack: restored the input section table for the dump");
 }
 
+/* The stub's own section is skipped so self-modifying stubs never reach the
+ * script. A very large entry section can also hold the unpacked payload, though
+ * (UPX [NRV,brute] puts UPX0, 0x28000 bytes, as the entry section and the
+ * application entry inside it). In that case skip only the stub window around
+ * the packed entry, so the payload entry can still raise a hit. */
+function entryStubWindow() {
+    if (entrySection === null) return null;
+    /* Only the first code section can hold both the stub and the payload
+     * (UPX [NRV,brute] UPX0). A large later section (PECompact pec2) is the
+     * packer's own stub section and must stay fully skipped. */
+    if (entrySection.start <= 0x1000 && entrySection.end - entrySection.start > 0x20000) {
+        var start = packedEntryRva - 0x2000, end = packedEntryRva + 0x2000;
+        if (start < entrySection.start) start = entrySection.start;
+        if (end > entrySection.end) end = entrySection.end;
+        return { start: start, end: end };
+    }
+    return entrySection;
+}
+
+function inStubWindow(rva) {
+    var window = entryStubWindow();
+    return window !== null && rva >= window.start && rva < window.end;
+}
+
 function armWritten() {
     if (writtenBp) DEBUGGER.removeBreakpoint(writtenBp);
     /* Arm first: the adapter clears its skip list together with the written
@@ -683,11 +717,15 @@ function armWritten() {
          * are irrelevant (and can reach the hit cap); only the IAT/API hooks
          * or the exit handler act. */
         if (entryPolicy == "api-defer" && pendingEntry !== null) return;
+        /* Deferred mode records the first plausible entry and keeps running so
+         * lazily resolved imports exist at exit; later written-page hits are
+         * irrelevant and must not reach the hit cap. */
+        if (deferDump && oepCandidate !== null) return;
         if (stageReturnArmed) return;
         var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start" || entryPolicy == "page-start" || entryPolicy == "prologue" || entryPolicy == "api-defer";
         if (!includeEntry && !wantEntry && entrySection !== null) {
             var rva = ip - imageBase;
-            if (rva >= entrySection.start && rva < entrySection.end) {
+            if (inStubWindow(rva)) {
                 if (hits < 8) DEBUGGER.log("Unpack: ignoring packer-stub execution at " + hex(ip) + " (entry section)");
                 ++hits;
                 if (resetOnIgnore) { DEBUGGER.resetWrittenPages(); }
@@ -851,7 +889,8 @@ function armWritten() {
      * self-modifying stubs do not cross into the script engine per hit. */
     var wantEntry = entryPolicy == "entry-section" || entryPolicy == "entry-section-start" || entryPolicy == "page-start" || entryPolicy == "prologue" || entryPolicy == "api-defer";
     if (!includeEntry && !wantEntry && entrySection !== null && imageBase) {
-        DEBUGGER.setWrittenExecSkip(imageBase + entrySection.start, imageBase + entrySection.end);
+        var window = entryStubWindow();
+        DEBUGGER.setWrittenExecSkip(imageBase + window.start, imageBase + window.end);
     }
     var si = 0;
     for (; si < skipRanges.length; ++si) {

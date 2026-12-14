@@ -124,7 +124,11 @@ function dumpAndSave(oepVa, source) {
 }
 function init() {
     need(PE.isPE(), "expected a Windows PE image");
-    var file = Binary.slice(0, Binary.size());
+    /* Headers and section tables only: very large inputs (UPX [NRV,brute]
+     * 176-361 MB) exceed the script engine's 256 MB slice limit. */
+    var fileLength = Binary.size();
+    if (fileLength > 0x2000000) fileLength = 0x2000000;
+    var file = Binary.slice(0, fileLength);
     need(file !== null, "cannot read the input binary");
     parseSections(file);
     OUTFILE = DEBUGGER.getOption("OUTFILE");
