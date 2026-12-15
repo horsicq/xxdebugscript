@@ -83,14 +83,15 @@ function init() {
         need(blob !== null, "the aPLib stage did not decode");
         var size = blob.size();
         /* Stage 1 runs in the guest: the depacker leaves the exact register
-         * state its stage expects (a synthetic re-entry only restored the
-         * stack and ecx, and the stage's saved-register restore then read a
-         * garbage pointer and faulted). The static decode above serves as
-         * the reference that distinguishes the blob's own execution from the
-         * restored application's, because stage 2 decodes the application
-         * into the packed image's own virtual section - possibly over parts
-         * of the blob - and the engine's range skip does not cover pages
-         * written after arming. */
+         * state its stage expects - the blob saves the depacker's esi in its
+         * first instruction and the splash/decode phases read it back. A
+         * synthetic re-entry that only restored the stack and ecx faulted on
+         * that saved register (2026-12-15). The static decode above serves
+         * as the reference that distinguishes the blob's own execution from
+         * the restored application's, because stage 2 decodes the
+         * application into the packed image's own virtual section -
+         * possibly over parts of the blob - and the engine's range skip
+         * does not cover pages written after arming. */
         var entryPage = entryVA & ~0xfff;
         DEBUGGER.setWrittenExecSkip(entryPage, entryPage + 0x1000);
         var stageFirst = stageVA & ~0xfff;
