@@ -1,0 +1,55 @@
+// Author: hors <horsicq@gmail.com>
+/* Anslym Packer / Crypter Windows PE32 unpacker.
+ *
+ * The protected sample uses the fixed Anslym layout: ImageBase 0x10000000
+ * with the eight sections CODE, DATA, BSS, .idata, .tls, .rdata, .reloc and
+ * .rsrc. The image is executed directly (the code section is already the
+ * program, not an encryptor stub) and terminates through ExitProcess; a
+ * dump at the entry point therefore captures the image in its restored
+ * form, rebuilt as a PE with the live import table. */
+var OUTFILE = "unpacked.exe";
+var saved = false;
+
+function getScriptInfo() {
+    return { name: "Anslym Packer (Windows)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Verifies the Anslym (ImageBase 0x10000000, CODE/DATA/BSS/.idata/.tls/.rdata/.reloc/.rsrc) layout and rebuilds the image at its entry point.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+function need(condition, message) { if (!condition) throw "AnslymPacker: " + message; }
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(PE.isPE(), "expected a Windows PE image");
+    need(PE.getMachine() === 0x14c, "expected an x86 PE32 image");
+    need(PE.isSectionNamePresent("CODE") && PE.isSectionNamePresent("DATA") && PE.isSectionNamePresent("BSS") &&
+         PE.isSectionNamePresent(".idata") && PE.isSectionNamePresent(".tls") && PE.isSectionNamePresent(".rdata") &&
+         PE.isSectionNamePresent(".reloc") && PE.isSectionNamePresent(".rsrc"),
+        "not an Anslym layout (CODE/DATA/BSS/.idata/.tls/.rdata/.reloc/.rsrc expected)");
+    var file = Binary.slice(0, Binary.size());
+    var e_lfanew = file.read(0x3c, 4);
+    var imageBase = file.read(e_lfanew + 24 + 28, 4);
+    need(imageBase === 0x10000000, "unexpected Anslym image base " + hex(imageBase));
+    DEBUGGER.onExit(onExit);
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(entry); } catch (e) { dump = null; }
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("AnslymPacker: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(entry));
+    DEBUGGER.stop();
+}
+
+function onExit() {
+    if (saved) return;
+    throw "AnslymPacker: target exited before its entry point was reached";
+}

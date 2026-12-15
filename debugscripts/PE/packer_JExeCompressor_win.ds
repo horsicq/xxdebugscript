@@ -1,0 +1,97 @@
+// Author: hors <horsicq@gmail.com>
+/* JExeCompressor 1.0 Windows PE32 unpacker.
+ *
+ * The packed layout has two sections both named "DwOJ": the first one has
+ * SizeOfRawData == 0 and receives the decompressed image at run time, the
+ * second one (with the raw data) holds the loader and the header entry
+ * points into it. The written-page watch ignores executions inside the
+ * loader's own section (C-level skip) and takes the first execution on a
+ * written page of the other section as the restored entry, then rebuilds
+ * the PE there. (The loader continues with a Delphi-written stage behind
+ * that entry which ends in CreateRemoteThread; that stage is outside the
+ * emulator's API model, so the dump is taken at the restored entry.) */
+var OUTFILE = "unpacked.exe";
+var base = 0, imageSize = 0, entrySection = null, saved = false, writtenBp = 0;
+
+function getScriptInfo() {
+    return { name: "JExeCompressor (Windows)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Runs a JExeCompressor loader, breaks at the first execution in the restored DwOJ section and rebuilds the PE there.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+function need(condition, message) { if (!condition) throw "JExeCompressor: " + message; }
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(PE.isPE(), "expected a Windows PE image");
+    need(PE.getMachine() === 0x14c, "expected an x86 PE32 image");
+    /* Family check: the two same-named "DwOJ" sections. */
+    var file = Binary.slice(0, Binary.size());
+    var e_lfanew = file.read(0x3c, 4);
+    var nsect = file.read(e_lfanew + 6, 2) & 0xffff;
+    var optSize = file.read(e_lfanew + 20, 2) & 0xffff;
+    var table = e_lfanew + 24 + optSize;
+    var dwOJ = 0, i = 0;
+    for (; i < nsect && i < 96; ++i) {
+        var row = table + i * 40;
+        var nm = "";
+        var k = 0;
+        for (; k < 8; ++k) { var c = file.read(row + k, 1); if (!c) break; nm += String.fromCharCode(c); }
+        if (nm === "DwOJ") ++dwOJ;
+    }
+    need(dwOJ >= 2, "not a JExeCompressor image (two DwOJ sections expected)");
+    DEBUGGER.onExit(onExit);
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+
+function atEntry() {
+    base = DEBUGGER.imageBase();
+    var nt = DEBUGGER.readU32(base + 0x3c);
+    need(nt >= 0x40 && nt < 0x1000, "invalid NT header offset");
+    var nsect = DEBUGGER.readU16(base + nt + 6);
+    var optSize = DEBUGGER.readU16(base + nt + 20);
+    imageSize = DEBUGGER.readU32(base + nt + 24 + 56);
+    need(nsect > 0 && nsect <= 96 && imageSize > 0x1000, "invalid JExeCompressor image geometry");
+    var table = nt + 24 + optSize;
+    var entryRVA = DEBUGGER.ip() - base;
+    var i = 0;
+    for (; i < nsect; ++i) {
+        var row = table + i * 40;
+        var vs = DEBUGGER.readU32(base + row + 8), va = DEBUGGER.readU32(base + row + 12), rs = DEBUGGER.readU32(base + row + 16);
+        var span = vs > rs ? vs : rs;
+        if (entryRVA >= va && entryRVA < va + span) entrySection = { start: va, end: va + span };
+    }
+    need(entrySection !== null, "entry outside the section table");
+    DEBUGGER.log("JExeCompressor: image=" + hex(base) + " entry=" + hex(DEBUGGER.ip()));
+    writtenBp = DEBUGGER.setWrittenExecBreakpoint(onWritten);
+}
+
+function onWritten() {
+    var ip = DEBUGGER.ip();
+    var rva = ip - base;
+    if (entrySection !== null && rva >= entrySection.start && rva < entrySection.end) {
+        DEBUGGER.setWrittenExecSkip(base + entrySection.start, base + entrySection.end);
+        return;
+    }
+    var nt = 0;
+    try { nt = DEBUGGER.readU32(base + 0x3c); } catch (e) { nt = 0; }
+    if (nt >= 0x40 && nt < 0x1000) {
+        try { DEBUGGER.writeU32(base + nt + 24 + 16, rva); } catch (e) { }
+    }
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(ip); } catch (e) { dump = null; }
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("JExeCompressor: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(ip));
+    DEBUGGER.stop();
+}
+
+function onExit() {
+    if (saved) return;
+    throw "JExeCompressor: target exited before the restored entry was reached";
+}
