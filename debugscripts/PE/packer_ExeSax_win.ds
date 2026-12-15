@@ -1,0 +1,93 @@
+// Author: hors <horsicq@gmail.com>
+/* ExeSax 0.9.1 Windows PE32 unpacker.
+ *
+ * ExeSax appends its decryptor stub either to a new ".ExeSax" section or to
+ * the tail of the original ".text" section (entry points at the stub). The
+ * stub is polymorphic: every variant decrypts the original sections in place
+ * with its own byte transform and ends with the same transfer idiom:
+ *
+ *     81 cX <imm32>    add reg, imm32     (addend is the distance from the
+ *      ff eX           jmp reg             last decrypted byte to the OEP)
+ *
+ * so the register value at the jmp is the restored original entry. The script
+ * runs the stub, breaks on the jmp instruction with a hardware breakpoint,
+ * reads the register as the OEP and rebuilds the PE there (the imports were
+ * restored by the payload itself and are live by the time the entry runs). */
+var OUTFILE = "unpacked.exe";
+var base = 0, imageEnd = 0, target = 0, saved = false;
+
+function getScriptInfo() {
+    return { name: "ExeSax (Windows)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Runs an ExeSax decryptor stub to its add-reg/jmp-reg transfer, takes the register value as the restored entry and rebuilds the PE.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+function need(condition, message) { if (!condition) throw "ExeSax: " + message; }
+
+var regNames = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"];
+var jumpAddress = 0, jumpReg = "";
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(PE.isPE(), "expected a Windows PE image");
+    need(PE.getMachine() === 0x14c, "expected an x86 PE32 image");
+    DEBUGGER.onExit(onExit);
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+
+function atEntry() {
+    base = DEBUGGER.imageBase();
+    var nt = DEBUGGER.readU32(base + 0x3c);
+    need(nt >= 0x40 && nt < 0x1000, "invalid NT header offset");
+    var nsect = DEBUGGER.readU16(base + nt + 6);
+    var optSize = DEBUGGER.readU16(base + nt + 20);
+    imageEnd = base + DEBUGGER.readU32(base + nt + 24 + 56);
+    need(nsect > 0 && nsect <= 96 && imageEnd > base, "invalid ExeSax image geometry");
+    var entry = DEBUGGER.ip();
+    DEBUGGER.log("ExeSax: image=" + hex(base) + " entry=" + hex(entry));
+    /* Locate "add r32, imm32; jmp r32" in the stub. */
+    var i = 0, j = 0;
+    for (i = 0; i < 0x180; ++i) {
+        var a = entry + i;
+        var b0 = DEBUGGER.readU8(a), b1 = DEBUGGER.readU8(a + 1);
+        if (b0 === 0x81 && b1 >= 0xc0 && b1 <= 0xc7) {
+            var b6 = DEBUGGER.readU8(a + 6), b7 = DEBUGGER.readU8(a + 7);
+            if (b6 === 0xff && b7 >= 0xe0 && b7 <= 0xe7) {
+                jumpAddress = a + 6;
+                jumpReg = regNames[b7 & 7];
+                if (jumpReg === "esp") continue;
+                break;
+            }
+        }
+    }
+    need(jumpAddress !== 0, "unsupported ExeSax entry stub (add-reg/jmp-reg transfer not found)");
+    DEBUGGER.log("ExeSax: transfer jmp " + jumpReg + " at " + hex(jumpAddress));
+    DEBUGGER.setHardwareBreakpoint(jumpAddress, atTransfer, 1);
+}
+
+function atTransfer() {
+    var oep = DEBUGGER.reg(jumpReg);
+    need(oep > base && oep < imageEnd, "ExeSax transfer register holds an implausible OEP: " + hex(oep));
+    DEBUGGER.log("ExeSax: restored entry " + hex(oep));
+    DEBUGGER.setHardwareBreakpoint(oep, saveAtOep, 1);
+}
+
+function saveAtOep() {
+    var address = DEBUGGER.ip();
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(address); } catch (e) { dump = null; }
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("ExeSax: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(address));
+    DEBUGGER.stop();
+}
+
+function onExit() {
+    if (saved) return;
+    throw "ExeSax: target exited before the restored entry was reached";
+}

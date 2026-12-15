@@ -1,0 +1,102 @@
+// Author: hors <horsicq@gmail.com>
+/* HidePE by BGCorp (PE32) unpacker.
+ *
+ * HidePE hides the original entry point behind a small restore stub; the
+ * sections themselves stay in place. Two entry shapes are handled:
+ *
+ *  A. the header entry points at the restore stub itself:
+ *       0B C0 x N          or eax, eax (alignment filler)
+ *       BA <oep>           mov edx, <original OEP>
+ *       FF E2              jmp edx
+ *  B. the header entry is a trampoline into the stub section:
+ *       68 <stub>          push <stub VA>
+ *       E8 01 00 00 00     call $+5
+ *       C3                 ret            (call/ret pair -> jump to <stub>)
+ *       C3                 ret
+ *     and the stub starts with
+ *       BA <oep>           mov edx, <original OEP>
+ *       B8 <imm32> ...     mov eax, <prologue dword> ; mov [edx], eax ; ...
+ *     i.e. it writes the original entry prologue back and jumps to <oep>.
+ *
+ * In both shapes the immediate of "mov edx, <oep>" is the restored entry.
+ * The script sets a one-shot hardware breakpoint on it and rebuilds the PE
+ * there (the prologue has already been restored when shape B arrives). */
+var OUTFILE = "unpacked.exe";
+var base = 0, imageEnd = 0, oep = 0, saved = false;
+
+function getScriptInfo() {
+    return { name: "HidePE (Windows)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Parses HidePE's restore stub (mov edx, <OEP>), breaks at the restored entry and rebuilds the PE.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+function need(condition, message) { if (!condition) throw "HidePE: " + message; }
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(PE.isPE(), "expected a Windows PE image");
+    need(PE.getMachine() === 0x14c, "expected an x86 PE32 image");
+    DEBUGGER.onExit(onExit);
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+
+/* Find "BA <imm32> FF E2" (mov edx, imm32; jmp edx) between start and start+limit. */
+function findMovJmpEdx(start, limit) {
+    var i = 0;
+    for (; i + 6 <= limit; ++i) {
+        if (DEBUGGER.readU8(start + i) === 0xba &&
+            DEBUGGER.readU8(start + i + 5) === 0xff &&
+            DEBUGGER.readU8(start + i + 6) === 0xe2)
+            return DEBUGGER.readU32(start + i + 1);
+    }
+    return 0;
+}
+
+function atEntry() {
+    base = DEBUGGER.imageBase();
+    var nt = DEBUGGER.readU32(base + 0x3c);
+    need(nt >= 0x40 && nt < 0x1000, "invalid NT header offset");
+    imageEnd = base + DEBUGGER.readU32(base + nt + 24 + 56);
+    need(imageEnd > base, "invalid image size");
+    var entry = DEBUGGER.ip();
+    var b0 = DEBUGGER.readU8(entry), b1 = DEBUGGER.readU8(entry + 1);
+    var target = 0;
+    if (b0 === 0x68 && DEBUGGER.readU8(entry + 5) === 0xe8 &&
+        DEBUGGER.readU8(entry + 10) === 0xc3 && DEBUGGER.readU8(entry + 11) === 0xc3) {
+        /* Shape B: push <stub>; call $+5; ret; ret. The stub starts with
+         * "BA <oep>" (mov edx, <original OEP>) and writes the entry prologue
+         * back through it before the final "jmp edx". */
+        var stub = DEBUGGER.readU32(entry + 1);
+        need(stub > base && stub < imageEnd, "HidePE stub address out of range: " + hex(stub));
+        need(DEBUGGER.readU8(stub) === 0xba, "HidePE stub does not start with mov edx,<OEP>");
+        target = DEBUGGER.readU32(stub + 1);
+        DEBUGGER.log("HidePE: trampoline at " + hex(entry) + " -> stub " + hex(stub));
+    } else {
+        /* Shape A: mov edx, <oep>; jmp edx after filler. */
+        target = findMovJmpEdx(entry, 0x40);
+    }
+    need(target > base && target < imageEnd, "HidePE restore stub not recognised (mov edx,<OEP>; jmp edx not found)");
+    oep = target;
+    DEBUGGER.log("HidePE: image=" + hex(base) + " entry=" + hex(entry) + " restored entry=" + hex(oep));
+    DEBUGGER.setHardwareBreakpoint(oep, atOep, 1);
+}
+
+function atOep() {
+    var address = DEBUGGER.ip();
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(address); } catch (e) { dump = null; }
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("HidePE: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(address));
+    DEBUGGER.stop();
+}
+
+function onExit() {
+    if (saved) return;
+    throw "HidePE: target exited before the restored entry was reached";
+}
