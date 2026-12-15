@@ -18,6 +18,7 @@
 #include <xxfclib/algo/lzma/xx_lzma.h>
 #include <xxfclib/algo/lzmat/xx_lzmat.h>
 #include <xxfclib/algo/aplib/xx_aplib.h>
+#include <xxfclib/algo/andpakk_cm/xx_andpakk_cm.h>
 #include <xxfclib/algo/deflate/xx_deflate.h>
 #include <xxfclib/algo/lzip/xx_lzip.h>
 #include <xxfclib/algo/aes/xx_aes.h>
@@ -2966,6 +2967,7 @@ static JSVal dumper_is_mz(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 static JSVal dumper_decompress_lzma(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u);
 static JSVal dumper_decompress_lzmat(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u);
 static JSVal dumper_decompress_aplib(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u);
+static JSVal dumper_decompress_andpakk(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u);
 static JSVal dumper_crc32(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     DumpEntry *entry = dump_of((xxdebug_script *)u, c, self);
@@ -3021,6 +3023,7 @@ static JSVal make_dumper(xxdebug_script *s, int index, int is_pe)
     js_def_method(c, o, "decompressLzma", dumper_decompress_lzma, 1, s);
     js_def_method(c, o, "decompressLzmat", dumper_decompress_lzmat, 1, s);
     js_def_method(c, o, "decompressAplib", dumper_decompress_aplib, 1, s);
+    js_def_method(c, o, "decompressAndpakk", dumper_decompress_andpakk, 1, s);
     js_def_method(c, o, "crc32", dumper_crc32, 0, s);
     js_def_method(c, o, "md5", dumper_md5, 0, s);
     js_def_method(c, o, "slice", dumper_slice, 2, s);
@@ -3113,6 +3116,27 @@ static JSVal dumper_decompress_aplib(JSCtx *c, JSVal self, int argc, JSVal *argv
     bytes = (uint8_t *)malloc((size_t)maximum);
     if (!bytes) return js_null();
     if (!xx_aplib_decompress(entry->data, entry->size, bytes, (size_t)maximum, &written)) {
+        free(bytes);
+        return js_null();
+    }
+    if (written < (size_t)maximum) {
+        uint8_t *smaller = (uint8_t *)realloc(bytes, written ? written : 1U);
+        if (smaller) bytes = smaller;
+    }
+    return owned_dumper(s, bytes, written);
+}
+static JSVal dumper_decompress_andpakk(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebug_script *s = (xxdebug_script *)u;
+    DumpEntry *entry = dump_of(s, c, self);
+    uint64_t maximum;
+    uint8_t *bytes;
+    size_t written = 0;
+    if (!entry) return js_null();
+    if (argc != 1 || !buffer_argument(argc, argv, 0, SCRIPT_BUFFER_LIMIT, &maximum) || !maximum || maximum > SIZE_MAX) return js_throw(c, "decompressAndpakk expects a maximum output size");
+    bytes = (uint8_t *)malloc((size_t)maximum);
+    if (!bytes) return js_null();
+    if (!xx_andpakk_cm_decompress(entry->data, entry->size, bytes, (size_t)maximum, &written)) {
         free(bytes);
         return js_null();
     }

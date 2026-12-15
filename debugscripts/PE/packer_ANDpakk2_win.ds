@@ -1,29 +1,41 @@
 // Author: hors <horsicq@gmail.com>
-/* ANDpakk2 (0.06/0.18) unpacker.
+/* ANDpakk2 0.06 unpacker.
  *
- * The packed file is one huge "ANDpakk2" section. Its entry is the classic
- * aPLib x86 depacker: it decodes the stream that starts right after the
- * section table into a scratch mapping and 'ret's into the decoded stage-2
- * loader. Stage 2 resolves its APIs, briefly paints a "Decompression ..."
- * splash, and decodes the original image into the packed section's own
- * virtual span (the application overlays the packed image's address space,
- * so no new image base appears anywhere). This script decodes stage 1
- * statically only to validate the stream geometry and to obtain the
- * reference bytes for the watcher below - the depacker itself runs in the
- * guest, because the register state it leaves behind (a saved register the
- * stage restores after its splash) is part of the contract. */
+ * The packed file has one "ANDpakk2" section. Its entry is the classic aPLib
+ * x86 depacker: it decodes the stream that starts right after the section
+ * table into a scratch mapping and 'ret's into the decoded stage-2 loader.
+ * Stage 2 resolves a few APIs and shows a "Decompression ..." splash, then
+ * its context-mixing decoder (three hash-table context models, a 4+1 mixer
+ * ladder and a 12-bit range coder) decodes the original image into
+ * 0x1900000: 0xc000 bytes that start at the original RVA 0x1000 and carry
+ * their own import directory (descriptor array at RVA 0x5020, IAT holding
+ * hint/name RVAs). The stage finishes by resolving those imports in place,
+ * copying the image to 0x401000 and jumping to the original entry point.
+ *
+ * The stage-2 decoder runs for hundreds of millions of instructions in the
+ * emulator (the packed sample itself never gets past the first page under
+ * its instruction limit), so this script decodes that inner stream with the
+ * native decompressAndpakk instead of executing it:
+ *   1. stage 1 runs in the guest (its register state is part of the
+ *      contract), and a hidden breakpoint is armed at the stage-2 decoder
+ *      helper found in the statically decoded stage-2 blob;
+ *   2. when the helper is called, the stream pointer and destination are
+ *      read from the stack and the stream is decoded natively;
+ *   3. the decoded image is wrapped in a fresh PE (entry = the OEP the
+ *      stage-2 transfer pushes, import directory recovered from the image),
+ *      so a fresh boot resolves the imports itself and runs the original
+ *      application. */
 var OUTFILE = "unpacked.exe";
-var base = 0, entryVA = 0, streamOff = 0, stageVA = 0, imageEnd = 0;
 var saved = false;
 
 function getScriptInfo() {
-    return { name: "ANDpakk2 (Windows)", version: "1.0.0" };
+    return { name: "ANDpakk2 (Windows)", version: "2.0.0" };
 }
 function getDescription() {
-    return "Decodes ANDpakk2's aPLib stage statically, runs the decoded stage-2 loader in the emulator and dumps the restored image at the original entry.";
+    return "Runs the ANDpakk2 stage-1 depacker in the guest, decodes the stage-2 context-mixing stream natively and rebuilds a PE around the restored image.";
 }
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe";MAX_BLOB=0x2000000;';
+    return 'OUTFILE="unpacked.exe";MAX_BLOB=0x1000000;';
 }
 function need(condition, message) { if (!condition) throw "ANDpakk2: " + message; }
 
@@ -34,6 +46,145 @@ function fileValue(offset, width) {
     return value;
 }
 
+function findBytes(buf, pattern, start) {
+    var size = buf.size(), n = pattern.length, i = start || 0, k;
+    if (n === 0 || n > size) return -1;
+    for (; i + n <= size; ++i) {
+        k = 0;
+        while (k < n && buf.read(i + k, 1) === pattern[k]) ++k;
+        if (k === n) return i;
+    }
+    return -1;
+}
+
+function isNameChar(c) {
+    return (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x2e || c === 0x5f || c === 0x2d;
+}
+
+/* Read a NUL-terminated printable ASCII string from the decoded image at a
+ * dumper offset. Returns null when the bytes do not look like a name. */
+function readNameAt(img, off, maxLen) {
+    var s = "", i = 0;
+    if (off < 0 || off >= img.size()) return null;
+    for (; i < maxLen; ++i) {
+        if (off + i >= img.size()) return null;
+        var c = img.read(off + i, 1);
+        if (c === 0) break;
+        if (!isNameChar(c)) return null;
+        s += String.fromCharCode(c);
+    }
+    if (i === 0 || i >= maxLen) return null;
+    return s;
+}
+
+/* Import directory recovery: walk candidate descriptor arrays at 4-byte
+ * alignment until one validates as a real array (name RVAs to ".dll"
+ * strings, hint/name thunk RVAs that read as names). Returns
+ * {off, size, iatRva, iatSize} or null. */
+function findImportDirectory(img, baseRva) {
+    var imgSize = img.size(), off = 0, k = 0, th = 0;
+    for (off = 0; off + 20 <= imgSize; off += 4) {
+        if (img.read(off + 16, 4) === 0 && img.read(off + 12, 4) === 0) continue;
+        var count = 0, iatRva = 0, iatEnd = 0, valid = true;
+        for (k = 0; k < 16; ++k) {
+            var d = off + k * 20;
+            if (d + 20 > imgSize) { valid = false; break; }
+            var oft = img.read(d, 4), ts = img.read(d + 4, 4), fwd = img.read(d + 8, 4);
+            var nameRVA = img.read(d + 12, 4), ft = img.read(d + 16, 4);
+            if (!oft && !ts && !fwd && !nameRVA && !ft) break;
+            if (nameRVA < baseRva || nameRVA >= baseRva + imgSize) { valid = false; break; }
+            if (ft < baseRva || ft >= baseRva + imgSize) { valid = false; break; }
+            var name = readNameAt(img, nameRVA - baseRva, 40);
+            if (name === null || name.length < 5) { valid = false; break; }
+            if (name.substr(name.length - 4).toLowerCase() !== ".dll") { valid = false; break; }
+            var thunkRVA = oft || ft;
+            if (thunkRVA < baseRva || thunkRVA >= baseRva + imgSize) { valid = false; break; }
+            var n = 0;
+            for (th = 0; th < 64; ++th) {
+                var v = img.read(thunkRVA - baseRva + th * 4, 4);
+                if (v === 0) break;
+                if ((v & 0x80000000) === 0) {
+                    if (v < baseRva || v >= baseRva + imgSize) { valid = false; break; }
+                    var sym = readNameAt(img, v - baseRva + 2, 60);
+                    if (sym === null) { valid = false; break; }
+                }
+                ++n;
+            }
+            if (!valid || th === 64) { valid = false; break; }
+            if (count === 0 || ft < iatRva) iatRva = ft;
+            if (ft + (th + 1) * 4 > iatEnd) iatEnd = ft + (th + 1) * 4;
+            ++count;
+        }
+        if (valid && count > 0) {
+            return { off: off, size: (count + 1) * 20, iatRva: iatRva, iatSize: iatEnd - iatRva };
+        }
+    }
+    return null;
+}
+
+function saveImage(decoded, oep, baseRva, copySize, baseVA) {
+    var imgSize = decoded.size();
+    need(imgSize > 0x1000, "the decoded image is too small");
+    need(imgSize === copySize, "the decoded size " + hex(imgSize) + " differs from the stage-2 copy size " + hex(copySize));
+    var imp = findImportDirectory(decoded, baseRva);
+    need(imp !== null, "no import directory found in the decoded image");
+    var hdr = 0x200, nt = 0x80, optsz = 0xe0;
+    var rawSize = (imgSize + 0x1ff) & ~0x1ff;
+    var imageSize = ((baseRva + imgSize) + 0xfff) & ~0xfff;
+    var out = decoded;
+    out.resize(hdr + rawSize);
+    out.copyFrom(decoded, 0, hdr, imgSize);
+    var i = 0;
+    for (i = 0; i < hdr; ++i) out.write(i, 0, 1);
+    for (i = hdr + imgSize; i < hdr + rawSize; ++i) out.write(i, 0, 1);
+
+    /* DOS header */
+    out.write(0, 0x5a4d, 2);
+    out.write(0x3c, nt, 4);
+    /* NT headers */
+    out.write(nt, 0x4550, 4);
+    out.write(nt + 4, 0x14c, 2);          /* machine */
+    out.write(nt + 6, 1, 2);              /* one section */
+    out.write(nt + 20, optsz, 2);
+    out.write(nt + 22, 0x0102, 2);        /* executable, 32-bit */
+    var opt = nt + 24;
+    out.write(opt, 0x10b, 2);             /* PE32 */
+    out.write(opt + 2, 4, 2);
+    out.write(opt + 4, imgSize, 4);       /* SizeOfCode */
+    out.write(opt + 16, oep - baseVA, 4); /* AddressOfEntryPoint */
+    out.write(opt + 20, baseRva, 4);     /* BaseOfCode */
+    out.write(opt + 28, baseVA, 4);       /* ImageBase */
+    out.write(opt + 32, 0x1000, 4);       /* SectionAlignment */
+    out.write(opt + 36, 0x200, 4);        /* FileAlignment */
+    out.write(opt + 40, 4, 2);
+    out.write(opt + 48, 4, 2);
+    out.write(opt + 56, imageSize, 4);    /* SizeOfImage */
+    out.write(opt + 60, hdr, 4);          /* SizeOfHeaders */
+    out.write(opt + 68, 2, 2);            /* Subsystem: GUI */
+    out.write(opt + 72, 0x100000, 4);     /* SizeOfStackReserve */
+    out.write(opt + 76, 0x1000, 4);
+    out.write(opt + 80, 0x100000, 4);     /* SizeOfHeapReserve */
+    out.write(opt + 84, 0x1000, 4);
+    out.write(opt + 92, 16, 4);           /* NumberOfRvaAndSizes */
+    out.write(opt + 96 + 1 * 8, baseRva + imp.off, 4); /* import directory RVA */
+    out.write(opt + 96 + 1 * 8 + 4, imp.size, 4);
+    out.write(opt + 96 + 12 * 8, imp.iatRva, 4);      /* IAT directory */
+    out.write(opt + 96 + 12 * 8 + 4, imp.iatSize, 4);
+    /* section table */
+    var row = opt + optsz;
+    out.write(row, 0x7865742e, 4);        /* ".tex" */
+    out.write(row + 4, 0x000074, 2);      /* "t\0" */
+    out.write(row + 6, 0, 2);
+    out.write(row + 8, imgSize, 4);       /* VirtualSize */
+    out.write(row + 12, baseRva, 4);      /* VirtualAddress */
+    out.write(row + 16, rawSize, 4);      /* SizeOfRawData */
+    out.write(row + 20, hdr, 4);          /* PointerToRawData */
+    out.write(row + 36, 0x60000020, 4);   /* code, execute, read */
+    need(out.save(OUTFILE), "cannot save " + OUTFILE);
+    DEBUGGER.log("ANDpakk2: imports at RVA " + hex(baseRva + imp.off) + " (" + hex(imp.size) + "), IAT at RVA " + hex(imp.iatRva));
+    DEBUGGER.log("wrote " + OUTFILE + " (" + out.size() + " bytes), entry=" + hex(oep));
+}
+
 function init() {
     need(Binary.size() >= 0x100 && fileValue(0, 2) === 0x5a4d, "expected a Windows PE");
     var nt = fileValue(0x3c, 4);
@@ -42,11 +193,11 @@ function init() {
     var optsz = fileValue(nt + 20, 2) & 0xffff, nsect = fileValue(nt + 6, 2) & 0xffff;
     var opt = nt + 24;
     need(optsz >= 96 && fileValue(opt, 2) === 0x10b, "invalid PE32 optional header");
-    base = fileValue(opt + 28, 4);
+    var base = fileValue(opt + 28, 4);
     var imageSize = fileValue(opt + 56, 4);
-    entryVA = base + fileValue(opt + 16, 4);
-    imageEnd = base + imageSize;
-    streamOff = opt + optsz + nsect * 40;
+    var entryVA = base + fileValue(opt + 16, 4);
+    var imageEnd = base + imageSize;
+    var streamOff = opt + optsz + nsect * 40;
     var table = opt + optsz, i = 0, section = null;
     for (; i < nsect && i < 96; ++i) {
         var row = table + i * 40, name = "";
@@ -64,14 +215,13 @@ function init() {
     /* The entry stub loads the stream source and the stage destination:
      * [60] fc be <srcVA> bf <stageVA>. */
     var entryFile = sectRaw + (entryVA - base - sectVA);
-    var j = 0, srcVA = 0, stageVAfound = 0;
+    var j = 0, srcVA = 0, stageVA = 0;
     for (; j < 24; ++j) {
         var op = fileValue(entryFile + j, 1);
         if (op === 0xbe && !srcVA) srcVA = fileValue(entryFile + j + 1, 4);
-        if (op === 0xbf && !stageVAfound) stageVAfound = fileValue(entryFile + j + 1, 4);
+        if (op === 0xbf && !stageVA) stageVA = fileValue(entryFile + j + 1, 4);
     }
     need(srcVA === base + streamOff, "ANDpakk2 stream source differs from the section table end");
-    stageVA = stageVAfound;
     need(stageVA !== 0 && stageVA >= base && stageVA < imageEnd, "invalid ANDpakk2 stage destination");
 
     DEBUGGER.create(function () {
@@ -79,110 +229,41 @@ function init() {
         if (typeof maximum != "number" || maximum < 0x1000 || maximum > 0x40000000) throw "ANDpakk2: invalid MAX_BLOB";
         OUTFILE = DEBUGGER.getOption("OUTFILE");
         need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+        /* Decode stage 2 statically to find its decoder helper and the
+         * transfer address. Stage 1 itself still runs in the guest. */
         var blob = Binary.slice(streamOff, Binary.size() - streamOff).decompressAplib(maximum);
         need(blob !== null, "the aPLib stage did not decode");
-        var size = blob.size();
-        /* Stage 1 runs in the guest: the depacker leaves the exact register
-         * state its stage expects - the blob saves the depacker's esi in its
-         * first instruction and the splash/decode phases read it back. A
-         * synthetic re-entry that only restored the stack and ecx faulted on
-         * that saved register (2026-12-15). The static decode above serves
-         * as the reference that distinguishes the blob's own execution from
-         * the restored application's, because stage 2 decodes the
-         * application into the packed image's own virtual section -
-         * possibly over parts of the blob - and the engine's range skip
-         * does not cover pages written after arming. */
-        var entryPage = entryVA & ~0xfff;
-        DEBUGGER.setWrittenExecSkip(entryPage, entryPage + 0x1000);
-        var stageFirst = stageVA & ~0xfff;
-        var stageLast = (stageVA + size + 0xfff) & ~0xfff;
-        DEBUGGER.setWrittenExecSkip(stageFirst, stageLast);
-        DEBUGGER.setWrittenExecBreakpoint(function () {
-            var ip = DEBUGGER.ip();
-            if (ip >= stageVA && ip < stageVA + size) {
-                var same = true, c = 0;
-                for (; c < 4; ++c) {
-                    if (DEBUGGER.readU8(ip + c) !== blob.read(ip - stageVA + c, 1)) { same = false; break; }
-                }
-                if (same) {
-                    /* still the depacker's own code: exclude the page at the
-                     * C level so the decode phase does not stream through
-                     * the script callback */
-                    var page = ip & ~0xfff;
-                    if (page >= stageFirst && page + 0x1000 <= stageLast)
-                        DEBUGGER.setWrittenExecSkip(page, page + 0x1000);
-                    return;
-                }
-            }
-            var dumpBase = imageBaseBelow(ip);
-            if (dumpBase === 0) dumpBase = base;
-            try {
-                var liveNt = DEBUGGER.readU32(dumpBase + 0x3c);
-                if (liveNt > 0x40 && liveNt < 0x1000)
-                    DEBUGGER.writeU32(dumpBase + liveNt + 24 + 16, ip - dumpBase);
-            } catch (e) { }
-            provideResolvedImports(dumpBase, ip);
-            var output = DEBUGGER.dumpAndRebuildAsPE(ip, dumpBase);
-            need(output !== null, "cannot rebuild the ANDpakk2 PE");
-            need(output.save(OUTFILE), "cannot save the rebuilt ANDpakk2 PE");
+        var helperOff = findBytes(blob, [0x55, 0x8b, 0xec, 0x51, 0x51, 0x53, 0x56, 0x57, 0x68, 0x80, 0, 0, 0]);
+        need(helperOff >= 0, "unsupported stage-2 layout: the context-mixing decoder helper was not found");
+        var oepOff = findBytes(blob, [0xf3, 0xa4, 0x61, 0x68]);
+        need(oepOff >= 0, "the stage-2 transfer to the original entry was not found");
+        var oep = blob.read(oepOff + 4, 4);
+        need(oep >= base && oep < imageEnd, "implausible OEP from the stage-2 blob: " + hex(oep));
+        /* rep movsb; popal; push OEP; ret is preceded by
+         * mov esi,<stage>; mov edi,<image dest>; mov ecx,<size>. */
+        var copySrcVA = blob.read(oepOff - 14, 4);
+        var copyDestVA = blob.read(oepOff - 9, 4);
+        var copySize = blob.read(oepOff - 4, 4);
+        need(copyDestVA >= base && copyDestVA < imageEnd && copySize > 0x1000, "the stage-2 copy geometry is implausible");
+        var baseRva = copyDestVA - base;
+        var helperVA = stageVA + helperOff;
+        DEBUGGER.setBreakpoint(helperVA, function () {
+            var esp = DEBUGGER.reg("esp");
+            var streamVA = DEBUGGER.readU32(esp + 4);
+            var destVA = DEBUGGER.readU32(esp + 0xc);
+            need(streamVA >= base && streamVA < imageEnd, "implausible decoder stream pointer: " + hex(streamVA));
+            var streamRVA = streamVA - base;
+            DEBUGGER.log("ANDpakk2: stage-2 decoder at " + hex(helperVA) + "; stream RVA " + hex(streamRVA) + ", dest " + hex(destVA));
+            var cm = Binary.slice(streamRVA, Binary.size() - streamRVA);
+            var decoded = cm.decompressAndpakk(maximum);
+            need(decoded !== null, "the ANDpakk2 stage-2 stream did not decode");
+            saveImage(decoded, oep, baseRva, copySize, base);
             saved = true;
-            DEBUGGER.log("wrote " + OUTFILE + " (" + output.size() + " bytes), entry=" + hex(ip) + " base=" + hex(dumpBase));
             DEBUGGER.stop();
-        }, 0);
-        DEBUGGER.log("ANDpakk2 stage-2 at " + hex(stageVA) + " (" + size + " bytes); stage 1 runs in the guest; waiting for the original entry");
+        });
+        DEBUGGER.log("ANDpakk2: stage-2 blob " + blob.size() + " bytes; decoder at " + hex(helperVA) + "; waiting for its call");
     });
     DEBUGGER.onExit(function () {
-        if (!saved) throw "ANDpakk2: stage 2 exited before the original entry";
+        if (!saved) throw "ANDpakk2: stage 2 did not reach its decoder";
     });
-}
-
-function imageBaseBelow(address) {
-    var a = address & ~0xffff;
-    var k = 0;
-    for (; k < 4096 && a > 0x10000; ++k, a -= 0x10000) {
-        if (DEBUGGER.readU16(a) !== 0x5a4d) continue;
-        var nt = DEBUGGER.readU32(a + 0x3c);
-        if (nt > 0 && nt < 0x1000 && DEBUGGER.readU32(a + nt) === 0x4550) return a;
-    }
-    return 0;
-}
-
-/* ANDpakk2's stage 2 restores a HEADERLESS image at its own allocation: the
- * rebuilt PE therefore spans from the packed image's base (imageBaseBelow
- * falls through to it), with the application inside at the allocation's
- * RVA. The application's import slots live in the restored region - each
- * holds a runtime thunk whose symbol name the engine knows - so collect the
- * "jmp/call dword ptr [slot]" sites in the restored image's first 64 KiB
- * and commit the explicit inventory; the rebuilder then describes them by
- * name instead of keeping the stale session thunks verbatim. */
-function provideResolvedImports(dumpBase, entryVA) {
-    var appBase = entryVA & ~0xffff;   /* the original entry sits in the first 64 KiB */
-    var slots = [], seen = {};
-    var i = 0x1000;
-    for (; i < 0x10000 - 6; ++i) {
-        var b0 = DEBUGGER.readU8(appBase + i);
-        if (b0 !== 0xff) continue;
-        var b1 = DEBUGGER.readU8(appBase + i + 1);
-        if (b1 !== 0x25 && b1 !== 0x15) continue;
-        var slotVA = DEBUGGER.readU32(appBase + i + 2);
-        if (slotVA < appBase || slotVA >= appBase + 0x10000) continue;
-        var key = slotVA.toString(16);
-        if (seen[key] !== undefined) continue;
-        seen[key] = 1;
-        var value = DEBUGGER.readU32(slotVA);
-        var qualified = value === 0 ? null : DEBUGGER.symbolName(value, true);
-        if (qualified === null || qualified.indexOf("!") < 0) continue;
-        var bang = qualified.indexOf("!");
-        slots.push({ rva: slotVA - dumpBase, module: qualified.substr(0, bang), symbol: qualified.substr(bang + 1) });
-    }
-    if (slots.length < 2) {
-        DEBUGGER.log("ANDpakk2: no resolvable import slots in the restored image");
-        return;
-    }
-    DEBUGGER.clearImports();
-    var k = 0;
-    for (; k < slots.length; ++k)
-        DEBUGGER.addImport(slots[k].rva, slots[k].module, slots[k].symbol);
-    DEBUGGER.setImportsComplete();
-    DEBUGGER.log("ANDpakk2: restored " + slots.length + " application imports by symbol name");
 }
