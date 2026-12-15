@@ -4,11 +4,14 @@
  * The packed file is one huge "ANDpakk2" section. Its entry is the classic
  * aPLib x86 depacker: it decodes the stream that starts right after the
  * section table into a scratch mapping and 'ret's into the decoded stage-2
- * loader. Stage 2 resolves its APIs, allocates the original image and
- * transfers to the original entry - the guest-side cost is dominated by
- * stage 2, so this script decodes stage 1 statically (native aPLib, the
- * exact semantics of the embedded depacker) and re-enters the guest at the
- * stage-2 blob with the register/stack state the depacker leaves behind. */
+ * loader. Stage 2 resolves its APIs, briefly paints a "Decompression ..."
+ * splash, and decodes the original image into the packed section's own
+ * virtual span (the application overlays the packed image's address space,
+ * so no new image base appears anywhere). This script decodes stage 1
+ * statically only to validate the stream geometry and to obtain the
+ * reference bytes for the watcher below - the depacker itself runs in the
+ * guest, because the register state it leaves behind (a saved register the
+ * stage restores after its splash) is part of the contract. */
 var OUTFILE = "unpacked.exe";
 var base = 0, entryVA = 0, streamOff = 0, stageVA = 0, imageEnd = 0;
 var saved = false;
@@ -78,18 +81,16 @@ function init() {
         need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
         var blob = Binary.slice(streamOff, Binary.size() - streamOff).decompressAplib(maximum);
         need(blob !== null, "the aPLib stage did not decode");
-        /* Publish the decoded stage exactly where the depacker would leave it. */
-        var i = 0, size = blob.size();
-        for (; i < size; ++i) DEBUGGER.writeU8(stageVA + i, blob.read(i, 1));
-        /* The depacker ends with 'ret' into the stage while the pushad frame
-         * stays on the stack (esp-32 .. esp-4: EDI,ESI,EBP,ESP,EBX,EDX,ECX,EAX). */
-        var esp0 = DEBUGGER.reg("esp");
-        var frame = [DEBUGGER.reg("edi"), DEBUGGER.reg("esi"), DEBUGGER.reg("ebp"), esp0,
-                     DEBUGGER.reg("ebx"), DEBUGGER.reg("edx"), DEBUGGER.reg("ecx"), DEBUGGER.reg("eax")];
-        var f = 0;
-        for (; f < 8; ++f) DEBUGGER.writeU32(esp0 - 32 + f * 4, frame[f]);
-        /* Written-page watch: skip the entry stub page and the stage blob's
-         * own pages so only the restored image raises the callback. */
+        var size = blob.size();
+        /* Stage 1 runs in the guest: the depacker leaves the exact register
+         * state its stage expects (a synthetic re-entry only restored the
+         * stack and ecx, and the stage's saved-register restore then read a
+         * garbage pointer and faulted). The static decode above serves as
+         * the reference that distinguishes the blob's own execution from the
+         * restored application's, because stage 2 decodes the application
+         * into the packed image's own virtual section - possibly over parts
+         * of the blob - and the engine's range skip does not cover pages
+         * written after arming. */
         var entryPage = entryVA & ~0xfff;
         DEBUGGER.setWrittenExecSkip(entryPage, entryPage + 0x1000);
         var stageFirst = stageVA & ~0xfff;
@@ -97,6 +98,21 @@ function init() {
         DEBUGGER.setWrittenExecSkip(stageFirst, stageLast);
         DEBUGGER.setWrittenExecBreakpoint(function () {
             var ip = DEBUGGER.ip();
+            if (ip >= stageVA && ip < stageVA + size) {
+                var same = true, c = 0;
+                for (; c < 4; ++c) {
+                    if (DEBUGGER.readU8(ip + c) !== blob.read(ip - stageVA + c, 1)) { same = false; break; }
+                }
+                if (same) {
+                    /* still the depacker's own code: exclude the page at the
+                     * C level so the decode phase does not stream through
+                     * the script callback */
+                    var page = ip & ~0xfff;
+                    if (page >= stageFirst && page + 0x1000 <= stageLast)
+                        DEBUGGER.setWrittenExecSkip(page, page + 0x1000);
+                    return;
+                }
+            }
             var dumpBase = imageBaseBelow(ip);
             if (dumpBase === 0) dumpBase = base;
             try {
@@ -104,7 +120,7 @@ function init() {
                 if (liveNt > 0x40 && liveNt < 0x1000)
                     DEBUGGER.writeU32(dumpBase + liveNt + 24 + 16, ip - dumpBase);
             } catch (e) { }
-            provideResolvedImports(dumpBase);
+            provideResolvedImports(dumpBase, ip);
             var output = DEBUGGER.dumpAndRebuildAsPE(ip, dumpBase);
             need(output !== null, "cannot rebuild the ANDpakk2 PE");
             need(output.save(OUTFILE), "cannot save the rebuilt ANDpakk2 PE");
@@ -112,10 +128,7 @@ function init() {
             DEBUGGER.log("wrote " + OUTFILE + " (" + output.size() + " bytes), entry=" + hex(ip) + " base=" + hex(dumpBase));
             DEBUGGER.stop();
         }, 0);
-        DEBUGGER.setReg("esp", esp0 - 32);
-        DEBUGGER.setReg("ecx", 0);
-        DEBUGGER.setReg("eip", stageVA);
-        DEBUGGER.log("ANDpakk2 stage-2 at " + hex(stageVA) + " (" + size + " bytes); waiting for the original entry");
+        DEBUGGER.log("ANDpakk2 stage-2 at " + hex(stageVA) + " (" + size + " bytes); stage 1 runs in the guest; waiting for the original entry");
     });
     DEBUGGER.onExit(function () {
         if (!saved) throw "ANDpakk2: stage 2 exited before the original entry";
@@ -133,38 +146,42 @@ function imageBaseBelow(address) {
     return 0;
 }
 
-/* ANDpakk2's single-section layout makes the rebuilder's "IAT inside the
- * entry section" check treat the restored imports as the packer's own table,
- * so the live thunk addresses would be kept verbatim. Walk the live import
- * directory ourselves: every resolved slot is a runtime thunk whose symbol
- * name the engine knows, and the explicit inventory forces a name-based
- * rebuild. */
-function provideResolvedImports(dumpBase) {
-    var nt = DEBUGGER.readU32(dumpBase + 0x3c);
-    if (!(nt > 0 && nt < 0x1000)) return;
-    /* ANDpakk2 relays application imports through the bound-IAT region the
-     * optional header's IAT directory still describes; each slot holds a
-     * runtime thunk. Collect the symbol names first and commit an explicit
-     * inventory only when it covers a real import set - a partial stage-2
-     * table must not leave the rebuilt image with unresolved slots. */
-    var iatRVA = DEBUGGER.readU32(dumpBase + nt + 24 + 96 + 12);
-    var iatSize = DEBUGGER.readU32(dumpBase + nt + 24 + 96 + 16);
-    if (!iatRVA || iatSize < 4 || iatSize > 0x100000 || iatRVA % 4) return;
-    var slots = [], j = 0, count = iatSize / 4;
-    for (; j < count && slots.length < 8192; ++j) {
-        var slotRVA = iatRVA + j * 4;
-        var value = DEBUGGER.readU32(dumpBase + slotRVA);
-        if (!value) continue;
-        var qualified = DEBUGGER.symbolName(value, true);
+/* ANDpakk2's stage 2 restores a HEADERLESS image at its own allocation: the
+ * rebuilt PE therefore spans from the packed image's base (imageBaseBelow
+ * falls through to it), with the application inside at the allocation's
+ * RVA. The application's import slots live in the restored region - each
+ * holds a runtime thunk whose symbol name the engine knows - so collect the
+ * "jmp/call dword ptr [slot]" sites in the restored image's first 64 KiB
+ * and commit the explicit inventory; the rebuilder then describes them by
+ * name instead of keeping the stale session thunks verbatim. */
+function provideResolvedImports(dumpBase, entryVA) {
+    var appBase = entryVA & ~0xffff;   /* the original entry sits in the first 64 KiB */
+    var slots = [], seen = {};
+    var i = 0x1000;
+    for (; i < 0x10000 - 6; ++i) {
+        var b0 = DEBUGGER.readU8(appBase + i);
+        if (b0 !== 0xff) continue;
+        var b1 = DEBUGGER.readU8(appBase + i + 1);
+        if (b1 !== 0x25 && b1 !== 0x15) continue;
+        var slotVA = DEBUGGER.readU32(appBase + i + 2);
+        if (slotVA < appBase || slotVA >= appBase + 0x10000) continue;
+        var key = slotVA.toString(16);
+        if (seen[key] !== undefined) continue;
+        seen[key] = 1;
+        var value = DEBUGGER.readU32(slotVA);
+        var qualified = value === 0 ? null : DEBUGGER.symbolName(value, true);
         if (qualified === null || qualified.indexOf("!") < 0) continue;
         var bang = qualified.indexOf("!");
-        slots.push({ rva: slotRVA, module: qualified.substr(0, bang), symbol: qualified.substr(bang + 1) });
+        slots.push({ rva: slotVA - dumpBase, module: qualified.substr(0, bang), symbol: qualified.substr(bang + 1) });
     }
-    if (slots.length < 8) return;
+    if (slots.length < 2) {
+        DEBUGGER.log("ANDpakk2: no resolvable import slots in the restored image");
+        return;
+    }
     DEBUGGER.clearImports();
-    var i = 0;
-    for (; i < slots.length; ++i)
-        DEBUGGER.addImport(slots[i].rva, slots[i].module, slots[i].symbol);
+    var k = 0;
+    for (; k < slots.length; ++k)
+        DEBUGGER.addImport(slots[k].rva, slots[k].module, slots[k].symbol);
     DEBUGGER.setImportsComplete();
-    DEBUGGER.log("ANDpakk2: restored " + slots.length + " bound-IAT slots by symbol name");
+    DEBUGGER.log("ANDpakk2: restored " + slots.length + " application imports by symbol name");
 }
