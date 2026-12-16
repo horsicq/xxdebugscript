@@ -1,24 +1,26 @@
 // Author: hors <horsicq@gmail.com>
 /* BIP 0.1 ("Break-Into-Pattern") Windows PE32 unpacker.
  *
- * The packed sample is a minimal two-section image (.text/.rdata, no .rsrc)
- * whose entry stub self-decodes the original function in place and then
- * calls the application's WinMain-style body directly: there is no clean
- * transfer instruction to break on, because the decoded stub ends with a
- * call to the application function from the stub itself. The verified
- * strategy is the generic "prologue" policy: let the image decode and run to
- * exit, then scan the restored sections from the lowest address for the
- * first plausible function prologue (55 8B EC / 55 89 E5 / 8B FF 55) and
- * rebuild the PE there. */
+ * Family marker (same as DIE's protector "Break-Into-Pattern" rule): the
+ * entry is a relative jump `E9 rel32` whose target starts with `EB 14`.
+ * Two corpus shapes use it: a minimal two-section .text/.rdata image and a
+ * fat image with .text/.rdata/.data/.rsrc whose original entry prologue was
+ * overwritten by the packed jump.
+ *
+ * The entry stub self-decodes the original code in place in one or two
+ * stages. The last stage ends with `push <restored-entry>; ret`; the image
+ * then runs to exit directly (no separate transfer instruction to break on).
+ * At exit the script locates that transferred entry (falling back to the
+ * lowest restored function prologue) and rebuilds the PE there. */
 var OUTFILE = "unpacked.exe";
 var imageBase = 0, imageSize = 0, packedEntryRva = 0, saved = false;
 var allSections = [];
 
 function getScriptInfo() {
-    return { name: "BIP (Windows)", version: "1.0.0" };
+    return { name: "BIP (Windows)", version: "1.1.0" };
 }
 function getDescription() {
-    return "Runs the BIP 0.1 self-decoding stub to exit, scans the restored image for its lowest function prologue and rebuilds the PE.";
+    return "Runs the BIP 0.1 self-decoding stub to exit, locates the restored entry and rebuilds the PE.";
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
@@ -30,22 +32,32 @@ function init() {
     need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
     need(PE.isPE(), "expected a Windows PE image");
     need(PE.getMachine() === 0x14c, "expected an x86 PE32 image");
-    need(PE.isSectionNamePresent(".text") && PE.isSectionNamePresent(".rdata") && !PE.isSectionNamePresent(".rsrc"),
-        "not a BIP 0.1 image (expected the two-section .text/.rdata layout without .rsrc)");
+    need(PE.isSectionNamePresent(".text") && PE.isSectionNamePresent(".rdata"),
+        "not a BIP 0.1 image (expected .text and .rdata sections)");
     var file = Binary.slice(0, Binary.size());
+    var fileSize = file.size();
     var e_lfanew = file.read(0x3c, 4);
     var nsect = file.read(e_lfanew + 6, 2) & 0xffff;
     var optSize = file.read(e_lfanew + 20, 2) & 0xffff;
     packedEntryRva = file.read(e_lfanew + 24 + 16, 4) >>> 0;
     var table = e_lfanew + 24 + optSize;
-    var i = 0;
+    var i = 0, entryOffset = -1;
     for (; i < nsect && i < 96; ++i) {
         var row = table + i * 40;
         var vsize = file.read(row + 8, 4) >>> 0, va = file.read(row + 12, 4) >>> 0, rawSize = file.read(row + 16, 4) >>> 0;
+        var rawOffset = file.read(row + 20, 4) >>> 0;
         var span = vsize > rawSize ? vsize : rawSize;
         if (span) allSections.push({ start: va, end: va + span });
+        if (packedEntryRva >= va && packedEntryRva < va + span) entryOffset = rawOffset + (packedEntryRva - va);
     }
     need(allSections.length > 0, "empty section table");
+    need(entryOffset >= 0 && entryOffset + 7 <= fileSize && file.read(entryOffset, 1) === 0xe9,
+        "not a BIP 0.1 image (entry is not E9 rel32)");
+    var rel = file.read(entryOffset + 1, 4);
+    if (rel >= 0x80000000) rel -= 0x100000000;
+    var target = entryOffset + 5 + rel;
+    need(target >= 0 && target + 2 <= fileSize && file.read(target, 1) === 0xeb && file.read(target + 1, 1) === 0x14,
+        "not a BIP 0.1 image (entry jump target is not EB 14)");
     DEBUGGER.onExit(onExit);
     DEBUGGER.create(function () {
         DEBUGGER.setEntryPointBreakpoint(function () {
@@ -61,6 +73,37 @@ function entryBytesSane(address) {
     var nz = 0, i = 0;
     for (; i < 8; ++i) if (DEBUGGER.readU8(address + i) !== 0) nz++;
     return nz >= 4;
+}
+
+function inSections(rva) {
+    var i = 0;
+    for (; i < allSections.length; ++i) if (rva >= allSections[i].start && rva < allSections[i].end) return true;
+    return false;
+}
+
+function isPrologue(address) {
+    var b0 = DEBUGGER.readU8(address), b1 = DEBUGGER.readU8(address + 1), b2 = DEBUGGER.readU8(address + 2);
+    return (b0 == 0x55 && ((b1 == 0x8b && b2 == 0xec) || (b1 == 0x89 && b2 == 0xe5))) ||
+           (b0 == 0x8b && b1 == 0xff && b2 == 0x55);
+}
+
+/* The last unpacking stage transfers with `push <entry>; ret`. */
+function scanTransfer() {
+    var limit = 0x40000, i = 0;
+    for (; i < allSections.length; ++i) {
+        var start = allSections[i].start, end = allSections[i].end;
+        if (end - start > limit) end = start + limit;
+        var rva = start;
+        for (; rva + 6 < end; ++rva) {
+            var address = imageBase + rva;
+            if (DEBUGGER.readU8(address) != 0x68 || DEBUGGER.readU8(address + 5) != 0xc3) continue;
+            var target = DEBUGGER.readU32(address + 1) >>> 0;
+            if (target < imageBase || target >= imageBase + imageSize) continue;
+            if (!inSections(target - imageBase)) continue;
+            if (isPrologue(target)) return target;
+        }
+    }
+    return 0;
 }
 
 function scanPrologue() {
@@ -87,13 +130,14 @@ function scanPrologue() {
 function onExit() {
     if (saved) return;
     need(imageBase !== 0, "the entry point was never reached");
-    var entry = scanPrologue();
-    need(entry !== 0, "no function prologue found in the restored image");
+    var transfer = scanTransfer();
+    var entry = transfer !== 0 ? transfer : scanPrologue();
+    need(entry !== 0, "no restored entry found in the image");
     var dump = null;
     try { dump = DEBUGGER.dumpAndRebuildAsPE(entry); } catch (e) { dump = null; }
     need(dump !== null, "dumpAndRebuildAsPE returned null");
     need(dump.save(OUTFILE), "cannot write " + OUTFILE);
     saved = true;
-    DEBUGGER.log("BIP: prologue scan found " + hex(entry));
+    DEBUGGER.log("BIP: restored entry " + hex(entry) + (transfer !== 0 ? " (push/ret transfer)" : " (prologue scan)"));
     DEBUGGER.log("BIP: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(entry));
 }
