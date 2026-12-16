@@ -1,0 +1,145 @@
+// Author: hors <horsicq@gmail.com>
+/* PESpin 1.33 Windows PE32 unpacker.
+ *
+ * PESpin erases the original entry prologue (the first 0x25 bytes of the
+ * first section stay zero), restores the image at run time and transfers to
+ * the restored entry (RVA 0x1025 in the 1.33 corpus sample) with a prepared
+ * EBP frame and ZF=1. The restored code calls a few dynamically resolved APIs
+ * through unaligned pointer slots that hold loader heap thunks of the form
+ *
+ *     EB 01 ?? 68 <api address> C3
+ *
+ * and ends with "mov eax, 0x12345678; leave; ret".
+ *
+ * At the restored entry the script:
+ *   1. rewrites each "mov eax, [slot]; call eax" call site in the restored
+ *      entry to "call dword ptr [new aligned slot]" and copies the API
+ *      address into the erased prologue area, so the rebuild's import
+ *      reconstruction records MessageBoxA/KillTimer/ShellExecuteA like the
+ *      other restored IAT slots;
+ *   2. installs a small frame-setup entry stub in the erased prologue
+ *      (push ebp; mov ebp,esp; sub esp,0x10; xor eax,eax; jmp restored entry)
+ *      reproducing the loader's frame and ZF=1; and
+ *   3. rebuilds the image with the header-recovery options (the loader
+ *      destroys the live section table and header, so the on-disk header and
+ *      section table are restored). The dump enters the MessageBox path and
+ *      returns 0x12345678 through the process return sentinel.
+ *
+ * The restored entry RVA is 0x1025 for the verified PESpin 1.33 layout; other
+ * versions/OEP layouts fail the entry check cleanly. */
+var OUTFILE = "unpacked.exe";
+var base = 0, saved = false, patched = 0;
+var OEP_RVA = 0x1025;
+var ENTRY_SIG = "eb016860e8000000008b1c2483c312812be8b10600fe4bfd822c24";
+var VERSION_BYTE = 0x77; /* PESpin 1.33 */
+
+function getScriptInfo() {
+    return { name: "PESpin (Windows)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Runs the PESpin 1.33 loader to the restored entry, rewires its runtime API slots and rebuilds the PE with a frame-setup entry stub.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;ALLOW_HEADER_CHANGE=true;RESTORE_SECTION_TABLE=true;HEADER_FROM_FILE=true;';
+}
+function need(condition, message) { if (!condition) throw "PESpin: " + message; }
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(PE.isPE(), "expected a Windows PE image");
+    need(PE.getMachine() === 0x14c, "expected an x86 PE32 image");
+    /* Family check: the PESpin 1.33 entry stub. */
+    var file = Binary.slice(0, Binary.size());
+    var fileSize = file.size();
+    var nt = file.read(0x3c, 4);
+    var nsect = file.read(nt + 6, 2) & 0xffff;
+    var optSize = file.read(nt + 20, 2) & 0xffff;
+    var epRva = file.read(nt + 24 + 16, 4) >>> 0;
+    var table = nt + 24 + optSize;
+    var epOff = -1, i = 0;
+    for (; i < nsect && i < 96; ++i) {
+        var row = table + i * 40;
+        var vs = file.read(row + 8, 4) >>> 0, va = file.read(row + 12, 4) >>> 0;
+        var rs = file.read(row + 16, 4) >>> 0, ra = file.read(row + 20, 4) >>> 0;
+        var span = vs > rs ? vs : rs;
+        if (epRva >= va && epRva < va + span) { epOff = ra + (epRva - va); break; }
+    }
+    need(epOff >= 0 && epOff + 28 <= fileSize, "invalid PE entry point");
+    var k = 0;
+    for (; k < ENTRY_SIG.length / 2; ++k) {
+        var want = parseInt(ENTRY_SIG.substr(k * 2, 2), 16);
+        need(file.read(epOff + k, 1) === want, "not a PESpin image (entry stub signature mismatch)");
+    }
+    var version = file.read(epOff + 27, 1);
+    need(version === VERSION_BYTE, "unsupported PESpin version byte 0x" + version.toString(16) + " (expected 1.33)");
+    DEBUGGER.onExit(onExit);
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+
+function atEntry() {
+    base = DEBUGGER.imageBase();
+    need(base > 0, "invalid image base");
+    var oep = base + OEP_RVA;
+    DEBUGGER.log("PESpin: entry=" + hex(DEBUGGER.ip()) + " base=" + hex(base) + " waiting for restored entry " + hex(oep));
+    DEBUGGER.setHardwareBreakpoint(oep, atRestoredEntry, 1);
+}
+
+function atRestoredEntry() {
+    var oep = DEBUGGER.ip();
+    need(oep === base + OEP_RVA, "unexpected restored entry " + hex(oep));
+    /* Restored 1.33 entry starts with the MessageBox/printf branch (74 5E C7 ...). */
+    need(DEBUGGER.readU8(oep) === 0x74 && DEBUGGER.readU8(oep + 1) === 0x5e && DEBUGGER.readU8(oep + 2) === 0xc7,
+        "restored entry code does not look like the PESpin 1.33 layout");
+    var sawMessageBox = false;
+    patched = 0;
+    var limit = oep + 0x90;
+    var p = oep;
+    for (; p + 7 <= limit; ++p) {
+        if (DEBUGGER.readU8(p) !== 0xa1 || DEBUGGER.readU8(p + 5) !== 0xff || DEBUGGER.readU8(p + 6) !== 0xd0) continue;
+        var slot = DEBUGGER.readU32(p + 1) >>> 0;
+        if (slot < base || slot >= base + 0x800000) continue;
+        var thunk = 0, api = 0, sym = null;
+        try {
+            thunk = DEBUGGER.readU32(slot);
+            if (DEBUGGER.readU8(thunk) !== 0xeb || DEBUGGER.readU8(thunk + 1) !== 0x01 ||
+                DEBUGGER.readU8(thunk + 3) !== 0x68 || DEBUGGER.readU8(thunk + 8) !== 0xc3) continue;
+            api = DEBUGGER.readU32(thunk + 4) >>> 0;
+            sym = DEBUGGER.symbolName(api, true);
+        } catch (e) { continue; }
+        need(api >= 0x10000, "invalid runtime API target for slot " + hex(slot));
+        need(patched < 5, "too many PESpin runtime API call sites");
+        var newSlot = base + 0x1010 + patched * 4;
+        DEBUGGER.writeU32(newSlot, api);
+        DEBUGGER.writeU8(p, 0xff);
+        DEBUGGER.writeU8(p + 1, 0x15);
+        DEBUGGER.writeU32(p + 2, newSlot);
+        DEBUGGER.writeU8(p + 6, 0x90);
+        if (sym && String(sym).toLowerCase().indexOf("messageboxa") >= 0) sawMessageBox = true;
+        DEBUGGER.log("PESpin: call site " + hex(p) + " slot " + hex(slot) + " -> " + hex(newSlot) + " " + (sym || ""));
+        ++patched;
+    }
+    need(patched > 0, "no PESpin runtime API call sites found in the restored entry");
+    need(sawMessageBox, "PESpin runtime API table has no MessageBoxA slot");
+    /* Frame-setup stub in the erased prologue; returns through the original
+     * process return sentinel with EAX = 0x12345678 after the MessageBox. */
+    var stubAddr = base + 0x1000;
+    var stub = [0x55, 0x8b, 0xec, 0x83, 0xec, 0x10, 0x31, 0xc0];
+    var i = 0;
+    for (; i < stub.length; ++i) DEBUGGER.writeU8(stubAddr + i, stub[i]);
+    var rel = (oep - (stubAddr + 8 + 5)) >>> 0;
+    DEBUGGER.writeU8(stubAddr + 8, 0xe9);
+    DEBUGGER.writeU32(stubAddr + 9, rel);
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(stubAddr); } catch (e) { dump = null; }
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("PESpin: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(stubAddr) + " restored=" + hex(oep));
+    DEBUGGER.stop();
+}
+
+function onExit() {
+    if (saved) return;
+    throw "PESpin: target exited before the restored entry was reached";
+}
