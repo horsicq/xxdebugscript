@@ -253,7 +253,8 @@ function locateX64WithoutRelocations() {
     var skip = imageU8(imports + 5);
     var cleanup = imports + 6 + skip;
     if (skip < 7 || skip >= 128 || cleanup > stubEnd - 7 ||
-        DEBUGGER.findSignature("48 83 C4 28 48 8B 2D", cleanup, 7) != cleanup)
+        (DEBUGGER.findSignature("48 83 C4 28 48 8B 2D", cleanup, 7) != cleanup &&
+         DEBUGGER.findSignature("48 83 C4 28 48 8B AE", cleanup, 7) != cleanup))
         return false;
 
     var tailPattern = "5D 5F 5E 5B 48 8D 44 24 80 6A 00 48 39 C4 75 F9 48 83 EC 80 E9";

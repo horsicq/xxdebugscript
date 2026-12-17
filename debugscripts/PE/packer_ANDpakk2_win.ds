@@ -1,5 +1,5 @@
 // Author: hors <horsicq@gmail.com>
-/* ANDpakk2 0.06 unpacker.
+/* ANDpakk2 0.06/0.18 unpacker.
  *
  * The packed file has one "ANDpakk2" section. Its entry is the classic aPLib
  * x86 depacker: it decodes the stream that starts right after the section
@@ -24,15 +24,23 @@
  *   3. the decoded image is wrapped in a fresh PE (entry = the OEP the
  *      stage-2 transfer pushes, import directory recovered from the image),
  *      so a fresh boot resolves the imports itself and runs the original
- *      application. */
+ *      application.
+ *
+ * ANDpakk2 0.18 keeps the same aPLib stage 1 but its stage-2 CM decoder is
+ * a different build (25 context-model slots, a four-row sub-mixer and a final
+ * mixer in a 0xE944B0-byte arena, using MMX pmaddwd/pmulhw arithmetic).  That
+ * stream is decoded natively with decompressAndpakk18; the decoded stage-3
+ * loader is written back to its original scratch VA and runs in the guest to
+ * rebuild the application image and resolve imports.  Its OEP is taken from
+ * the stage-3 transfer setup and the restored image is dumped there. */
 var OUTFILE = "unpacked.exe";
-var saved = false;
+var saved = false, oep18 = 0;
 
 function getScriptInfo() {
-    return { name: "ANDpakk2 (Windows)", version: "2.0.0" };
+    return { name: "ANDpakk2 (Windows)", version: "2.1.0" };
 }
 function getDescription() {
-    return "Runs the ANDpakk2 stage-1 depacker in the guest, decodes the stage-2 context-mixing stream natively and rebuilds a PE around the restored image.";
+    return "Runs the ANDpakk2 stage-1 depacker in the guest, decodes the 0.06/0.18 stage-2 context-mixing streams natively and rebuilds or dumps the restored PE image.";
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";MAX_BLOB=0x1000000;';
@@ -55,6 +63,19 @@ function findBytes(buf, pattern, start) {
         if (k === n) return i;
     }
     return -1;
+}
+
+/* Locate the stage-3 transfer setup: push <OEP>; push <image start>; ... */
+function findStage3Oep(dec, base, imageEnd) {
+    var limit = Math.min(dec.size() - 10, 0x200), o = 0;
+    for (; o <= limit; ++o) {
+        if (dec.read(o, 1) === 0x68 && dec.read(o + 5, 1) === 0x68) {
+            var oep = dec.read(o + 1, 4), image = dec.read(o + 6, 4);
+            if (oep >= base && oep < imageEnd && image >= base && image < imageEnd)
+                return { off: o, oep: oep };
+        }
+    }
+    return null;
 }
 
 function isNameChar(c) {
@@ -185,6 +206,16 @@ function saveImage(decoded, oep, baseRva, copySize, baseVA) {
     DEBUGGER.log("wrote " + OUTFILE + " (" + out.size() + " bytes), entry=" + hex(oep));
 }
 
+function saveOep18() {
+    need(DEBUGGER.ip() === oep18, "ANDpakk2 0.18 OEP breakpoint mismatch");
+    var dump = DEBUGGER.dumpAndRebuildAsPE(oep18);
+    need(dump !== null, "cannot rebuild the restored ANDpakk2 0.18 PE");
+    need(dump.save(OUTFILE), "cannot save the rebuilt ANDpakk2 0.18 PE");
+    DEBUGGER.log("ANDpakk2 0.18 reached the original entry " + hex(oep18) + "; wrote " + OUTFILE + " (" + dump.size() + " bytes)");
+    saved = true;
+    DEBUGGER.stop();
+}
+
 function init() {
     need(Binary.size() >= 0x100 && fileValue(0, 2) === 0x5a4d, "expected a Windows PE");
     var nt = fileValue(0x3c, 4);
@@ -233,6 +264,64 @@ function init() {
          * transfer address. Stage 1 itself still runs in the guest. */
         var blob = Binary.slice(streamOff, Binary.size() - streamOff).decompressAplib(maximum);
         need(blob !== null, "the aPLib stage did not decode");
+        var main18Off = findBytes(blob, [0x55, 0x8b, 0xec, 0x83, 0xec, 0x14, 0x8b, 0x55, 0x08, 0x53, 0x56, 0x57]);
+        if (main18Off >= 0) {
+            need(findBytes(blob, [0x55, 0x8b, 0xec, 0x83, 0xec, 0x14, 0x8b, 0x55, 0x08, 0x53, 0x56, 0x57], main18Off + 1) < 0,
+                 "ANDpakk2 0.18 stage-2 layout is ambiguous");
+            var main18VA = stageVA + main18Off;
+            DEBUGGER.setBreakpoint(main18VA, function () {
+                var esp = DEBUGGER.reg("esp");
+                var modelVA = DEBUGGER.readU32(esp + 4);
+                var streamVA = DEBUGGER.readU32(esp + 8);
+                var callbackVA = DEBUGGER.readU32(esp + 12);
+                var outputVA = DEBUGGER.readU32(esp + 16);
+                var jumpVA = DEBUGGER.readU32(esp + 20);
+                need(modelVA >= base && modelVA < imageEnd, "ANDpakk2 0.18 stage-2 model base is outside the image");
+                need(streamVA >= base && streamVA < imageEnd, "ANDpakk2 0.18 stage-2 stream is outside the image");
+                need(outputVA >= base && outputVA < imageEnd && jumpVA === outputVA, "ANDpakk2 0.18 stage-3 geometry is invalid");
+                need(callbackVA > outputVA && callbackVA < imageEnd, "ANDpakk2 0.18 stage-3 callback is invalid");
+                var streamRVA = streamVA - base;
+                need(streamRVA < Binary.size(), "ANDpakk2 0.18 stage-2 stream exceeds the file-backed image");
+                DEBUGGER.log("ANDpakk2 0.18: stage-2 decoder at " + hex(main18VA) + "; stream RVA " + hex(streamRVA) + ", output " + hex(outputVA));
+                var stream = DEBUGGER.read(streamVA, Binary.size() - streamRVA);
+                need(stream !== null, "cannot read the ANDpakk2 0.18 stage-2 stream");
+                var decoded = stream.decompressAndpakk18(maximum);
+                need(decoded !== null, "the ANDpakk2 0.18 stage-2 stream did not decode");
+                need(outputVA + decoded.size() <= imageEnd, "ANDpakk2 0.18 stage-3 output exceeds the image");
+                var info = findStage3Oep(decoded, base, imageEnd);
+                need(info !== null, "the ANDpakk2 0.18 stage-3 transfer was not found");
+                oep18 = info.oep;
+                var o = 0, n = decoded.size();
+                for (; o + 4 <= n; o += 4)
+                    need(DEBUGGER.writeU32(outputVA + o, decoded.read(o, 4)), "cannot write ANDpakk2 0.18 stage-3 output");
+                for (; o < n; ++o)
+                    need(DEBUGGER.writeU8(outputVA + o, decoded.read(o, 1)), "cannot write ANDpakk2 0.18 stage-3 output");
+                DEBUGGER.log("ANDpakk2 0.18: stage-3 image " + decoded.size() + " bytes; original entry " + hex(oep18));
+                DEBUGGER.setHardwareBreakpoint(oep18, saveOep18, 1);
+                /* Two 0.18 builds are known. One calls the stage-3 progress /
+                 * import initializer at outputVA+0x61 while decoding; the other
+                 * has no callback call and lets stage 3 resolve imports itself. */
+                var callbackRVA = callbackVA - outputVA;
+                var hasCallback = callbackRVA >= 0 && callbackRVA + 3 <= n &&
+                    decoded.read(callbackRVA, 1) === 0x56 &&
+                    decoded.read(callbackRVA + 1, 1) === 0x57 &&
+                    decoded.read(callbackRVA + 2, 1) === 0x55;
+                if (hasCallback) {
+                    /* The guest runs the stage-3 import initializer once; the
+                     * stub left outputVA on the stack as the return target. */
+                    var retSlot = esp + 0x14;
+                    need(DEBUGGER.readU32(retSlot) === outputVA, "ANDpakk2 0.18 stack return slot mismatch");
+                    need(DEBUGGER.setReg("esp", retSlot), "cannot prepare ANDpakk2 0.18 stack");
+                    need(DEBUGGER.setReg("ecx", Math.floor(0x1fff * 100 / n)), "cannot set ANDpakk2 0.18 progress");
+                    need(DEBUGGER.setReg("eip", callbackVA), "cannot enter ANDpakk2 0.18 stage-3 initializer");
+                } else {
+                    need(DEBUGGER.setReg("esp", esp + 0x18), "cannot prepare ANDpakk2 0.18 stage-3 stack");
+                    need(DEBUGGER.setReg("eip", outputVA), "cannot enter ANDpakk2 0.18 stage-3 image");
+                }
+            });
+            DEBUGGER.log("ANDpakk2 0.18: stage-2 blob " + blob.size() + " bytes; main at " + hex(main18VA));
+            return;
+        }
         var helperOff = findBytes(blob, [0x55, 0x8b, 0xec, 0x51, 0x51, 0x53, 0x56, 0x57, 0x68, 0x80, 0, 0, 0]);
         need(helperOff >= 0, "unsupported stage-2 layout: the context-mixing decoder helper was not found");
         var oepOff = findBytes(blob, [0xf3, 0xa4, 0x61, 0x68]);
@@ -264,6 +353,6 @@ function init() {
         DEBUGGER.log("ANDpakk2: stage-2 blob " + blob.size() + " bytes; decoder at " + hex(helperVA) + "; waiting for its call");
     });
     DEBUGGER.onExit(function () {
-        if (!saved) throw "ANDpakk2: stage 2 did not reach its decoder";
+        if (!saved) throw "ANDpakk2: stage 2 did not reach its decoder or restored OEP";
     });
 }

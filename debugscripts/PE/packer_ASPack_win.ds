@@ -67,7 +67,14 @@ function init() {
         if (rva > MAX_IMAGE_SIZE || size > MAX_IMAGE_SIZE-rva ||
             rva > imageEnd-base || vs > imageEnd-base-rva) throw "invalid PE section extent";
         if (size > imageEnd-base-rva) size = imageEnd-base-rva;
-        if (size) sections.push({start:base+rva,end:base+rva+size});
+        var nm = "", k = 0;
+        while (k < 8) {
+            var ch = fileValue(p+k,1);
+            if (!ch) break;
+            nm += String.fromCharCode(ch);
+            k++;
+        }
+        if (size) sections.push({start:base+rva,end:base+rva+size,name:nm,text:nm==".text"});
         if (entry >= base+rva && entry < base+rva+size) {
             entrySectionStart = base+rva;
             entrySectionEnd = base+rva+size;
@@ -165,37 +172,40 @@ function finalTransfer() {
 
 /* ASPack builds whose loader is not the validated call/pop generation (1.00b
  * through 2.11x) still decompress the original sections in place and jump to
- * the original entry. Arm the written-page breakpoint with the packed stub
- * section skipped at the C level, then dump at the restored section start of
- * the first hit outside the stub (ASPack restores whole sections, so the entry
- * is at a section start; fall back to the hit address when it is not). */
+ * the original entry. The loader's written stages run from its own
+ * (non-.text) sections; those pages are skipped after the first hit. When
+ * execution reaches a restored x86 entry prologue in .text, dump at that
+ * exact address. This avoids both stage dumps and ASPack's decoy execution at
+ * .text start before the real OEP is restored (e.g. 2.000). */
 function entryBytesSane(address) {
-    var nonzero = 0, i = 0;
-    for (; i < 8; ++i) if (DEBUGGER.readU8(address+i) !== 0) ++nonzero;
-    return nonzero >= 4;
+    var b0 = DEBUGGER.readU8(address), b1 = DEBUGGER.readU8(address + 1),
+        b2 = DEBUGGER.readU8(address + 2);
+    return b0 === 0x55 &&
+           ((b1 === 0x8b && b2 === 0xec) || (b1 === 0x89 && b2 === 0xe5));
 }
 function startFallback() {
     if (fallbackArmed) return;
     fallbackArmed = true;
     DEBUGGER.onStep(null);
     if (watch) { DEBUGGER.removeBreakpoint(watch); watch = 0; }
-    if (entrySectionStart && entrySectionEnd)
-        DEBUGGER.setWrittenExecSkip(entrySectionStart, entrySectionEnd);
     writtenBp = DEBUGGER.setWrittenExecBreakpoint(onFallbackHit);
-    DEBUGGER.log("ASPack loader not recognized; waiting for the restored section entry (stub " +
-        hex(entrySectionStart) + "-" + hex(entrySectionEnd) + ")");
+    DEBUGGER.log("ASPack loader not recognized; waiting for the restored original entry in .text");
 }
 function onFallbackHit() {
     var ip = DEBUGGER.ip();
     var section = sectionAt(ip);
     if (section === null) return;
-    if (entrySectionStart && ip >= entrySectionStart && ip < entrySectionEnd) return;
+    if (!section.text) {
+        /* Loader/decryptor stage in .adata/.data/.aspack: skip the whole
+         * loader section so its loop does not call back per instruction. */
+        DEBUGGER.setWrittenExecSkip(section.start, section.end);
+        DEBUGGER.log("ASPack skipping loader section " + section.name + " at " + hex(ip));
+        return;
+    }
     ++fallbackHits;
     if (fallbackHits > MAX_FALLBACK_HITS) throw "ASPack fallback exceeded its hit budget";
-    var target = section.start;
-    if (!entryBytesSane(target) || (entrySectionStart && target >= entrySectionStart && target < entrySectionEnd)) target = ip;
-    if (!entryBytesSane(target)) return;
-    fallbackDump(target);
+    if (!entryBytesSane(ip)) return;
+    fallbackDump(ip);
 }
 function fallbackDump(target) {
     try {

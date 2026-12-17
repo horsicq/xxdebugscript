@@ -4,33 +4,30 @@
  *
  *   - 1.2.0 / 1.3.0.1 (`.ex_cod` present): the stub and the OEP live in
  *     the same `.data` section, and the payload code section is `.ex_cod`.
- *     Rule: dump at the first in-image PC outside the entry-point's
- *     section (i.e. the first execution entering .ex_cod/.ex_rsc).
+ *     Dump at the first in-image PC outside the entry-point's section.
  *
- *   - 1.5.0.1 / 1.6.0.1 (`.code` present, no `.ex_cod`): the stub moves
- *     into a VirtualAlloc staging region below 0x2000000 (obfuscated
- *     sleds, import resolution) and returns into the image; the first
- *     section it returns to still contains obfuscated sled code, and the
- *     real OEP is reached only when execution crosses into a different
- *     image section. Rule: once PC has visited the low staging region,
- *     remember the section of the first in-image return and dump at the
- *     first PC in any OTHER image section.
+ *   - 1.5.0.1 / 1.6.0.1 (`.code` present, no `.ex_cod`): the loader runs a
+ *     heavily obfuscated SEH/PRNG-protected stub in `.data`/`.code` and
+ *     staging allocations, then unpacks the original image into the raw-0
+ *     `.text` section and jumps to its OEP. Watch execution of freshly
+ *     written pages only inside `.text` (all other address ranges are
+ *     skipped in C), so the loader runs at full speed without per-step JS.
+ *     The loader also measures elapsed GetLocalTime; because emulation of
+ *     this heavily obfuscated stub takes minutes, return a fixed valid
+ *     SYSTEMTIME so the timing anti-emulation check sees zero delta.
  *
- * Outside-image PCs below 0x2000000 are the staging region (ignored);
- * PCs at 0x2000000+ count toward MAX_EXT as a loop tripwire. Output is
- * unpacked.exe in the host working directory; use external scratch. */
+ * Output is unpacked.exe in the host working directory. */
 var OUTFILE = "unpacked.exe", MAX_STEPS = 0x8000000, MAX_EXT = 0x40000;
 var MAX_IMAGE_SIZE = 0x10000000;
 var base = 0, imageEnd = 0, entry = 0;
 var mode = "", epSecStart = 0, epSecEnd = 0;
-var stageSeen = false, retSecStart = 0, retSecEnd = 0;
 var saved = false, steps = 0, extCount = 0;
 
 function getScriptInfo() {
-    return { name: "eXPressor (Windows PE32)", version: "1.3.0" };
+    return { name: "eXPressor (Windows PE32)", version: "1.4.0" };
 }
 function getDescription() {
-    return "Executes an eXPressor Windows PE32 stub (.ex_cod same-section or .code staging flavor) and rebuilds the restored PE image at its original entry.";
+    return "Executes an eXPressor Windows PE32 stub (.ex_cod same-section or .code loader) and rebuilds the restored PE image at its original entry.";
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_STEPS=0x8000000; MAX_EXT=0x40000; MAX_IMAGE_SIZE=0x10000000;';
@@ -51,12 +48,59 @@ function sectionOf(pc) {
     }
     return null;
 }
+function sectionNamed(name) {
+    var nt = base + DEBUGGER.readU32(base + 0x3c), opt = nt + 24;
+    var count = DEBUGGER.readU16(nt + 6), table = opt + DEBUGGER.readU16(nt + 20);
+    var i = 0;
+    while (i < count) {
+        var p = table + i * 40, s = "";
+        var j = 0;
+        while (j < 8) { var c = DEBUGGER.readU8(p + j); if (!c) break; s += String.fromCharCode(c); j++; }
+        if (s === name) {
+            var vs = DEBUGGER.readU32(p + 8), va = DEBUGGER.readU32(p + 12), rs = DEBUGGER.readU32(p + 16);
+            return [base + va, base + va + (vs > rs ? vs : rs)];
+        }
+        i++;
+    }
+    return null;
+}
+function useStableLocalTime() {
+    /* eXPressor 1.5/1.6 rejects a loader that takes more than ~1 second
+     * between GetLocalTime samples by XOR-poisoning its return address.
+     * Emulation of its obfuscated stub is much slower than real hardware;
+     * supply one fixed, valid SYSTEMTIME so the delta is always zero. */
+    if (DEBUGGER.resolveApi("kernelbase.dll!GetLocalTime") === null &&
+        DEBUGGER.resolveApi("kernel32.dll!GetLocalTime") === null) return;
+    var api = DEBUGGER.resolveApi("kernelbase.dll!GetLocalTime") !== null ?
+              "kernelbase.dll!GetLocalTime" : "kernel32.dll!GetLocalTime";
+    DEBUGGER.hookApi(api, 1, function (call) {
+        var buf = call.args[0];
+        if (typeof buf != "number" || !buf || buf < 0x10000) return undefined;
+        var vals = [2025, 1, 3, 1, 12, 0, 0, 0];
+        var i = 0;
+        while (i < 8) { DEBUGGER.writeU16(buf + i * 2, vals[i]); i++; }
+        return 0;
+    }, "winapi");
+}
+function clearTlsDirectory() {
+    /* The packed stub's TLS callback lives in `.code` and calls back into
+     * the loader's staging state; the unpacked application has no TLS. Drop
+     * the header TLS data directory so a fresh load starts at the OEP. */
+    var nt = base + DEBUGGER.readU32(base + 0x3c), opt = nt + 24;
+    var count = DEBUGGER.readU32(opt + 92);
+    if (count > 9) {
+        var dd = opt + 96 + 9 * 8;
+        DEBUGGER.writeU32(dd, 0);
+        DEBUGGER.writeU32(dd + 4, 0);
+    }
+}
 function saveAt(oep) {
     DEBUGGER.onStep(null);
+    if (mode == "new") clearTlsDirectory();
     var dump = DEBUGGER.dumpAndRebuildAsPE(oep);
     if (dump == null || !dump.save(OUTFILE)) throw "cannot save eXPressor rebuilt PE";
     saved = true;
-    DEBUGGER.log("eXPressor wrote " + OUTFILE + " (" + dump.size() + " bytes), OEP=" + oep.toString(16) + ", steps=" + steps);
+    DEBUGGER.log("eXPressor wrote " + OUTFILE + " (" + dump.size() + " bytes), OEP=" + hex(oep) + ", mode=" + mode + ", steps=" + steps);
     DEBUGGER.stop();
 }
 // Start the target-specific workflow.
@@ -79,6 +123,7 @@ function init() {
         if (!saved) throw "eXPressor target exited before its original entry was rebuilt";
     });
     DEBUGGER.create(function () {
+        if (mode == "new") useStableLocalTime();
         DEBUGGER.setEntryPointBreakpoint(atEntry);
     });
 }
@@ -96,41 +141,38 @@ function atEntry() {
         epSecStart = sec[0];
         epSecEnd = sec[1];
         if (epSecEnd > imageEnd) epSecEnd = imageEnd;
+        DEBUGGER.log("eXPressor entry=" + entry.toString(16) + " mode=" + mode + " image=" + base.toString(16) + "-" + imageEnd.toString(16) + " epsec=" + epSecStart.toString(16) + "-" + epSecEnd.toString(16));
+        DEBUGGER.onStep(onStep);
+        onStep();
+        return;
     }
-    DEBUGGER.log("eXPressor entry=" + entry.toString(16) + " mode=" + mode + " image=" + base.toString(16) + "-" + imageEnd.toString(16) + (mode == "old" ? " epsec=" + epSecStart.toString(16) + "-" + epSecEnd.toString(16) : ""));
-    DEBUGGER.onStep(onStep);
-    onStep();
+    var text = sectionNamed(".text");
+    if (text == null || text[1] <= text[0]) throw "eXPressor .text section not mapped";
+    if (text[1] > imageEnd) text[1] = imageEnd;
+    DEBUGGER.log("eXPressor entry=" + entry.toString(16) + " mode=" + mode + " image=" + base.toString(16) + "-" + imageEnd.toString(16) + " text=" + text[0].toString(16) + "-" + text[1].toString(16));
+    DEBUGGER.setWrittenExecBreakpoint(function () {
+        if (saved) return;
+        var pc = DEBUGGER.ip();
+        DEBUGGER.log("eXPressor .text execution at " + hex(pc) + ", dumping");
+        saveAt(pc);
+    }, 0);
+    /* Arm first, then set C skip ranges: arming resets the skip list. */
+    DEBUGGER.setWrittenExecSkip(0, text[0]);
+    DEBUGGER.setWrittenExecSkip(text[1], 0xffffffff);
+    DEBUGGER.cont();
 }
 function onStep() {
     steps++;
     if (steps > MAX_STEPS) throw "eXPressor OEP search exceeded MAX_STEPS (pc=" + DEBUGGER.ip().toString(16) + ")";
     var pc = DEBUGGER.ip();
     if (pc >= base && pc < imageEnd) {
-        if (mode == "old") {
-            if (pc < epSecStart || pc >= epSecEnd) {
-                saveAt(pc);
-                return;
-            }
-        } else if (stageSeen) {
-            if (retSecStart == 0) {
-                var sec = sectionOf(pc);
-                if (sec != null) {
-                    retSecStart = sec[0];
-                    retSecEnd = sec[1];
-                    DEBUGGER.log("eXPressor first return section " + retSecStart.toString(16) + "-" + retSecEnd.toString(16) + " at pc=" + pc.toString(16) + ", waiting for section change");
-                }
-            } else if (pc < retSecStart || pc >= retSecEnd) {
-                saveAt(pc);
-                return;
-            }
+        if (pc < epSecStart || pc >= epSecEnd) {
+            saveAt(pc);
+            return;
         }
     } else if (pc >= 0x2000000) {
-        /* emulator API thunk territory - loop tripwire */
         extCount++;
         if (extCount > MAX_EXT) throw "eXPressor exceeded MAX_EXT outside-image calls (pc=" + pc.toString(16) + ")";
-    } else {
-        /* VirtualAlloc staging region (below 0x2000000) */
-        stageSeen = true;
     }
     DEBUGGER.step();
 }

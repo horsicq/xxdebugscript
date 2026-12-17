@@ -3,7 +3,7 @@
  * Generated output belongs in an external working directory.
  */
 var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000;
-var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
+var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0, entrySectionIndex=-1;
 var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
 function getScriptInfo() {
     return { name: "JDPack (Windows)", version: "1.0.0" };
@@ -75,6 +75,7 @@ function atEntry(){
  if(entry>=starts[i] && entry<ends[i]) {
      stubStart=starts[i];
      stubEnd=ends[i];
+     entrySectionIndex=i;
  }
  i++;}
  locate();
@@ -87,11 +88,81 @@ function armEntry(address){
 }
 function saveOriginal(){
  if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "JDPack did not reach its original entry";
+ var restored=restoreOriginalImports();
+ if(restored)DEBUGGER.log("JDPack restored "+restored+" original imports");
  var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
  if(dump==null || !dump.save(OUTFILE)) throw "cannot save JDPack rebuilt PE";
  saved=true;
  DEBUGGER.log("JDPack wrote "+OUTFILE+" OEP="+hex(originalEntry));
  DEBUGGER.stop();
+}
+/* JDPack restores the application sections (including its original import
+ * descriptors) in place, but the live PE header still points at the packer's
+ * own import table and the loader erased the hint/name strings after
+ * resolving the slots. Recover the original descriptor array from the
+ * restored non-stub sections and bind each live IAT pointer through the
+ * debugger's symbol resolver so the rebuilt PE has a correct import table. */
+function validModuleRva(rva){
+ if(rva<0x1000 || rva>=imageEnd-base)return null;
+ var text="",i=0;
+ for(;i<64;i++){
+  var address=base+rva+i;
+  if(address>=imageEnd)return null;
+  var ch=u8(address);
+  if(!ch)break;
+  if(ch<0x21 || ch>0x7e || ch==0x5c || ch==0x2f || ch==0x3a)return null;
+  text+=String.fromCharCode(ch);
+ }
+ if(i<5 || i>=64)return null;
+ if(text.toLowerCase().substr(text.length-4)!=".dll")return null;
+ return text;
+}
+function restoreOriginalImports(){
+ var candidates=[],si=0;
+ while(si<sectionCount){
+  if(si==entrySectionIndex){si++;continue;}
+  var addr=starts[si],limit=ends[si];
+  while(addr+20<=limit){
+   var ofst=u32(addr),stamp=u32(addr+4),forward=u32(addr+8),nameRva=u32(addr+12),iatRva=u32(addr+16);
+   var module=validModuleRva(nameRva);
+   if(stamp!==0 || forward!==0 || module==null || (iatRva&3) || iatRva<0x1000 || iatRva>=imageEnd-base){addr+=4;continue;}
+   var rows=[],cursor=addr,moduleCount=0,ok=true,terminated=false;
+   while(cursor+20<=limit && moduleCount<32){
+    var o=u32(cursor),ts=u32(cursor+4),fc=u32(cursor+8),nr=u32(cursor+12),fr=u32(cursor+16);
+    if(o===0 && ts===0 && fc===0 && nr===0 && fr===0){terminated=true;cursor+=20;break;}
+    var mod=validModuleRva(nr);
+    if(ts!==0 || fc!==0 || mod==null || (fr&3) || fr<0x1000 || fr>=imageEnd-base){ok=false;break;}
+    var lower=mod.toLowerCase(),slots=0,j=0;
+    while(j<0x800){
+     var slotRva=fr+j*4;
+     if(slotRva+4>imageEnd-base){ok=false;break;}
+     var value=u32(base+slotRva);
+     if(!value)break;
+     var qualified=DEBUGGER.symbolName(value,true);
+     if(typeof qualified!="string" || qualified.length<3)value=DEBUGGER.symbolName(value);
+     if(typeof qualified!="string" || qualified.indexOf("!")<1){ok=false;break;}
+     var bang=qualified.indexOf("!"),symbolModule=qualified.substr(0,bang).toLowerCase();
+     if(symbolModule!=lower){ok=false;break;}
+     rows.push({rva:slotRva,module:lower,symbol:qualified.substr(bang+1)});
+     slots++;j++;
+    }
+    if(!ok || !slots){ok=false;break;}
+    moduleCount++;cursor+=20;
+   }
+   if(ok && terminated && moduleCount>0 && rows.length>0){
+    candidates.push({start:addr,rows:rows,end:cursor});
+    addr=cursor;
+   }else addr+=4;
+  }
+  si++;
+ }
+ if(candidates.length!=1)return 0;
+ var rows=candidates[0].rows;
+ DEBUGGER.clearImports();
+ var i=0;
+ while(i<rows.length){DEBUGGER.addImport(rows[i].rva,rows[i].module,rows[i].symbol);i++;}
+ if(DEBUGGER.setImportsComplete()!==rows.length)throw "JDPack import inventory count mismatch";
+ return rows.length;
 }
 /* Collection variants retain .text names. The executed loader signatures in
  * locate(), followed by the actual restored-register handoff, identify the

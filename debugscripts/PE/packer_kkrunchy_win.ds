@@ -6,10 +6,10 @@ var OUTFILE="unpacked.exe",MAX_SCAN_SIZE=0x200;
 var base=0,end=0,entry=0,state=0,stage=0,payload=0,branch=0,oep=0,sp=0,ret=0,saved=false;
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name: "Kkrunchy (Windows i386)", version: "1.0.0" };
+    return { name: "Kkrunchy (Windows i386)", version: "1.1.0" };
 }
 function getDescription() {
-    return "Executes recognized Kkrunchy 0.17/0.23 outer and reassembly loaders, validates the consumed-source final handoff, and rebuilds the PE/imports at its actual OEP.";
+    return "Executes recognized Kkrunchy 0.17/0.23 outer and reassembly loaders, validates the consumed-source final handoff, and rebuilds the PE/imports at its actual OEP; 0.23a2-a4 use a page-start written-execution watch.";
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;MAX_SCAN_SIZE=0x200;';
@@ -54,6 +54,15 @@ function atEntry(){
  if(variant==0xfc) {
      if(u8(entry+13)!=0xff||u8(entry+14)!=0x4d||u8(entry+15)!=8)throw "unsupported Kkrunchy 0.17 state";
  }
+ else if(variant==0xb8 && u8(entry+5)==0xc7 && u8(entry+6)==0x45 && u8(entry+7)==0x00) {
+     /* 0.23a2-a4 use a different outer entry body (mov eax,<stage> at
+      * entry+12) and a different reassembly loop. They still decode the
+      * original image into written pages and jump to a page-aligned restored
+      * entry; use the validated written-page/page-aligned policy. */
+     DEBUGGER.log("Kkrunchy 0.23a2+ profile at " + hex(entry) + "; using page-start written-execution watch");
+     DEBUGGER.setWrittenExecBreakpoint(onWrittenEntry);
+     return;
+ }
  else if(variant!=0xff||u8(entry+13)!=0x4d||u8(entry+14)!=8||u8(entry+15)!=0xc6)throw "unsupported Kkrunchy 0.23 state";
  state=u32(entry+1);
  need(state,0x70);
@@ -91,6 +100,22 @@ function decoded(){
  branch=found;
  DEBUGGER.log("Kkrunchy reassembler="+hex(stage)+" output="+hex(payload)+" final_jz="+hex(branch+3)+" OEP="+hex(oep));
  DEBUGGER.setHardwareBreakpoint(oep,capture,1);
+}
+function onWrittenEntry(){
+ if(saved)return;
+ var ip=DEBUGGER.ip();
+ var rva=ip-base;
+ if(rva%0x1000!==0){
+     var page=ip-(rva%0x1000);
+     try{DEBUGGER.setWrittenExecSkip(page,page+0x1000);}catch(e){}
+     return;
+ }
+ DEBUGGER.log("Kkrunchy restored page entry=" + hex(ip));
+ var dump=DEBUGGER.dumpAndRebuildAsPE(ip);
+ if(dump==null||!dump.save(OUTFILE))throw "cannot save Kkrunchy rebuilt PE";
+ saved=true;
+ DEBUGGER.log("Kkrunchy wrote "+OUTFILE+" OEP="+hex(ip)+" [page-start]");
+ DEBUGGER.stop();
 }
 function capture(){
  if(DEBUGGER.ip()!=oep||u8(branch+3)!=0x0f||u8(branch+4)!=0x84||branch+9+s32(u32(branch+5))!=oep)throw "Kkrunchy final transfer changed";

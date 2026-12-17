@@ -105,7 +105,10 @@ function atEntry(){
 }
 function armEntry(address){
  need(address,1);
- if(address==entry) throw "RLPack handoff points back to packed entry";
+ /* RLPack 1.20.1 overwrites its own entry page (.packed raw=0x200): the
+  * restored OEP can legitimately equal the packed entry RVA after the final
+  * transfer from .RLPack. The final-transfer hardware breakpoint is the
+  * ownership check, not inequality with the packed entry. */
  originalEntry=address;
  DEBUGGER.setHardwareBreakpoint(address,saveOriginal,1);
 }

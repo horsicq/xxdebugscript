@@ -87,7 +87,8 @@ function atEntry(){
      stubEnd=ends[i];
  }
  i++;}
- packedRelocationsStripped=DEBUGGER.readU16(nt+22)%2==1 && u32(optional+136)==0 && u32(optional+140)==0;
+ var relocRva=u32(optional+136),relocSize=u32(optional+140);
+ packedRelocationsStripped=relocRva==0 && relocSize==0;
  initialSP=DEBUGGER.reg("esp");
  initialReturn=DEBUGGER.readU32(initialSP);
  initialPreserved=[DEBUGGER.reg("ebx"),DEBUGGER.reg("esi"),DEBUGGER.reg("edi"),DEBUGGER.reg("ebp")];
@@ -140,8 +141,9 @@ function locate(){
   DEBUGGER.step();
   return;
  }
- if(entry<=stubEnd-0x2a && DEBUGGER.findSignature("B8 ?? ?? ?? ?? 68 ?? ?? ?? ?? 64 FF 35 00 00 00 00 64 89 25 00 00 00 00 66 9C 60 50 8B D8",entry,0x1e)==entry) {
-     locate23();
+ var delta23=petite23EntryDelta();
+ if(delta23>=0) {
+     locate23(delta23);
      return;
  }
  modernLoader=true;
@@ -288,12 +290,21 @@ function recognizeNoRelocations(){
 // Observed Petite 2.3: a protected header write enters the first guest SEH
 // handler; a subsequent null fetch enters its replacement handler. Observe
 // both real exceptions and the final restored transfer, without hooks.
-var petite23=false, first23=0, second23=0, allocation23=0, size23=0;
+var petite23=false, first23=0, second23=0, allocation23=0, size23=0, entryDelta23=0;
 var first23Seen=false, second23Seen=false, free23Seen=false, imports23=[];
-function locate23(){
+function petite23EntryDelta(){
+ var tail="64 FF 35 00 00 00 00 64 89 25 00 00 00 00 66 9C 60 50 8B D8";
+ if(entry<=stubEnd-0x1e &&
+    DEBUGGER.findSignature("B8 ?? ?? ?? ?? 68 ?? ?? ?? ?? "+tail,entry,0x1e)==entry)return 0;
+ if(entry<=stubEnd-0x20 &&
+    DEBUGGER.findSignature("B8 ?? ?? ?? ?? 6A 00 68 ?? ?? ?? ?? "+tail,entry,0x20)==entry)return 2;
+ return -1;
+}
+function locate23(delta){
  petite23=true;
+ entryDelta23=delta;
  if(u32(entry+1)!=stubStart)throw "unsupported Petite 2.3 stub base";
- first23=u32(entry+6);
+ first23=u32(entry+6+delta);
  need(first23,5);
  if(first23>=stubStart && first23<stubEnd)throw "invalid Petite 2.3 first handler";
  if(DEBUGGER.getOption("ADD_RELOCS") && !packedRelocationsStripped)throw "unsupported Petite 2.3 retained relocations";
@@ -301,10 +312,14 @@ function locate23(){
  DEBUGGER.setHardwareBreakpoint(first23,at23FirstHandler,1);
  DEBUGGER.setApiBreakpoint("kernel32!GlobalAlloc",at23Allocation,1);
  DEBUGGER.setApiBreakpoint("kernel32!GlobalFree",at23Free,1);
+ /* Both the 2.3 GlobalFree path and the 2.2 direct path end by overwriting
+  * the packed entry with the final popad/popfd/add esp/jmp tail. Arm the
+  * entry now (after the initial entry stop) so either variant is caught. */
+ DEBUGGER.setHardwareBreakpoint(entry,at23Tail,1);
 }
 function at23Allocation(){
  var sp=DEBUGGER.reg("esp"),caller=DEBUGGER.readU32(sp);
- if(caller!=entry+0x2a || DEBUGGER.readU32(sp+4)!=0)throw "unsupported Petite 2.3 allocation call";
+ if(caller!=entry+0x2a+entryDelta23 || DEBUGGER.readU32(sp+4)!=0)throw "unsupported Petite 2.3 allocation call";
  size23=DEBUGGER.readU32(sp+8);
  if(size23<0x40 || size23>MAX_SCAN_SIZE)throw "invalid Petite 2.3 work buffer size";
  DEBUGGER.setHardwareBreakpoint(caller,function(){
@@ -314,7 +329,7 @@ function at23Allocation(){
 }
 function exception23(access,address){
  var sp=DEBUGGER.reg("esp"),record=DEBUGGER.readU32(sp+4);
- if(DEBUGGER.readU32(sp+8)!=initialSP-8 || DEBUGGER.readU32(record)!=0xc0000005 ||
+ if(DEBUGGER.readU32(sp+8)!=initialSP-8-entryDelta23*2 || DEBUGGER.readU32(record)!=0xc0000005 ||
     DEBUGGER.readU32(record+0x10)<2 || DEBUGGER.readU32(record+0x14)!=access ||
     DEBUGGER.readU32(record+0x18)!=address)throw "unexpected Petite 2.3 exception frame";
  return DEBUGGER.readU32(record+0xc);
@@ -370,7 +385,7 @@ function at23Free(){
  if(!first23Seen || !allocation23 || DEBUGGER.readU32(sp+4)!=allocation23 || caller<first23 || caller>=first23+0x200)throw "unexpected Petite 2.3 cleanup";
  record23Imports();
  free23Seen=true;
- second23=DEBUGGER.readU32(initialSP-4);
+ second23=DEBUGGER.readU32(initialSP-4-entryDelta23*2);
  need(second23,0x10);
  if(second23==first23 || (second23>=stubStart && second23<stubEnd))throw "invalid Petite 2.3 replacement handler";
  DEBUGGER.setHardwareBreakpoint(second23,function(){
@@ -378,12 +393,12 @@ function at23Free(){
   second23Seen=true;
   DEBUGGER.log("Petite 2.3 observed null-fetch handoff fault");
  },1);
- DEBUGGER.setHardwareBreakpoint(entry,at23Tail,1);
 }
 function at23Tail(){
- if(!first23Seen || !second23Seen)throw "Petite 2.3 exception stages incomplete";
+ if(!first23Seen || (free23Seen && !second23Seen))throw "Petite 2.3 exception stages incomplete";
  need(entry-9,14);
- if(DEBUGGER.findSignature("5F F3 AA 61 66 9D 83 C4 08 E9 ?? ?? ?? ??",entry-9,14)!=entry-9)throw "Petite 2.3 finishing code changed";
+ if(DEBUGGER.findSignature("5F F3 AA 61 66 9D 83 C4 ?? E9 ?? ?? ?? ??",entry-9,14)!=entry-9 ||
+    u8(entry-1)!=8+entryDelta23*2)throw "Petite 2.3 finishing code changed";
  validateFrame();
  var address=entry+5+signed32(u32(entry+1));
  if(address<starts[0] || address>=ends[0])throw "invalid Petite 2.3 final jump";

@@ -45,6 +45,10 @@ function u8(address) {
     need(address,1);
     return DEBUGGER.readU8(address);
 }
+function u16(address) {
+    need(address,2);
+    return DEBUGGER.readU16(address);
+}
 function u32(address) {
     need(address,4);
     return DEBUGGER.readU32(address);
@@ -93,6 +97,7 @@ function saveOriginal(){
  if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "PECompact did not reach its original entry";
  if(collectingRelocations && !relocationsRecorded && !relocationsAbsent)throw "PECompact original relocation stream was not captured";
  if(modernOriginalImports)provideOriginalImports();
+ else if(DEBUGGER.getOption("ADD_RELOCS"))captureLegacyRelocations();
  var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
  if(dump==null)throw "cannot rebuild PECompact image";
  markReachedEntryCode(dump,originalEntry);
@@ -100,6 +105,61 @@ function saveOriginal(){
  saved=true;
  DEBUGGER.log("PECompact wrote "+OUTFILE+" OEP="+hex(originalEntry));
  DEBUGGER.stop();
+}
+/* Legacy (embedded-entry) loaders decompress the original sections in place
+ * but keep the packed header's own relocation directory. The original
+ * .reloc section data is already restored in memory; parse its standard
+ * PE32 HIGHLOW blocks and hand them to the rebuilder so the rebuilt PE is
+ * relocatable when loaded at a non-preferred base (e.g. DLL loaders). */
+function captureLegacyRelocations(){
+ var candidates=[],i=0;
+ while(i<sectionCount){
+  var start=starts[i],end=ends[i],cursor=start,count=0,ok=true,list=[];
+  if(end-start>=8){
+   while(cursor+8<=end){
+    var page=u32(cursor),length=u32(cursor+4);
+    if(page===0 && length===0)break;
+    if(page%0x1000 || page>=imageEnd-base || length<8 || length%4 || cursor+length>end){ok=false;break;}
+    var position=cursor+8;
+    while(position<cursor+length){
+     var value=u16(position),type=Math.floor(value/0x1000),target=page+value%0x1000;
+     position+=2;
+     if(type===0)continue;
+     if(type!==3 || target>imageEnd-base-4){ok=false;break;}
+     if(list.length>=MAX_RELOCATIONS){ok=false;break;}
+     list.push(target);
+    }
+    if(!ok)break;
+    cursor+=length;
+   }
+  } else ok=false;
+  if(ok && count===0 && list.length>0){
+   var trailing=true,at=cursor;
+   while(at<end){if(u8(at)!==0){trailing=false;break;}at++;}
+   if(trailing){
+    /* Only the first non-empty block stream in restored application
+     * sections is expected; anything after the zero terminator is padding. */
+    candidates.push({index:i,list:list});
+    count=list.length;
+   }
+  }
+  i++;
+ }
+ if(candidates.length!==1){
+  DEBUGGER.log("PECompact legacy relocation scan found " + candidates.length + " candidate section(s); keeping rebuilt defaults");
+  return;
+ }
+ var entries=candidates[0].list;
+ try {
+  DEBUGGER.clearRelocations();
+  var j=0;
+  while(j<entries.length){DEBUGGER.addRelocation(entries[j],3);j++;}
+  DEBUGGER.setRelocationsComplete();
+  relocationsRecorded=true;
+  DEBUGGER.log("PECompact recorded " + entries.length + " legacy original HIGHLOW relocations");
+ } catch(e) {
+  DEBUGGER.log("PECompact legacy relocation capture skipped: " + e);
+ }
 }
 function checkFamily(){
  if(wordSize!=4) throw "expected a PECompact PE32 image";
@@ -226,7 +286,7 @@ function recordOriginalRelocations(){
   if(destination==rva){
    if(end || !size || size>MAX_SCAN_SIZE)throw "ambiguous or oversized PECompact relocation section";
    need(base+destination,size);
-   end=base+destination+size;
+    end=base+destination+((size+3)-((size+3)%4));
   }
   i++;
  }
@@ -298,8 +358,10 @@ function markReachedEntryCode(dump,address){
 var modernOriginalImports=false, originalImportsCaptured=false;
 var originalImportRows=[], originalImportDescriptors=[], originalImportRva=0;
 var originalImportFunction=0, originalHeaderEntry=0, originalWorker=0, originalPairStore=0, originalCallerReturn=0, originalSelectorLoop=0;
+var originalFunctionPatternUsed="", originalFunctionPatternSize=0;
 var MAX_ORIGINAL_IMPORTS=0x400, MAX_ORIGINAL_DESCRIPTORS=0x60;
 var originalFunctionPattern="55 8B EC 53 57 56 8B 75 0C 8B 5D 08 33 C0 39 46 10 75 04 39 06 74 ?? 03 06 74 03 03 43 08 8B 4E 0C 03 4B 08 8B 7E 10 85 FF 74 03 03 7B 08 50 57 51 53 E8 ?? ?? ?? ?? 40 75 ?? 48 5E 5F 5B C9 C2 08 00 83 C6 14 EB ??";
+var originalFunctionPatternAlt="55 8B EC 53 57 56 8B 75 0C 8B 5D 08 33 C0 39 46 10 75 04 39 06 74 ?? 8B 06 85 C0 74 03 03 43 08 8B 4E 0C 03 4B 08 8B 7E 10 85 FF 74 03 03 7B 08 50 57 51 53 E8 ?? ?? ?? ?? 40 75 ?? 48 5E 5F 5B C9 C2 08 00 83 C6 14 EB ??";
 var originalCallPattern="8B 4E 34 85 C9 0F 84 ?? ?? ?? ?? 03 4E 08 51 56 E8 ?? ?? ?? ?? 85 C0 74 ??";
 var originalShortCallPattern="8B 4E 34 85 C9 74 ?? 03 4E 08 51 56 E8 ?? ?? ?? ?? 85 C0 74 ??";
 function allocated32(address) {
@@ -316,6 +378,19 @@ function allocatedPattern(at,pattern,size){
  allocatedNeed(at,size);
  if(DEBUGGER.findSignature(pattern,at,size)!==at)throw "PECompact original import consumer changed";
 }
+function allocatedUniqueAny(patterns,start,end){
+ if(start<allocatedStart || end>allocatedEnd || start>=end)throw "invalid PECompact import-code search bounds";
+ var found=-1, which="", size=0;
+ for(var p=0;p<patterns.length;p++){
+  var at=DEBUGGER.findSignature(patterns[p],start,end-start);
+  if(at==null)continue;
+  if(DEBUGGER.findSignature(patterns[p],at+1,end-at-1)!=null)throw "unsupported or ambiguous PECompact original import consumer";
+  if(found>=0 && found!=at)throw "unsupported or ambiguous PECompact original import consumer";
+  found=at; which=patterns[p]; size=patterns[p].split(" ").length;
+ }
+ if(found<0)throw "unsupported or ambiguous PECompact original import consumer";
+ return {at:found,pattern:which,size:size};
+}
 function prepareOriginalImportCapture(){
  if(DEBUGGER.readU16(expectedHeader)!=0x50 || allocated32(expectedHeader+8)!=base)throw "unsupported PECompact original import header";
  originalHeaderEntry=base+allocated32(expectedHeader+0x0c);
@@ -324,7 +399,10 @@ function prepareOriginalImportCapture(){
  originalImportRva=allocated32(expectedHeader+0x34);
  if(!originalImportRva)throw "PECompact modern loader has no supported original import table";
  need(base+originalImportRva,20);
- originalImportFunction=allocatedUnique(originalFunctionPattern,allocatedStart,allocatedEnd);
+ var originalFunction=allocatedUniqueAny([originalFunctionPattern,originalFunctionPatternAlt],allocatedStart,allocatedEnd);
+ originalImportFunction=originalFunction.at;
+ originalFunctionPatternUsed=originalFunction.pattern;
+ originalFunctionPatternSize=originalFunction.size;
  // Both supported callers derive the table from this same header field,
  // push table/header, and test the consumer's return. Their conditional
  // branches must converge on the same in-allocation continuation.
@@ -352,8 +430,13 @@ function prepareOriginalImportCapture(){
  }
  allocatedNeed(skip,1);
  if(first!=skip || skip<call+caller.size)throw "PECompact original import caller branches differ";
- originalWorker=originalImportFunction+55+signed32(allocated32(originalImportFunction+51));
- allocatedPattern(originalWorker,"55 8B EC 83 C4 E8 53 57 56",9);
+ var workerCall=DEBUGGER.findSignature("E8 ?? ?? ?? ?? 40 75 ?? 48 5E 5F 5B C9 C2 08 00",originalImportFunction,80);
+ if(workerCall==null || DEBUGGER.findSignature("E8 ?? ?? ?? ?? 40 75 ?? 48 5E 5F 5B C9 C2 08 00",workerCall+1,originalImportFunction+80-workerCall-1)!=null)
+  throw "unsupported or ambiguous PECompact original import worker call";
+ originalWorker=workerCall+5+signed32(allocated32(workerCall+1));
+ allocatedNeed(originalWorker,1);
+ allocatedUnique("55 8B EC 83 C4 ?? 53 57 56",originalWorker,originalWorker+9);
+ allocatedPattern(originalWorker,"55 8B EC 83 C4 ?? 53 57 56",9);
  var end=originalWorker+0x300;
  if(end>allocatedEnd)end=allocatedEnd;
  var args=allocatedUnique("8B 75 10 8B 7D 08 8B 55 14 85 D2 75 02 8B D6 85 F6 75 02 8B F2",originalWorker,end);
@@ -399,7 +482,7 @@ function captureOriginalImports(){
  var sp=DEBUGGER.reg("esp"),header=DEBUGGER.readU32(sp+4),table=DEBUGGER.readU32(sp+8);
  if(DEBUGGER.readU32(sp)!=originalCallerReturn || header!=expectedHeader || table!=base+originalImportRva || allocated32(header+8)!=base || allocated32(header+0x34)!=originalImportRva)
   throw "PECompact original import argument ownership differs";
- allocatedPattern(originalImportFunction,originalFunctionPattern,71);
+ allocatedPattern(originalImportFunction,originalFunctionPatternUsed,originalFunctionPatternSize);
  allocatedPattern(originalPairStore,"89 06 89 02 83 C2 04 83 C6 04 EB ??",12);
  var slots={},lookups={},done=false;
  for(var d=0;d<MAX_ORIGINAL_DESCRIPTORS;d++){

@@ -3,7 +3,7 @@
  * Generated output belongs in an external working directory.
  */
 var OUTFILE="unpacked.exe", MAX_SCAN_SIZE=0x100000;
-var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0;
+var base=0, imageEnd=0, entry=0, wordSize=0, stubStart=0, stubEnd=0, stubIndex=-1;
 var starts=[], ends=[], names=[], sectionCount=0, originalEntry=0, saved=false;
 function getScriptInfo() {
     return { name: "REVProt (Windows)", version: "1.0.0" };
@@ -75,6 +75,7 @@ function atEntry(){
  if(entry>=starts[i] && entry<ends[i]) {
      stubStart=starts[i];
      stubEnd=ends[i];
+     stubIndex=i;
  }
  i++;}
  locate();
@@ -87,11 +88,60 @@ function armEntry(address){
 }
 function saveOriginal(){
  if(!originalEntry || DEBUGGER.ip()!=originalEntry) throw "REVProt did not reach its original entry";
+ var recovered=restoreImportWrappers();
+ if(recovered)DEBUGGER.log("REVProt normalized "+recovered+" import wrappers");
  var dump=DEBUGGER.dumpAndRebuildAsPE(originalEntry);
  if(dump==null || !dump.save(OUTFILE)) throw "cannot save REVProt rebuilt PE";
  saved=true;
  DEBUGGER.log("REVProt wrote "+OUTFILE+" OEP="+hex(originalEntry));
  DEBUGGER.stop();
+}
+function exactExport(address){
+ if(address<0x1000 || address>0xfffffffa || address>=base&&address<imageEnd)return null;
+ var name=DEBUGGER.symbolName(address,true);
+ if(typeof name!="string" || name.indexOf("!")<1)return null;
+ return DEBUGGER.resolveApi(name)===address?name:null;
+}
+/* REVProt/PeX loaders can leave import slots pointing at small in-stub
+ * wrappers ("EB 01 <byte> 68 <api> E9 <rel32>") instead of direct exports.
+ * Rewrite each confirmed wrapper slot to its direct API target before the
+ * native rebuilder discovers IAT pointers; reject malformed wrappers. */
+function restoreImportWrappers(){
+ if(stubIndex<0)return 0;
+ var repairs=[],scanned=0,i=0;
+ while(i<sectionCount){
+  if(i!=stubIndex){
+   var first=starts[i]+((4-starts[i]%4)%4),end=ends[i];
+   scanned+=end>first?end-first:0;
+   if(scanned>MAX_SCAN_SIZE)throw "REVProt import scan exceeds MAX_SCAN_SIZE";
+   var slot=first;
+   while(slot<=end-4){
+    var value=u32(slot),target=value,name=null,wrapper=false;
+    if(value>=stubStart && value<=stubEnd-0xd && u8(value)==0xeb && u8(value+1)==1){
+     if(u8(value+3)!=0x68 || u8(value+8)!=0xe9)throw "malformed REVProt import wrapper";
+     target=u32(value+4);
+     var jump=(value+0xd+signed32(u32(value+9)))%0x100000000;
+     if(jump<0)jump+=0x100000000;
+     if(u8(value+2)!=(target&0xff) || target>0xfffffffa || jump!=target+5)throw "inconsistent REVProt import wrapper target";
+     name=exactExport(target);
+     if(name==null)throw "REVProt import wrapper lacks an exact qualified export";
+     wrapper=true;
+    }else name=exactExport(target);
+    if(name!=null && wrapper)repairs.push(slot);
+    slot+=4;
+   }
+  }
+  i++;
+ }
+ i=0;
+ while(i<repairs.length){
+  var value=u32(repairs[i]);
+  var target=u32(value+4);
+  DEBUGGER.writeU32(repairs[i],target);
+  if(u32(repairs[i])!=target)throw "REVProt import repair write failed";
+  i++;
+ }
+ return repairs.length;
 }
 function checkFamily() {
     if(wordSize!=4) throw "expected a REVProt PE32 image";
