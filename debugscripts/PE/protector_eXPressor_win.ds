@@ -110,7 +110,7 @@ function rebindExternalApiWrappers(start, end) {
     if (refApi === null) refApi = DEBUGGER.resolveApi("kernel32.dll!GetLocalTime");
     if (refApi === null) return;
     var low = refApi - 0x800000, high = refApi + 0x800000;
-    var calls = 0, slots = 0, a = start;
+    var calls = 0, slots = 0, slotLo = 0, slotHi = 0, a = start;
     while (a + 6 <= end) {
         var op = DEBUGGER.readU8(a);
         if (op == 0xe8) {
@@ -137,6 +137,8 @@ function rebindExternalApiWrappers(start, end) {
             if (op2 == 0x15 || op2 == 0x25) {
                 var slot = DEBUGGER.readU32(a + 2);
                 if (slot >= base && slot + 4 <= imageEnd) {
+                    if (!slotLo || slot < slotLo) slotLo = slot;
+                    if (slot > slotHi) slotHi = slot;
                     var v = DEBUGGER.readU32(slot);
                     if (v > 0x10000 && v < low && (v < base || v >= imageEnd)) {
                         try {
@@ -152,21 +154,24 @@ function rebindExternalApiWrappers(start, end) {
         }
         a++;
     }
-    /* Also rebind wrapper pointers stored in IAT/data slots that are only
-     * reached through computed/indirect calls rather than `call [slot]`. */
-    var pos = base;
-    while (pos + 4 <= imageEnd) {
-        var wv = DEBUGGER.readU32(pos);
-        if (wv > 0x10000 && wv < low && (wv & 0xf) == 0 && (wv < base || wv >= imageEnd)) {
-            try {
-                var wt = DEBUGGER.readU32(wv + 12);
-                if (wt >= low && wt <= high) {
-                    DEBUGGER.writeU32(pos, wt);
-                    slots++;
-                }
-            } catch (e) {}
+    /* Also rebind wrapper pointers stored in IAT slots that are only reached
+     * through computed/indirect calls. Restrict this pass to the IAT address
+     * span discovered above so instruction bytes are never rewritten. */
+    if (slotLo) {
+        var pos = slotLo - (slotLo % 4);
+        while (pos + 4 <= slotHi) {
+            var wv = DEBUGGER.readU32(pos);
+            if (wv > 0x10000 && wv < low && (wv & 0xf) == 0 && (wv < base || wv >= imageEnd)) {
+                try {
+                    var wt = DEBUGGER.readU32(wv + 12);
+                    if (wt >= low && wt <= high) {
+                        DEBUGGER.writeU32(pos, wt);
+                        slots++;
+                    }
+                } catch (e) {}
+            }
+            pos += 4;
         }
-        pos += 4;
     }
     if (calls || slots)
         DEBUGGER.log("eXPressor rebound " + calls + " external call thunks and " + slots + " IAT wrappers");
