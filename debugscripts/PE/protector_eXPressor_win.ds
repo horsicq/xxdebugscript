@@ -28,7 +28,7 @@ var mode = "", epSecStart = 0, epSecEnd = 0, textRange = null;
 var saved = false, steps = 0, extCount = 0;
 
 function getScriptInfo() {
-    return { name: "eXPressor (Windows PE32)", version: "1.4.1" };
+    return { name: "eXPressor (Windows PE32)", version: "1.4.2" };
 }
 function getDescription() {
     return "Executes an eXPressor Windows PE32 stub (.ex_cod same-section or .code loader) and rebuilds the restored PE image at its original entry.";
@@ -70,21 +70,27 @@ function sectionNamed(name) {
 }
 function useStableLocalTime() {
     /* eXPressor 1.5/1.6 rejects a loader that takes more than ~1 second
-     * between GetLocalTime samples by XOR-poisoning its return address.
-     * Emulation of its obfuscated stub is much slower than real hardware;
-     * supply one fixed, valid SYSTEMTIME so the delta is always zero. */
-    if (DEBUGGER.resolveApi("kernelbase.dll!GetLocalTime") === null &&
-        DEBUGGER.resolveApi("kernel32.dll!GetLocalTime") === null) return;
-    var api = DEBUGGER.resolveApi("kernelbase.dll!GetLocalTime") !== null ?
-              "kernelbase.dll!GetLocalTime" : "kernel32.dll!GetLocalTime";
-    DEBUGGER.hookApi(api, 1, function (call) {
+     * between GetLocalTime/GetSystemTime samples by XOR-poisoning its return
+     * address. Emulation of its obfuscated stub is much slower than real
+     * hardware; supply one fixed, valid SYSTEMTIME so the delta is always
+     * zero. The loader may call either the kernelbase or kernel32 export
+     * (1.6 DLL calls kernel32.dll!GetLocalTime even when kernelbase resolves),
+     * so hook every resolved variant. */
+    var apis = ["kernelbase.dll!GetLocalTime", "kernel32.dll!GetLocalTime",
+                "kernelbase.dll!GetSystemTime", "kernel32.dll!GetSystemTime"];
+    function fixedTime(call) {
         var buf = call.args[0];
         if (typeof buf != "number" || !buf || buf < 0x10000) return undefined;
         var vals = [2025, 1, 3, 1, 12, 0, 0, 0];
         var i = 0;
         while (i < 8) { DEBUGGER.writeU16(buf + i * 2, vals[i]); i++; }
         return 0;
-    }, "winapi");
+    }
+    var k = 0;
+    while (k < apis.length) {
+        if (DEBUGGER.resolveApi(apis[k]) !== null) DEBUGGER.hookApi(apis[k], 1, fixedTime, "winapi");
+        k++;
+    }
 }
 function clearTlsDirectory() {
     /* The packed stub's TLS callback lives in `.code` and calls back into
