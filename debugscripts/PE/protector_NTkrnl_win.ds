@@ -1,0 +1,440 @@
+// Author: hors <horsicq@gmail.com>
+/* NTkrnl Protector 0.1 / 0.15 (PE32) unpacker.
+ *
+ * The loader decrypts and runs its own stages inside the tail of the packed
+ * entry section, maps a manually-relocated helper image into a guest heap
+ * allocation, redirects some IAT entries to lazy heap wrappers, then restores
+ * the application image and transfers to it.  Written-page execution is
+ * classified dynamically: loader pages and temporary heap code pages are
+ * skipped; the first execution in the application image (or at a heap image's
+ * declared entry) is dumped and rebuilt.
+ *
+ * At the application entry the live image still carries the original import
+ * name tables and hint/name strings in .idata (the header import directory is
+ * erased and the IAT is partly replaced by heap wrappers).  The script parses
+ * those tables and registers the complete import inventory so the rebuilt PE
+ * has real imports instead of stale wrapper pointers.
+ *
+ * Options:
+ *   OUTFILE   output dump (default unpacked.exe)
+ */
+var OUTFILE = "unpacked.exe";
+var imageBase = 0;
+var imageSize = 0;
+var loaderSkipStart = 0;
+var loaderSkipEnd = 0;
+var hits = 0;
+var saved = false;
+
+function getScriptInfo() {
+    return { name: "NTkrnl Protector (Windows PE32)", version: "1.1.0" };
+}
+function getDescription() {
+    return "Runs the NTkrnl Protector loader past its helper image, restores imports, and dumps the application image.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe";';
+}
+function need(condition, message) {
+    if (!condition) throw "NTkrnl: " + message;
+}
+function roundUpPage(value) {
+    return (value + 0xfff) & ~0xfff;
+}
+function imageSizeAt(base, address) {
+    if (address < base) return 0;
+    if (DEBUGGER.readU16(base) !== 0x5a4d) return 0;
+    var nt = DEBUGGER.readU32(base + 0x3c);
+    if (nt < 0x40 || nt > 0x1000) return 0;
+    if (DEBUGGER.readU32(base + nt) !== 0x4550) return 0;
+    var size = DEBUGGER.readU32(base + nt + 24 + 56);
+    if (size > 0 && address - base < size) return size;
+    return 0;
+}
+function heapBaseOf(address) {
+    /* Guest allocations are 64 KiB image-base aligned. */
+    var floor = address > 0x2000000 ? address - 0x2000000 : 0x10000;
+    var base = address & ~0xffff;
+    for (; base >= floor && base + 0x400 < address + 0x10000; base -= 0x10000) {
+        var size = imageSizeAt(base, address);
+        if (size) return { base: base, size: size };
+    }
+    return null;
+}
+function readAscii(address, limit) {
+    var text = "";
+    var i = 0;
+    for (; i < limit; ++i) {
+        var c = DEBUGGER.readU8(address + i);
+        if (c === 0) return text;
+        if (c < 0x20 || c > 0x7e) return null;
+        text += String.fromCharCode(c);
+    }
+    return null;
+}
+function endsWithNoCase(text, suffix) {
+    if (text.length < suffix.length) return false;
+    return text.substr(text.length - suffix.length).toLowerCase() === suffix;
+}
+function looksLikeDllName(text) {
+    if (text.length < 5) return false;
+    return endsWithNoCase(text, ".dll") || endsWithNoCase(text, ".drv");
+}
+function hintNameAt(rva, idataVa, idataVs) {
+    if (rva < idataVa || rva >= idataVa + idataVs) return null;
+    var text = readAscii(imageBase + rva + 2, 96);
+    if (text === null || text.length < 2) return null;
+    return text;
+}
+function scanDllNamesInGap(startAddress, endAddress) {
+    var names = [];
+    var p = startAddress;
+    while (p < endAddress) {
+        var c = DEBUGGER.readU8(p);
+        if (c >= 0x20 && c <= 0x7e) {
+            var text = readAscii(p, (endAddress - p < 128 ? endAddress - p : 128));
+            if (text !== null) {
+                if (looksLikeDllName(text)) names.push(text.toLowerCase());
+                p += text.length + 1;
+                continue;
+            }
+        }
+        p++;
+    }
+    return names;
+}
+function moduleFromQualifiedSymbol(address) {
+    var qualified = null;
+    try { qualified = DEBUGGER.symbolName(address, true); } catch (e) { qualified = null; }
+    if (typeof qualified == "string" && qualified.length > 0) {
+        var bang = qualified.indexOf("!");
+        if (bang > 0) return qualified.substr(0, bang).toLowerCase();
+    }
+    return null;
+}
+function restoreOriginalImports() {
+    var nt = DEBUGGER.readU32(imageBase + 0x3c) >>> 0;
+    var opt = nt + 24;
+    var sectionCount = DEBUGGER.readU16(imageBase + nt + 6) & 0xffff;
+    var optSize = DEBUGGER.readU16(imageBase + nt + 20) & 0xffff;
+    var sectionTable = opt + optSize;
+    var idataVa = 0, idataVs = 0;
+    var i;
+    for (i = 0; i < sectionCount; ++i) {
+        var off = sectionTable + i * 40;
+        var vs = DEBUGGER.readU16(imageBase + off + 8) | (DEBUGGER.readU16(imageBase + off + 10) << 16);
+        var va = DEBUGGER.readU16(imageBase + off + 12) | (DEBUGGER.readU16(imageBase + off + 14) << 16);
+        vs = vs >>> 0;
+        va = va >>> 0;
+        if (vs >= 0x2000 && vs <= 0x4000) {
+            /* The original .idata section is the only compact section. */
+            var si;
+            var found = false;
+            for (si = 0; si < vs; ++si) {
+                if (DEBUGGER.readU8(imageBase + va + si) === 0x4b &&
+                    readAscii(imageBase + va + si, 13) === "KERNEL32.dll") {
+                    found = true;
+                    break;
+                }
+            }
+            if (found) { idataVa = va; idataVs = vs; break; }
+        }
+    }
+    if (idataVa === 0) { idataVa = 0x60000; idataVs = 0x3000; }
+    DEBUGGER.log("NTkrnl: import tables in RVA " + hex(idataVa) + "-" + hex(idataVa + idataVs));
+
+    /* Find the first IMAGE_THUNK_DATA run whose entries reference hint/name
+     * strings in this section. */
+    var first = -1;
+    var p;
+    for (p = idataVa; p + 4 <= idataVa + idataVs; p += 4) {
+        var v = DEBUGGER.readU32(imageBase + p) >>> 0;
+        if (v & 0x80000000) continue;
+        if (hintNameAt(v, idataVa, idataVs) !== null) { first = p; break; }
+    }
+    need(first !== -1, "cannot find original import thunk runs");
+
+    var runs = [];
+    var pos = first;
+    while (pos + 4 <= idataVa + idataVs) {
+        var runStart = pos;
+        var entries = [];
+        var valid = true;
+        while (true) {
+            v = DEBUGGER.readU32(imageBase + pos) >>> 0;
+            if (v === 0) break;
+            if (v & 0x80000000) {
+                entries.push({ ordinal: v & 0xffff });
+                pos += 4;
+                continue;
+            }
+            var name = hintNameAt(v, idataVa, idataVs);
+            if (name === null) { valid = false; break; }
+            entries.push({ rva: v - idataVa, name: name });
+            pos += 4;
+        }
+        if (!valid || entries.length === 0) break;
+        if ((DEBUGGER.readU32(imageBase + pos) >>> 0) !== 0) break;
+        runs.push({ start: runStart - idataVa, entries: entries });
+        pos += 4;
+        var zeroGuard = 0;
+        while (pos + 4 <= idataVa + idataVs && (DEBUGGER.readU32(imageBase + pos) >>> 0) === 0 && zeroGuard < 8) {
+            pos += 4;
+            zeroGuard++;
+        }
+        if (pos + 4 > idataVa + idataVs) break;
+        var nv = DEBUGGER.readU32(imageBase + pos) >>> 0;
+        if (!(nv & 0x80000000) && hintNameAt(nv, idataVa, idataVs) === null) break;
+    }
+    need(runs.length >= 8, "too few original import thunk runs (" + runs.length + ")");
+
+    /* Map hint/name entry RVAs to DLL module blocks.  Each DLL's hint/name
+     * entries are followed by its DLL name string. */
+    var unique = {};
+    var i2, j2;
+    for (i2 = 0; i2 < runs.length; ++i2) {
+        for (j2 = 0; j2 < runs[i2].entries.length; ++j2) {
+            var e = runs[i2].entries[j2];
+            if (e.rva !== undefined) unique[e.rva] = e.name;
+        }
+    }
+    var sortedRvas = [];
+    for (var key in unique) if (unique.hasOwnProperty(key)) sortedRvas.push(parseInt(key, 10));
+    sortedRvas.sort(function (a, b) { return a - b; });
+    var blocks = [];
+    var pending = [];
+    for (i2 = 0; i2 < sortedRvas.length; ++i2) {
+        var er = sortedRvas[i2];
+        pending.push(er);
+        var entryEnd = idataVa + er + 2 + unique[er].length + 1;
+        var gapEnd = i2 + 1 < sortedRvas.length ? idataVa + sortedRvas[i2 + 1] : idataVa + idataVs;
+        var dllNames = scanDllNamesInGap(imageBase + entryEnd, imageBase + gapEnd);
+        for (j2 = 0; j2 < dllNames.length; ++j2) {
+            if (pending.length > 0) {
+                blocks.push({ module: dllNames[j2], entries: pending });
+                pending = [];
+            } else {
+                blocks.push({ module: dllNames[j2], entries: [] });
+            }
+        }
+    }
+    need(pending.length === 0, "unterminated DLL import name block");
+    need(blocks.length >= runs.length, "too few DLL blocks (" + blocks.length + ")");
+
+    var rvaToModule = {};
+    for (i2 = 0; i2 < blocks.length; ++i2) {
+        for (j2 = 0; j2 < blocks[i2].entries.length; ++j2)
+            rvaToModule[blocks[i2].entries[j2]] = blocks[i2].module;
+    }
+
+    /* The matching IAT block immediately follows the INT block, with the same
+     * run lengths. */
+    var iatBase = pos - idataVa;
+    var iatStarts = [];
+    var cur = iatBase;
+    for (i2 = 0; i2 < runs.length; ++i2) {
+        iatStarts.push(cur);
+        cur += runs[i2].entries.length * 4;
+        if (cur + 4 <= idataVs && (DEBUGGER.readU32(imageBase + idataVa + cur) >>> 0) === 0) cur += 4;
+    }
+
+    /* Map each run to its module.  Named runs map through their hint/name
+     * references; ordinal-only runs map through the resolved IAT stub's
+     * qualified symbol or matching ordinal export. */
+    var runModules = [];
+    var usedModules = {};
+    for (i2 = 0; i2 < runs.length; ++i2) {
+        var mods = {};
+        var modCount = 0;
+        for (j2 = 0; j2 < runs[i2].entries.length; ++j2) {
+            var re = runs[i2].entries[j2];
+            if (re.rva !== undefined && rvaToModule[re.rva] !== undefined) {
+                if (!mods[rvaToModule[re.rva]]) { mods[rvaToModule[re.rva]] = 1; modCount++; }
+            }
+        }
+        if (modCount === 1) {
+            for (var mkey in mods) if (mods.hasOwnProperty(mkey)) { runModules.push(mkey); usedModules[mkey] = 1; }
+        } else {
+            runModules.push(null);
+        }
+    }
+    var emptyBlocks = [];
+    for (i2 = 0; i2 < blocks.length; ++i2)
+        if (!usedModules[blocks[i2].module] && blocks[i2].entries.length === 0) emptyBlocks.push(blocks[i2].module);
+
+    for (i2 = 0; i2 < runs.length; ++i2) {
+        if (runModules[i2] !== null) continue;
+        var stub = DEBUGGER.readU32(imageBase + idataVa + iatStarts[i2]) >>> 0;
+        var qmod = moduleFromQualifiedSymbol(stub);
+        if (qmod !== null) {
+            runModules[i2] = qmod;
+            usedModules[qmod] = 1;
+        }
+    }
+    var remainingBlocks = [];
+    for (i2 = 0; i2 < emptyBlocks.length; ++i2)
+        if (!usedModules[emptyBlocks[i2]]) remainingBlocks.push(emptyBlocks[i2]);
+    for (i2 = 0; i2 < runs.length; ++i2) {
+        if (runModules[i2] !== null) continue;
+        var ordEntry = runs[i2].entries[0];
+        var stubValue = DEBUGGER.readU32(imageBase + idataVa + iatStarts[i2]) >>> 0;
+        var sym = DEBUGGER.symbolName(stubValue);
+        var chosen = null;
+        var bi;
+        for (bi = 0; bi < remainingBlocks.length; ++bi) {
+            var candidateModule = remainingBlocks[bi];
+            if (ordEntry.ordinal !== undefined) {
+                try {
+                    if (DEBUGGER.resolveApi(candidateModule + "!#" + ordEntry.ordinal) === stubValue) {
+                        chosen = candidateModule;
+                        break;
+                    }
+                } catch (e) { }
+            }
+            if (sym !== null && sym !== undefined && typeof sym == "string" && sym.length > 0) {
+                try {
+                    if (DEBUGGER.resolveApi(candidateModule + "!" + sym) === stubValue) {
+                        chosen = candidateModule;
+                        break;
+                    }
+                } catch (e2) { }
+            }
+        }
+        if (chosen === null && remainingBlocks.length > 0) chosen = remainingBlocks[0];
+        need(chosen !== null, "cannot map ordinal-only import run " + i2);
+        runModules[i2] = chosen;
+        usedModules[chosen] = 1;
+        var nextRemaining = [];
+        for (bi = 0; bi < remainingBlocks.length; ++bi)
+            if (!usedModules[remainingBlocks[bi]]) nextRemaining.push(remainingBlocks[bi]);
+        remainingBlocks = nextRemaining;
+    }
+
+    /* Register the full explicit inventory; the rebuilder validates every
+     * module/name against the live modeled exports and writes fresh import
+     * descriptors pointing at the original IAT slots. */
+    DEBUGGER.clearImports();
+    var total = 0;
+    for (i2 = 0; i2 < runs.length; ++i2) {
+        var moduleName = runModules[i2];
+        need(typeof moduleName == "string" && moduleName.length > 0, "missing module for import run " + i2);
+        for (j2 = 0; j2 < runs[i2].entries.length; ++j2) {
+            var ent = runs[i2].entries[j2];
+            var slotRva = idataVa + iatStarts[i2] + j2 * 4;
+            var functionName;
+            if (ent.name !== undefined) {
+                functionName = ent.name;
+            } else {
+                var stubAddr = DEBUGGER.readU32(imageBase + idataVa + slotRva) >>> 0;
+                var stubSym = DEBUGGER.symbolName(stubAddr);
+                if (typeof stubSym == "string" && stubSym.length > 0 && stubSym.charAt(0) !== "#")
+                    functionName = stubSym;
+                else
+                    functionName = "#" + ent.ordinal;
+            }
+            DEBUGGER.addImportFromMetadata(slotRva, moduleName, functionName);
+            total++;
+        }
+    }
+    var registered = DEBUGGER.setImportsComplete();
+    need(registered === total, "import inventory mismatch (" + registered + "/" + total + ")");
+    DEBUGGER.log("NTkrnl: restored " + total + " imports across " + runs.length + " DLLs");
+}
+function saveDump(dump, entry, base, source) {
+    if (dump === null) throw "NTkrnl: dumpAndRebuildAsPE returned null";
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("NTkrnl: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(entry - base) +
+                 " base=" + hex(base) + " [" + source + "]");
+    DEBUGGER.stop();
+}
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(PE.isPE(), "expected a Windows PE image");
+
+    /* Locate the loader tail in the entry section from the entry splice
+     * (push imm32; call; ret) and keep that page range out of the C written
+     * execution filter so the loader's own self-modifying stages stay fast. */
+    var fileLength = Binary.size();
+    if (fileLength > 0x2000000) fileLength = 0x2000000;
+    var file = Binary.slice(0, fileLength);
+    need(file !== null, "cannot read the input binary");
+    var nt = file.read(0x3c, 4) >>> 0;
+    var opt = nt + 24;
+    var optSize = file.read(nt + 20, 2) & 0xffff;
+    var sectionCount = file.read(nt + 6, 2) & 0xffff;
+    var sectionTable = opt + optSize;
+    var entryRva = file.read(opt + 16, 4) >>> 0;
+    var fileImageBase = file.read(opt + 28, 4) >>> 0;
+    var entryRawPtr = 0, entryRawSize = 0, entryVa = 0;
+    var i = 0;
+    for (; i < sectionCount; ++i) {
+        var s = sectionTable + i * 40;
+        var va = file.read(s + 12, 4) >>> 0;
+        var rawSize = file.read(s + 16, 4) >>> 0;
+        var rawPtr = file.read(s + 20, 4) >>> 0;
+        if (entryRva >= va && entryRva < va + Math.max(rawSize, 0x1000)) {
+            entryRawPtr = rawPtr;
+            entryRawSize = rawSize;
+            entryVa = va;
+            break;
+        }
+    }
+    need(entryRawPtr !== 0 && entryRawSize !== 0, "cannot locate the packed entry section");
+    var entryFileOffset = entryRawPtr + (entryRva - entryVa);
+    var loaderTargetRva = entryRva;
+    if (file.read(entryFileOffset, 1) === 0x68) {
+        var absolute = file.read(entryFileOffset + 1, 4) >>> 0;
+        if (absolute >= fileImageBase) loaderTargetRva = absolute - fileImageBase;
+    }
+    var rawEndRva = entryVa + entryRawSize;
+    loaderSkipStart = loaderTargetRva & ~0xfff;
+    loaderSkipEnd = roundUpPage(rawEndRva);
+    if (loaderSkipEnd <= loaderSkipStart) loaderSkipEnd = loaderSkipStart + 0x1000;
+
+    DEBUGGER.create(function () {
+        imageBase = DEBUGGER.imageBase();
+        imageSize = file.read(opt + 56, 4) >>> 0;
+        DEBUGGER.log("NTkrnl: image=" + hex(imageBase) + " size=" + hex(imageSize) +
+                     " loader-skip=" + hex(loaderSkipStart) + "-" + hex(loaderSkipEnd));
+        DEBUGGER.setWrittenExecBreakpoint(function () {
+            var ip = DEBUGGER.ip();
+            hits++;
+            if (hits > 512) throw "NTkrnl: too many written-page hits";
+            if (ip >= imageBase && ip < imageBase + imageSize) {
+                DEBUGGER.log("NTkrnl: application image execution at " + hex(ip) + " rva=" + hex(ip - imageBase));
+                var liveNt = DEBUGGER.readU32(imageBase + 0x3c) >>> 0;
+                if (liveNt > 0x40 && liveNt < 0x1000)
+                    DEBUGGER.writeU32(imageBase + liveNt + 24 + 16, ip - imageBase);
+                restoreOriginalImports();
+                saveDump(DEBUGGER.dumpAndRebuildAsPE(ip), ip, imageBase, "application image");
+                return;
+            }
+            var heap = heapBaseOf(ip);
+            if (heap === null) {
+                var page = ip - (ip % 0x1000);
+                DEBUGGER.log("NTkrnl: skipping non-image execution at " + hex(ip));
+                DEBUGGER.setWrittenExecSkip(page, page + 0x1000);
+                return;
+            }
+            var hnt = DEBUGGER.readU32(heap.base + 0x3c);
+            var headerEntry = DEBUGGER.readU32(heap.base + hnt + 24 + 16);
+            var chars = DEBUGGER.readU16(heap.base + hnt + 22);
+            DEBUGGER.log("NTkrnl: heap image " + hex(heap.base) + " size=" + hex(heap.size) +
+                         " hdrEntry=" + hex(headerEntry) + " chars=" + hex(chars) + " ip=" + hex(ip));
+            if (headerEntry !== 0 && ip === heap.base + headerEntry) {
+                saveDump(DEBUGGER.dumpAndRebuildAsPE(ip, heap.base), ip, heap.base, "heap image entry");
+                return;
+            }
+            if (headerEntry === 0) {
+                DEBUGGER.log("NTkrnl: skipping manually mapped helper image at " + hex(heap.base));
+                DEBUGGER.setWrittenExecSkip(heap.base, heap.base + heap.size);
+            } else {
+                var hitPage = ip - (ip % 0x1000);
+                DEBUGGER.setWrittenExecSkip(hitPage, hitPage + 0x1000);
+            }
+        });
+        DEBUGGER.setWrittenExecSkip(imageBase + loaderSkipStart, imageBase + loaderSkipEnd);
+    });
+}
