@@ -170,6 +170,8 @@ static const die_connection connections[] = {
     {"PE", "protector", "Smart Assembly", {"PE/protector_Smart_Assembly_dotnet.ds", "unpacked.exe"}},
     {"PE", "protector", "ACProtect", {"PE/protector_ACProtect_win.ds", "unpacked.exe"}},
     {"PE", "protector", "ASProtect", {"PE/packer_ASProtect_win.ds", "unpacked.exe"}},
+    {"PE", "protector", "NTkrnl Protector",
+        {"PE/protector_NTkrnl_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}},
     {"PE", "protector", "PESpin", {"PE/protector_PESpin_win.ds", "unpacked.exe"}},
     {"PE", "protector", "HidePE", {"PE/protector_HidePE_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}},
     {"PE", "protector", "AnslymPacker", {"PE/protector_AnslymPacker_win.ds", "unpacked.exe"}},

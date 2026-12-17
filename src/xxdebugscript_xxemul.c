@@ -87,10 +87,12 @@ typedef struct emul_target {
      * without progress must not burn the whole batch timeout. */
     uint64_t loop_page, loop_steps;
     int written_tracking;
-#define EMUL_WRITTEN_SKIP_MAX 8u
+#define EMUL_WRITTEN_SKIP_MAX 256u
 
-    /* Up to EMUL_WRITTEN_SKIP_MAX independent skip ranges (entry section plus
-     * SKIP_RVA options); the C adapter filters them before the JS callback. */
+    /* Up to EMUL_WRITTEN_SKIP_MAX independent skip ranges (loader/helper
+     * pages plus SKIP_RVA options); the C adapter filters them before the JS
+     * callback. Scripts can append page ranges while unpacking multi-stage
+     * protectors. */
     uint64_t written_skip_start[EMUL_WRITTEN_SKIP_MAX], written_skip_end[EMUL_WRITTEN_SKIP_MAX];
     unsigned written_skip_count;
     uint64_t *written_pages; /* open-addressed set of page numbers + 1 */
@@ -563,6 +565,7 @@ static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *
                 if (bp->type == XXDEBUGSCRIPT_BP_EXECUTE_WRITTEN) {
                     size_t skip_index;
                     int in_skip = 0;
+                    if (!target->written_tracking || !emul_written_has(target, address >> 12u)) continue;
                     for (skip_index = 0; skip_index < target->written_skip_count; ++skip_index) {
                         if (address >= target->written_skip_start[skip_index] &&
                             address - target->written_skip_start[skip_index] <
@@ -572,7 +575,6 @@ static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *
                         }
                     }
                     if (in_skip) continue;
-                    if (!target->written_tracking || !emul_written_has(target, address >> 12u)) continue;
                 } else if (!(address >= bp->address && address < range_end && (bp->type == XXDEBUGSCRIPT_BP_SOFTWARE || bp->type == XXDEBUGSCRIPT_BP_HW_EXECUTE))) {
                     continue;
                 }

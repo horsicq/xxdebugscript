@@ -26,9 +26,12 @@ var MAX_IMAGE_SIZE = 0x10000000;
 var base = 0, imageEnd = 0, entry = 0;
 var mode = "", epSecStart = 0, epSecEnd = 0, textRange = null;
 var saved = false, steps = 0, extCount = 0;
+var savedRelocRva = 0, savedRelocSize = 0;
+var dllMode = false, apiBandLow = 0, apiBandHigh = 0;
+var dllCallRvas = [], dllCallTargets = [];
 
 function getScriptInfo() {
-    return { name: "eXPressor (Windows PE32)", version: "1.4.2" };
+    return { name: "eXPressor (Windows PE32)", version: "1.4.9" };
 }
 function getDescription() {
     return "Executes an eXPressor Windows PE32 stub (.ex_cod same-section or .code loader) and rebuilds the restored PE image at its original entry.";
@@ -112,10 +115,16 @@ function rebindExternalApiWrappers(start, end) {
      * another allocation (e.g. 0x9c0a40) whose final dword is the target.
      * Rebind both to the stable API addresses so the rebuilt image boots
      * without the loader's heap allocations. */
+    apiBandLow = 0; apiBandHigh = 0; dllCallRvas = []; dllCallTargets = [];
     var refApi = DEBUGGER.resolveApi("kernel32.dll!GetVersion");
     if (refApi === null) refApi = DEBUGGER.resolveApi("kernel32.dll!GetLocalTime");
     if (refApi === null) return;
-    var low = refApi - 0x800000, high = refApi + 0x800000;
+    /* Synthetic API thunks occupy a compact module band just above runtime_base;
+     * guest heap allocations (including reused virtual blocks) stay below it.
+     * A narrow band keeps wrappers near the heap limit (fallback VirtualAlloc
+     * reuse) eligible for rebinding instead of being mistaken for API thunks. */
+    var low = refApi - 0x100000, high = refApi + 0x200000;
+    apiBandLow = low; apiBandHigh = high;
     var calls = 0, slots = 0, slotLo = 0, slotHi = 0, a = start;
     while (a + 6 <= end) {
         var op = DEBUGGER.readU8(a);
@@ -129,10 +138,15 @@ function rebindExternalApiWrappers(start, end) {
                         DEBUGGER.readU8(tgt - 6) == 0x68 && DEBUGGER.readU8(tgt - 1) == 0xc3) {
                         var target = DEBUGGER.readU32(tgt - 5);
                         if (target >= low && target <= high) {
-                            var nrel = target - (a + 5);
-                            if (nrel < 0) nrel += 0x100000000;
-                            DEBUGGER.writeU32(a + 1, nrel);
-                            DEBUGGER.writeU8(a + 5, 0x90);
+                            if (dllMode) {
+                                dllCallRvas.push(a - base);
+                                dllCallTargets.push(target);
+                            } else {
+                                var nrel = target - (a + 5);
+                                if (nrel < 0) nrel += 0x100000000;
+                                DEBUGGER.writeU32(a + 1, nrel);
+                                DEBUGGER.writeU8(a + 5, 0x90);
+                            }
                             calls++;
                         }
                     }
@@ -182,15 +196,133 @@ function rebindExternalApiWrappers(start, end) {
     if (calls || slots)
         DEBUGGER.log("eXPressor rebound " + calls + " external call thunks and " + slots + " IAT wrappers");
 }
+function apiModuleName(address, symbol) {
+    var modules = ["kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "gdi32.dll",
+                   "advapi32.dll", "shell32.dll", "comctl32.dll", "ole32.dll", "oleaut32.dll",
+                   "msvcrt.dll", "winmm.dll", "ws2_32.dll", "version.dll"];
+    var i = 0;
+    while (i < modules.length) {
+        if (DEBUGGER.resolveApi(modules[i] + "!" + symbol) === address) return modules[i];
+        i++;
+    }
+    return null;
+}
+function convertDllCallsAndImports() {
+    if (!dllMode || !textRange) return;
+    if (!apiBandLow || !apiBandHigh) throw "eXPressor DLL API band not initialized";
+    var slotByValue = {}, imports = [], slots = [], p, value, i;
+    /* Collect the contiguous original IAT slots holding API thunk pointers. */
+    var start = (textRange[0] + 3) & ~3;
+    p = start;
+    while (p + 4 <= textRange[1]) {
+        value = DEBUGGER.readU32(p);
+        if (value >= apiBandLow && value <= apiBandHigh && slotByValue[value] === undefined) {
+            slotByValue[value] = p - base;
+            slots.push(p - base);
+        }
+        p += 4;
+    }
+    /* Rewrite direct external calls as indirect calls through the matching IAT slot. */
+    i = 0;
+    while (i < dllCallRvas.length) {
+        var rva = dllCallRvas[i], target = dllCallTargets[i];
+        var slotRva = slotByValue[target];
+        if (slotRva === undefined) throw "eXPressor DLL direct API call has no IAT slot (rva=" + hex(rva) + ", target=" + hex(target) + ")";
+        DEBUGGER.writeU8(base + rva, 0xff);
+        DEBUGGER.writeU8(base + rva + 1, 0x15);
+        DEBUGGER.writeU32(base + rva + 2, base + slotRva);
+        i++;
+    }
+    /* Register every API slot as an explicit import so the loader rebinds it
+     * for whichever guest process loads the rebuilt DLL. */
+    slots.sort(function (a, b) { return a - b; });
+    DEBUGGER.clearImports();
+    i = 0;
+    while (i < slots.length) {
+        value = DEBUGGER.readU32(base + slots[i]);
+        var symbol = DEBUGGER.symbolName(value);
+        if (!symbol) throw "eXPressor DLL import slot has no symbol at rva=" + hex(slots[i]);
+        var module = apiModuleName(value, symbol);
+        if (!module) throw "eXPressor DLL import symbol has no module: " + symbol;
+        DEBUGGER.addImportFromMetadata(slots[i], module, symbol);
+        imports.push(slots[i]);
+        i++;
+    }
+    var total = DEBUGGER.setImportsComplete();
+    if (total !== imports.length) throw "eXPressor DLL import inventory mismatch";
+    DEBUGGER.log("eXPressor restored " + imports.length + " DLL imports");
+}
+function collectRelocations() {
+    /* The 1.5/1.6 DLL loader clears the live relocation directory before
+     * reaching OEP, but the original table remains in the restored .reloc
+     * section. Rebuild it as an explicit relocation list so the dumped DLL
+     * carries a valid directory and can be loaded by guest LoadLibraryA at
+     * any base, not only its preferred ImageBase. */
+    if (!savedRelocRva || savedRelocSize < 8 || savedRelocSize > 0x100000) return;
+    var table = base + savedRelocRva, off = 0, valid = 1, rvas = [], types = [];
+    while (off < savedRelocSize) {
+        if (savedRelocSize - off < 8) { valid = 0; break; }
+        var page = DEBUGGER.readU32(table + off), block = DEBUGGER.readU32(table + off + 4);
+        if ((page & 0xfff) != 0 || block < 8 || (block & 1) != 0 || block > savedRelocSize - off) { valid = 0; break; }
+        var item = 8;
+        while (item < block) {
+            var entry = DEBUGGER.readU16(table + off + item), type = entry >> 12;
+            if (type != 0) {
+                if (type != 1 && type != 2 && type != 3) { valid = 0; break; }
+                rvas.push(page + (entry & 0xfff)); types.push(type);
+            }
+            item += 2;
+        }
+        if (!valid) break;
+        off += block;
+    }
+    if (!valid || !rvas.length) return;
+    if (dllMode && textRange) {
+        var seen = {}, k = 0;
+        while (k < rvas.length) { seen[rvas[k]] = 1; k++; }
+        var limit = imageEnd;
+        var a = textRange[0];
+        while (a + 4 <= textRange[1]) {
+            var v = DEBUGGER.readU32(a);
+            if (v >= base && v < limit) {
+                var r = a - base;
+                if (!seen[r]) { seen[r] = 1; rvas.push(r); types.push(3); }
+            }
+            a++;
+        }
+    }
+    DEBUGGER.clearRelocations();
+    var k = 0;
+    while (k < rvas.length) { DEBUGGER.addRelocation(rvas[k], types[k]); k++; }
+    DEBUGGER.setRelocationsComplete();
+    DEBUGGER.log("eXPressor restored " + rvas.length + " base relocations");
+}
+function normalizePackedHeader() {
+    /* eXPressor leaves LoaderFlags/NumberOfRvaAndSizes corrupted (0x6eeb /
+     * 0x1f1a) in the live optional header. Windows caps the directory count;
+     * normalize it so rebuilt images carry a valid header and guest DLL
+     * export lookup accepts the result. */
+    var nt = base + DEBUGGER.readU32(base + 0x3c), opt = nt + 24;
+    var optSize = DEBUGGER.readU16(nt + 20), dirs = optSize >= 96 ? (optSize - 96) / 8 : 0;
+    if (dirs > 16) dirs = 16;
+    if (DEBUGGER.readU32(opt + 88) !== 0) DEBUGGER.writeU32(opt + 88, 0);
+    if (dirs > 0 && DEBUGGER.readU32(opt + 92) !== dirs) DEBUGGER.writeU32(opt + 92, dirs);
+}
 function saveAt(oep) {
     DEBUGGER.onStep(null);
     if (mode == "new" && textRange) rebindExternalApiWrappers(textRange[0], textRange[1]);
+    if (mode == "new" && dllMode) convertDllCallsAndImports();
+    if (mode == "new") collectRelocations();
     if (mode == "new") clearTlsDirectory();
+    normalizePackedHeader();
     var dump = DEBUGGER.dumpAndRebuildAsPE(oep);
     if (dump == null || !dump.save(OUTFILE)) throw "cannot save eXPressor rebuilt PE";
     saved = true;
     DEBUGGER.log("eXPressor wrote " + OUTFILE + " (" + dump.size() + " bytes), OEP=" + hex(oep) + ", mode=" + mode + ", steps=" + steps);
     DEBUGGER.stop();
+}
+function peFileU32(offset) {
+    return PE.readU8(offset) + PE.readU8(offset + 1) * 0x100 + PE.readU8(offset + 2) * 0x10000 + PE.readU8(offset + 3) * 0x1000000;
 }
 // Start the target-specific workflow.
 function init() {
@@ -205,9 +337,20 @@ function init() {
     bounded(MAX_EXT, 0x100, 0x1000000, "MAX_EXT");
     bounded(MAX_IMAGE_SIZE, 0x1000, 0x10000000, "MAX_IMAGE_SIZE");
     if (!PE.isPE() || PE.getMachine() != 0x14c) throw "eXPressor requires an x86 PE32 image";
+    var fileNt = peFileU32(0x3c);
+    dllMode = (PE.readU8(fileNt + 23) & 0x20) != 0;
     if (PE.isSectionNamePresent(".ex_cod")) mode = "old";
     else if (PE.isSectionNamePresent(".code")) mode = "new";
     else throw "expected an eXPressor PE image (.ex_cod or .code section missing)";
+    /* Read the packed file's relocation directory before the loader's TLS
+     * callback can clear it in memory. The restored .reloc section content
+     * remains in the image; re-pointing the live directory lets the rebuilt
+     * DLL load at an arbitrary guest base. */
+    if (mode == "new") {
+        var fileOpt = peFileU32(0x3c) + 24;
+        savedRelocRva = peFileU32(fileOpt + 96 + 5 * 8);
+        savedRelocSize = peFileU32(fileOpt + 96 + 5 * 8 + 4);
+    }
     DEBUGGER.onExit(function () {
         if (!saved) throw "eXPressor target exited before its original entry was rebuilt";
     });
@@ -224,6 +367,9 @@ function atEntry() {
     var size = DEBUGGER.readU32(opt + 56);
     if (size < 0x1000 || size > MAX_IMAGE_SIZE) throw "unsupported eXPressor image bounds";
     imageEnd = base + size;
+    if (!savedRelocRva || savedRelocSize < 8 || savedRelocRva >= size || savedRelocSize > size - savedRelocRva) {
+        savedRelocRva = 0; savedRelocSize = 0;
+    }
     if (mode == "old") {
         var sec = sectionOf(entry);
         if (sec == null) throw "eXPressor entry section not mapped";
