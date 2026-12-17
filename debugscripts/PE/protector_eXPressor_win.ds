@@ -147,7 +147,8 @@ function atEntry() {
         return;
     }
     var text = sectionNamed(".text");
-    if (text == null || text[1] <= text[0]) throw "eXPressor .text section not mapped";
+    if (text == null || text[1] <= text[0]) text = sectionNamed(".idata");
+    if (text == null || text[1] <= text[0]) throw "eXPressor .text/.idata section not mapped";
     if (text[1] > imageEnd) text[1] = imageEnd;
     DEBUGGER.log("eXPressor entry=" + entry.toString(16) + " mode=" + mode + " image=" + base.toString(16) + "-" + imageEnd.toString(16) + " text=" + text[0].toString(16) + "-" + text[1].toString(16));
     DEBUGGER.setWrittenExecBreakpoint(function () {
