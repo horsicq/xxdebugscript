@@ -15,16 +15,20 @@
  *     The loader also measures elapsed GetLocalTime; because emulation of
  *     this heavily obfuscated stub takes minutes, return a fixed valid
  *     SYSTEMTIME so the timing anti-emulation check sees zero delta.
+ *     The 1.6.e import-redirect variant replaces direct API calls with
+ *     calls to a heap thunk page (push target; ret after bumping the return
+ *     address) and IAT slots with heap wrapper stubs; before dumping, those
+ *     call sites and slots are rebound to the stable runtime API addresses.
  *
  * Output is unpacked.exe in the host working directory. */
 var OUTFILE = "unpacked.exe", MAX_STEPS = 0x8000000, MAX_EXT = 0x40000;
 var MAX_IMAGE_SIZE = 0x10000000;
 var base = 0, imageEnd = 0, entry = 0;
-var mode = "", epSecStart = 0, epSecEnd = 0;
+var mode = "", epSecStart = 0, epSecEnd = 0, textRange = null;
 var saved = false, steps = 0, extCount = 0;
 
 function getScriptInfo() {
-    return { name: "eXPressor (Windows PE32)", version: "1.4.0" };
+    return { name: "eXPressor (Windows PE32)", version: "1.4.1" };
 }
 function getDescription() {
     return "Executes an eXPressor Windows PE32 stub (.ex_cod same-section or .code loader) and rebuilds the restored PE image at its original entry.";
@@ -94,8 +98,82 @@ function clearTlsDirectory() {
         DEBUGGER.writeU32(dd + 4, 0);
     }
 }
+function rebindExternalApiWrappers(start, end) {
+    /* eXPressor 1.6.e redirects API calls through heap thunks: 16-byte
+     * entries at an allocation such as 0xa10000 whose +6 entry bumps the
+     * return address and jumps via `push imm32; ret` at slot+0 (imm32 is
+     * the stable runtime API address), and 16-byte IAT wrapper stubs at
+     * another allocation (e.g. 0x9c0a40) whose final dword is the target.
+     * Rebind both to the stable API addresses so the rebuilt image boots
+     * without the loader's heap allocations. */
+    var refApi = DEBUGGER.resolveApi("kernel32.dll!GetVersion");
+    if (refApi === null) refApi = DEBUGGER.resolveApi("kernel32.dll!GetLocalTime");
+    if (refApi === null) return;
+    var low = refApi - 0x800000, high = refApi + 0x800000;
+    var calls = 0, slots = 0, a = start;
+    while (a + 6 <= end) {
+        var op = DEBUGGER.readU8(a);
+        if (op == 0xe8) {
+            var rel = DEBUGGER.readU32(a + 1);
+            if (rel >= 0x80000000) rel -= 0x100000000;
+            var tgt = a + 5 + rel;
+            if (tgt > 0x10000 && (tgt < base || tgt >= imageEnd)) {
+                try {
+                    if (DEBUGGER.readU8(tgt) == 0xff && DEBUGGER.readU8(tgt + 1) == 0x04 && DEBUGGER.readU8(tgt + 2) == 0x24 &&
+                        DEBUGGER.readU8(tgt - 6) == 0x68 && DEBUGGER.readU8(tgt - 1) == 0xc3) {
+                        var target = DEBUGGER.readU32(tgt - 5);
+                        if (target >= low && target <= high) {
+                            var nrel = target - (a + 5);
+                            if (nrel < 0) nrel += 0x100000000;
+                            DEBUGGER.writeU32(a + 1, nrel);
+                            DEBUGGER.writeU8(a + 5, 0x90);
+                            calls++;
+                        }
+                    }
+                } catch (e) {}
+            }
+        } else if (op == 0xff && a + 6 <= end) {
+            var op2 = DEBUGGER.readU8(a + 1);
+            if (op2 == 0x15 || op2 == 0x25) {
+                var slot = DEBUGGER.readU32(a + 2);
+                if (slot >= base && slot + 4 <= imageEnd) {
+                    var v = DEBUGGER.readU32(slot);
+                    if (v > 0x10000 && v < low && (v < base || v >= imageEnd)) {
+                        try {
+                            var target = DEBUGGER.readU32(v + 12);
+                            if (target >= low && target <= high) {
+                                DEBUGGER.writeU32(slot, target);
+                                slots++;
+                            }
+                        } catch (e) {}
+                    }
+                }
+            }
+        }
+        a++;
+    }
+    /* Also rebind wrapper pointers stored in IAT/data slots that are only
+     * reached through computed/indirect calls rather than `call [slot]`. */
+    var pos = base;
+    while (pos + 4 <= imageEnd) {
+        var wv = DEBUGGER.readU32(pos);
+        if (wv > 0x10000 && wv < low && (wv & 0xf) == 0 && (wv < base || wv >= imageEnd)) {
+            try {
+                var wt = DEBUGGER.readU32(wv + 12);
+                if (wt >= low && wt <= high) {
+                    DEBUGGER.writeU32(pos, wt);
+                    slots++;
+                }
+            } catch (e) {}
+        }
+        pos += 4;
+    }
+    if (calls || slots)
+        DEBUGGER.log("eXPressor rebound " + calls + " external call thunks and " + slots + " IAT wrappers");
+}
 function saveAt(oep) {
     DEBUGGER.onStep(null);
+    if (mode == "new" && textRange) rebindExternalApiWrappers(textRange[0], textRange[1]);
     if (mode == "new") clearTlsDirectory();
     var dump = DEBUGGER.dumpAndRebuildAsPE(oep);
     if (dump == null || !dump.save(OUTFILE)) throw "cannot save eXPressor rebuilt PE";
@@ -150,6 +228,7 @@ function atEntry() {
     if (text == null || text[1] <= text[0]) text = sectionNamed(".idata");
     if (text == null || text[1] <= text[0]) throw "eXPressor .text/.idata section not mapped";
     if (text[1] > imageEnd) text[1] = imageEnd;
+    textRange = text;
     DEBUGGER.log("eXPressor entry=" + entry.toString(16) + " mode=" + mode + " image=" + base.toString(16) + "-" + imageEnd.toString(16) + " text=" + text[0].toString(16) + "-" + text[1].toString(16));
     DEBUGGER.setWrittenExecBreakpoint(function () {
         if (saved) return;
