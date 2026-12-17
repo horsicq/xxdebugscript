@@ -1,0 +1,100 @@
+// Author: hors <horsicq@gmail.com>
+/* xVMP Windows x64 virtualized PE rebuilder.
+ *
+ * xVMP (LLVM 8) virtualizes selected functions into an injected VM runtime and
+ * bytecode; it is an obfuscator, not a packer. The family marker is a 48-byte
+ * injected VM handler sequence present in .text of every xVMP build:
+ *
+ *     4889D948C1E930884D0648C1EB38885D074883C2084839C27419
+ *     4889D14889CA48C701000000004883C2084889D14839
+ *
+ * The script validates the x64 PE and the marker, runs the target to its entry
+ * point, and rebuilds the live image with dumpAndRebuildAsPE (normalized
+ * headers, sections and imports). xVMP virtualization is not reversed. */
+var OUTFILE = "rebuilt.exe";
+var saved = false;
+var MARKER = "4889D948C1E930884D0648C1EB38885D074883C2084839C274194889D14889CA48C701000000004883C2084889D14839";
+
+function getScriptInfo() {
+    return { name: "xVMP (Windows x64)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Validates an xVMP-virtualized x64 PE (injected VM runtime marker) and rebuilds the PE at its entry point; virtualization is not reversed.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="rebuilt.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+function need(condition, message) { if (!condition) throw "xVMP: " + message; }
+
+function bytesFromHex(text) {
+    var out = [], i = 0;
+    for (; i < text.length; i += 2) out.push(parseInt(text.substr(i, 2), 16));
+    return out;
+}
+
+function readSections() {
+    var file = Binary.slice(0, Binary.size());
+    need(file !== null, "cannot read the input file");
+    var size = file.size();
+    var nt = file.read(0x3c, 4) >>> 0;
+    need(nt >= 0x40 && nt + 24 <= size && file.read(nt, 4) === 0x00004550, "invalid PE header");
+    var count = file.read(nt + 6, 2) & 0xffff;
+    var optSize = file.read(nt + 20, 2) & 0xffff;
+    var table = nt + 24 + optSize;
+    need(count > 0 && count <= 96 && table + count * 40 <= size, "invalid PE section table");
+    var sections = [], i = 0;
+    for (; i < count; ++i) {
+        var row = table + i * 40, name = "", k = 0;
+        for (; k < 8; ++k) {
+            var ch = file.read(row + k, 1);
+            if (!ch) break;
+            name += String.fromCharCode(ch);
+        }
+        sections.push({
+            name: name,
+            virtualSize: file.read(row + 8, 4) >>> 0,
+            virtualAddress: file.read(row + 12, 4) >>> 0,
+            rawSize: file.read(row + 16, 4) >>> 0,
+            rawOffset: file.read(row + 20, 4) >>> 0
+        });
+    }
+    return { file: file, size: size, sections: sections };
+}
+
+function findSection(info, name) {
+    var i = 0;
+    for (; i < info.sections.length; ++i) if (info.sections[i].name === name) return info.sections[i];
+    return null;
+}
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean" && typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean",
+        "ADD_RELOCS/ADD_OVERLAY must be booleans");
+    need(PE.isPE(), "expected a Windows PE image");
+    need(PE.getMachine() === 0x8664, "expected an x64 PE32+ image");
+    var info = readSections();
+    var text = findSection(info, ".text");
+    need(text !== null && text.rawSize > 0 && text.rawOffset + text.rawSize <= info.size, "missing .text section");
+    need(info.file.findBytes(text.rawOffset, text.rawSize, bytesFromHex(MARKER)) >= 0,
+        "not an xVMP image (injected VM runtime marker not found in .text)");
+    DEBUGGER.onExit(onExit);
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(entry); } catch (e) { dump = null; }
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("xVMP: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(entry));
+    DEBUGGER.stop();
+}
+
+function onExit() {
+    if (saved) return;
+    throw "xVMP: target exited before its entry point was reached";
+}

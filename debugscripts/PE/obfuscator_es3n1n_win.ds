@@ -1,0 +1,91 @@
+// Author: hors <horsicq@gmail.com>
+/* es3n1n/obfuscator Windows x64 obfuscated PE rebuilder.
+ *
+ * es3n1n/obfuscator is a code obfuscator, not a packer. The family marker is
+ * an executable `.s_code` section with flags 0x60000020, matching the
+ * canonical DIE rule. The script validates the x64 PE and that section, runs
+ * the target to its entry point, and rebuilds the live image with
+ * dumpAndRebuildAsPE (normalized headers, sections, imports). Obfuscation is
+ * not reversed. */
+var OUTFILE = "rebuilt.exe";
+var saved = false;
+
+function getScriptInfo() {
+    return { name: "es3n1n/obfuscator (Windows x64)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Validates an es3n1n/obfuscator x64 PE (executable .s_code section) and rebuilds the PE at its entry point; obfuscation is not reversed.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="rebuilt.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+function need(condition, message) { if (!condition) throw "es3n1n/obfuscator: " + message; }
+
+function readSections() {
+    var file = Binary.slice(0, Binary.size());
+    need(file !== null, "cannot read the input file");
+    var size = file.size();
+    var nt = file.read(0x3c, 4) >>> 0;
+    need(nt >= 0x40 && nt + 24 <= size && file.read(nt, 4) === 0x00004550, "invalid PE header");
+    var count = file.read(nt + 6, 2) & 0xffff;
+    var optSize = file.read(nt + 20, 2) & 0xffff;
+    var table = nt + 24 + optSize;
+    need(count > 0 && count <= 96 && table + count * 40 <= size, "invalid PE section table");
+    var sections = [], i = 0;
+    for (; i < count; ++i) {
+        var row = table + i * 40, name = "", k = 0;
+        for (; k < 8; ++k) {
+            var ch = file.read(row + k, 1);
+            if (!ch) break;
+            name += String.fromCharCode(ch);
+        }
+        sections.push({
+            name: name,
+            virtualSize: file.read(row + 8, 4) >>> 0,
+            virtualAddress: file.read(row + 12, 4) >>> 0,
+            rawSize: file.read(row + 16, 4) >>> 0,
+            rawOffset: file.read(row + 20, 4) >>> 0,
+            flags: file.read(row + 36, 4) >>> 0
+        });
+    }
+    return { file: file, size: size, sections: sections };
+}
+
+function findSection(info, name) {
+    var i = 0;
+    for (; i < info.sections.length; ++i) if (info.sections[i].name === name) return info.sections[i];
+    return null;
+}
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean" && typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean",
+        "ADD_RELOCS/ADD_OVERLAY must be booleans");
+    need(PE.isPE(), "expected a Windows PE image");
+    need(PE.getMachine() === 0x8664, "expected an x64 PE32+ image");
+    var info = readSections();
+    var code = findSection(info, ".s_code");
+    need(code !== null && code.rawSize > 0 && code.rawOffset + code.rawSize <= info.size,
+        "not an es3n1n/obfuscator image (missing executable .s_code section)");
+    need((code.flags & 0x60000020) === 0x60000020,
+        "not an es3n1n/obfuscator image (.s_code is not code/read/execute)");
+    DEBUGGER.onExit(onExit);
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(entry); } catch (e) { dump = null; }
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("es3n1n/obfuscator: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(entry));
+    DEBUGGER.stop();
+}
+
+function onExit() {
+    if (saved) return;
+    throw "es3n1n/obfuscator: target exited before its entry point was reached";
+}

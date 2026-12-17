@@ -1,0 +1,99 @@
+// Author: hors <horsicq@gmail.com>
+/* CodeVirtualizer (Oreans) Windows x64 PE rebuilder.
+ *
+ * CodeVirtualizer virtualizes selected functions into its own VM sections; it
+ * is not a conventional packer. The runtime layout carries the three Oreans
+ * runtime sections .rtdat, .rtcod and .rtreloc (all with file data; .rtcod is
+ * executable). That triple is the family marker used by the canonical DIE
+ * rule and matched all 234 CodeVirtualizer samples with no hits in the other
+ * 929 obfuscator samples or the 603-file packed corpus.
+ *
+ * The script validates that layout, runs the target to its entry point, and
+ * rebuilds the live image with dumpAndRebuildAsPE (normalized headers,
+ * sections, imports). Virtualization is not reversed. */
+var OUTFILE = "rebuilt.exe";
+var saved = false;
+
+function getScriptInfo() {
+    return { name: "Oreans CodeVirtualizer (Windows x64)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Validates a CodeVirtualizer x64 PE (.rtdat/.rtcod/.rtreloc layout) and rebuilds the PE at its entry point; virtualization is not reversed.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="rebuilt.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+function need(condition, message) { if (!condition) throw "CodeVirtualizer: " + message; }
+
+function readSections() {
+    var file = Binary.slice(0, Binary.size());
+    need(file !== null, "cannot read the input file");
+    var size = file.size();
+    var nt = file.read(0x3c, 4) >>> 0;
+    need(nt >= 0x40 && nt + 24 <= size && file.read(nt, 4) === 0x00004550, "invalid PE header");
+    var count = file.read(nt + 6, 2) & 0xffff;
+    var optSize = file.read(nt + 20, 2) & 0xffff;
+    var table = nt + 24 + optSize;
+    need(count > 0 && count <= 96 && table + count * 40 <= size, "invalid PE section table");
+    var sections = [], i = 0;
+    for (; i < count; ++i) {
+        var row = table + i * 40, name = "", k = 0;
+        for (; k < 8; ++k) {
+            var ch = file.read(row + k, 1);
+            if (!ch) break;
+            name += String.fromCharCode(ch);
+        }
+        sections.push({
+            name: name,
+            virtualSize: file.read(row + 8, 4) >>> 0,
+            virtualAddress: file.read(row + 12, 4) >>> 0,
+            rawSize: file.read(row + 16, 4) >>> 0,
+            rawOffset: file.read(row + 20, 4) >>> 0,
+            flags: file.read(row + 36, 4) >>> 0
+        });
+    }
+    return { file: file, size: size, sections: sections };
+}
+
+function findSection(info, name) {
+    var i = 0;
+    for (; i < info.sections.length; ++i) if (info.sections[i].name === name) return info.sections[i];
+    return null;
+}
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean" && typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean",
+        "ADD_RELOCS/ADD_OVERLAY must be booleans");
+    need(PE.isPE(), "expected a Windows PE image");
+    need(PE.getMachine() === 0x8664, "expected an x64 PE32+ image");
+    var info = readSections();
+    var rtDat = findSection(info, ".rtdat");
+    var rtCod = findSection(info, ".rtcod");
+    var rtReloc = findSection(info, ".rtreloc");
+    need(rtDat !== null && rtCod !== null && rtReloc !== null,
+        "not a CodeVirtualizer image (missing .rtdat/.rtcod/.rtreloc runtime sections)");
+    need(rtDat.rawSize > 0 && rtCod.rawSize > 0 && rtReloc.rawSize > 0,
+        "not a CodeVirtualizer image (runtime section without file data)");
+    need((rtCod.flags & 0x20000000) !== 0,
+        "not a CodeVirtualizer image (.rtcod is not executable)");
+    DEBUGGER.onExit(onExit);
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(entry); } catch (e) { dump = null; }
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("CodeVirtualizer: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(entry));
+    DEBUGGER.stop();
+}
+
+function onExit() {
+    if (saved) return;
+    throw "CodeVirtualizer: target exited before its entry point was reached";
+}

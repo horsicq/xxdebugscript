@@ -1,0 +1,100 @@
+// Author: hors <horsicq@gmail.com>
+/* binprotect Windows x64 PE layout normalizer.
+ *
+ * binprotect (opaque predicates, linear substitution, MBA, virtualization,
+ * control-flow flattening) rewrites the whole image 1:1 as a mapped memory
+ * layout: every file-backed section has SizeOfRawData == VirtualSize and
+ * PointerToRawData == VirtualAddress, and the file is padded to SizeOfImage.
+ *
+ * The script validates that layout (x64 PE, first/entry section .text, at
+ * least three sections with raw size == virtual size and raw offset == RVA),
+ * runs the target to its entry point, and rebuilds the live image with
+ * dumpAndRebuildAsPE into a regular PE file layout. binprotect's code
+ * obfuscation is not reversed. */
+var OUTFILE = "rebuilt.exe";
+var saved = false;
+
+function getScriptInfo() {
+    return { name: "binprotect (Windows x64)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Validates a binprotect image (1:1 memory-mapped section layout) and rebuilds it as a regular PE at its entry point; obfuscation is not reversed.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="rebuilt.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';
+}
+function need(condition, message) { if (!condition) throw "binprotect: " + message; }
+
+function readSections() {
+    var file = Binary.slice(0, Binary.size());
+    need(file !== null, "cannot read the input file");
+    var size = file.size();
+    var nt = file.read(0x3c, 4) >>> 0;
+    need(nt >= 0x40 && nt + 24 <= size && file.read(nt, 4) === 0x00004550, "invalid PE header");
+    var count = file.read(nt + 6, 2) & 0xffff;
+    var optSize = file.read(nt + 20, 2) & 0xffff;
+    var table = nt + 24 + optSize;
+    need(count > 0 && count <= 96 && table + count * 40 <= size, "invalid PE section table");
+    var sections = [], i = 0;
+    for (; i < count; ++i) {
+        var row = table + i * 40, name = "", k = 0;
+        for (; k < 8; ++k) {
+            var ch = file.read(row + k, 1);
+            if (!ch) break;
+            name += String.fromCharCode(ch);
+        }
+        sections.push({
+            name: name,
+            virtualSize: file.read(row + 8, 4) >>> 0,
+            virtualAddress: file.read(row + 12, 4) >>> 0,
+            rawSize: file.read(row + 16, 4) >>> 0,
+            rawOffset: file.read(row + 20, 4) >>> 0
+        });
+    }
+    return { file: file, size: size, sections: sections };
+}
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean" && typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean",
+        "ADD_RELOCS/ADD_OVERLAY must be booleans");
+    need(PE.isPE(), "expected a Windows PE image");
+    need(PE.getMachine() === 0x8664, "expected an x64 PE32+ image");
+    var info = readSections();
+    var sections = info.sections;
+    need(sections.length >= 3 && sections.length <= 16, "unexpected section count");
+    need(sections[0].name === ".text", "first section is not .text");
+    var entryRva = PE.getEntryPointAddress() >>> 0;
+    var matched = 0, entrySection = null, i = 0;
+    for (; i < sections.length; ++i) {
+        var s = sections[i];
+        var span = s.virtualSize > s.rawSize ? s.virtualSize : s.rawSize;
+        if (entryRva >= s.virtualAddress && entryRva < s.virtualAddress + span) entrySection = s;
+        if (s.rawSize > 0) {
+            need(s.rawSize === s.virtualSize, "not a binprotect image (section raw size differs from virtual size)");
+            need(s.rawOffset === s.virtualAddress, "not a binprotect image (section raw offset differs from virtual address)");
+            matched++;
+        }
+    }
+    need(matched >= 3, "not a binprotect image (fewer than three mapped-layout sections)");
+    need(entrySection !== null && entrySection.name === ".text", "entry point is not in .text");
+    DEBUGGER.onExit(onExit);
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(entry); } catch (e) { dump = null; }
+    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("binprotect: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(entry));
+    DEBUGGER.stop();
+}
+
+function onExit() {
+    if (saved) return;
+    throw "binprotect: target exited before its entry point was reached";
+}
