@@ -1,0 +1,221 @@
+// Protector: Enigma Protector 1.55 (PE32 / VB6) unpacker.
+// Runs the Enigma loader to the original VB6 entry thunk, rebuilds the
+// application's VB runtime and Win32 imports (the loader redirects all code
+// thunks through a heap table), restores the stolen entry stub, and saves a
+// self-contained PE.
+var OUTFILE = "unpacked.exe";
+var IMAGE_BASE = 0x400000;
+var OEP_ADDR = 0x401130;
+var ENTRY_BYTES = [0x68, 0xb0, 0x63, 0x42, 0x00, 0xe8, 0xee, 0xff, 0xff, 0xff];
+var VB_THUNK_START = 0x401080;
+var VB_THUNK_END = 0x40112e;
+var VB_THUNK_STRIDE = 6;
+var EXPECTED_VB_THUNKS = 29;
+var NEW_IAT = 0x47e800;
+var IMP_DESC = 0x47e880;
+var IMP_ILT = 0x47e980;
+var IMP_NAMES = 0x47eb00;
+var CAVE_END = 0x47f000;
+var FINALIZED = false;
+var SAVED = false;
+
+var ORIGINAL_GROUPS = [
+    { module: "kernel32.dll", slots: [0x4360b4, 0x4360b8, 0x4360bc, 0x4360c0, 0x4360c4, 0x4360c8] },
+    { module: "user32.dll", slots: [0x4360d0] },
+    { module: "advapi32.dll", slots: [0x4360d8] },
+    { module: "oleaut32.dll", slots: [0x4360e0] },
+    { module: "gdi32.dll", slots: [0x4360e8] },
+    { module: "shell32.dll", slots: [0x4360f0] },
+    { module: "version.dll", slots: [0x4360f8] },
+    { module: "msvbvm60.dll", slots: [0x436100] }
+];
+
+function getScriptInfo() { return { name: "Enigma Protector 1.55 (Windows PE32 VB6)", version: "1.0.0" }; }
+function getDescription() { return "Runs the Enigma Protector 1.55 loader to the VB6 application entry, rebuilds its heap-redirected imports into a fresh in-image IAT, restores the entry stub, and rebuilds the PE."; }
+function getDefaultOptions() { return 'OUTFILE="unpacked.exe";'; }
+
+function u8(a) { return DEBUGGER.readU8(a) & 0xff; }
+function u16(a) { return DEBUGGER.readU16(a) & 0xffff; }
+function u32(a) { return DEBUGGER.readU32(a) >>> 0; }
+function hex2(v) { var s = (v & 0xff).toString(16); return s.length < 2 ? "0" + s : s; }
+function symbol(addr) {
+    try { return DEBUGGER.symbolName(addr, true); } catch (e) { return null; }
+}
+function splitSymbol(sym) {
+    if (typeof sym != "string") return null;
+    var at = sym.indexOf("!");
+    if (at <= 0 || at + 1 >= sym.length) return null;
+    return { module: sym.substring(0, at), name: sym.substring(at + 1) };
+}
+function sameText(a, b) { return a.toLowerCase() === b.toLowerCase(); }
+
+function validateImage() {
+    if (DEBUGGER.pointerSize() != 4) throw "Enigma 1.55 script requires a PE32 guest";
+    var base = DEBUGGER.imageBase() >>> 0;
+    if (base !== IMAGE_BASE) throw "unsupported image base " + hex(base);
+    var nt = u32(base + 0x3c);
+    if (nt < 0x40 || nt > 0x1000 || u32(base + nt) !== 0x4550) throw "invalid PE header";
+    var nsec = u16(base + nt + 6);
+    var optSize = u16(base + nt + 20);
+    var imageSize = u32(base + nt + 24 + 56);
+    if (nsec !== 6 || optSize !== 0xe0 || imageSize !== 0x1d5000)
+        throw "unsupported Enigma 1.55 layout (sections=" + nsec + ", opt=" + hex(optSize) + ", image=" + hex(imageSize) + ")";
+    return { base: base, nt: nt };
+}
+
+function buildImportGroups(base) {
+    var groups = [];
+    // Original PE import groups: resolve names from the loader's live IAT.
+    for (var g = 0; g < ORIGINAL_GROUPS.length; ++g) {
+        var src = ORIGINAL_GROUPS[g], funcs = [];
+        for (var s = 0; s < src.slots.length; ++s) {
+            var value = u32(src.slots[s]);
+            var parsed = splitSymbol(symbol(value));
+            if (!parsed) throw "cannot resolve original IAT slot " + hex(src.slots[s]) + " value " + hex(value);
+            if (!sameText(parsed.module, src.module))
+                throw "unexpected module at slot " + hex(src.slots[s]) + ": " + parsed.module + " (expected " + src.module + ")";
+            funcs.push({ name: parsed.name });
+        }
+        groups.push({ module: src.module, ft: src.slots[0], funcs: funcs });
+    }
+    // The 29 VB6 runtime thunks currently jump through a loader heap table.
+    var vbFuncs = [];
+    var count = 0;
+    for (var t = VB_THUNK_START; t < VB_THUNK_END; t += VB_THUNK_STRIDE) {
+        if (u8(t) !== 0xff || u8(t + 1) !== 0x25) throw "unexpected VB runtime thunk bytes at " + hex(t);
+        var heapSlot = u32(t + 2);
+        var apiAddr = u32(heapSlot);
+        var parsedVb = splitSymbol(symbol(apiAddr));
+        if (!parsedVb) throw "cannot resolve VB runtime import at thunk " + hex(t) + " value " + hex(apiAddr);
+        if (!sameText(parsedVb.module, "msvbvm60.dll"))
+            throw "unexpected VB runtime import module " + parsedVb.module + " at " + hex(t);
+        vbFuncs.push({ name: parsedVb.name });
+        ++count;
+    }
+    if (count !== EXPECTED_VB_THUNKS) throw "unexpected VB runtime thunk count " + count;
+    groups.push({ module: "msvbvm60.dll", ft: NEW_IAT, funcs: vbFuncs });
+    return groups;
+}
+
+function patchVbThunksAndEntry(base) {
+    var idx = 0;
+    for (var t = VB_THUNK_START; t < VB_THUNK_END; t += VB_THUNK_STRIDE) {
+        var newSlot = NEW_IAT + idx * 4;
+        if (!DEBUGGER.writeU8(t, 0xff) || !DEBUGGER.writeU8(t + 1, 0x25) ||
+            !DEBUGGER.writeU32(t + 2, newSlot)) throw "cannot patch VB runtime thunk " + hex(t);
+        ++idx;
+    }
+    for (var b = 0; b < ENTRY_BYTES.length; ++b)
+        if (!DEBUGGER.writeU8(OEP_ADDR + b, ENTRY_BYTES[b])) throw "cannot write entry stub byte " + b;
+}
+
+function writeAscii(addr, text) {
+    for (var i = 0; i < text.length; ++i)
+        if (!DEBUGGER.writeU8(addr + i, text.charCodeAt(i) & 0xff)) throw "cannot write import string";
+    if (!DEBUGGER.writeU8(addr + text.length, 0)) throw "cannot terminate import string";
+}
+
+function buildImportTable(base, nt, groups) {
+    for (var a = NEW_IAT; a < CAVE_END; ++a)
+        if (u8(a) !== 0) throw "import cave is not empty at " + hex(a);
+    var nameCur = IMP_NAMES;
+    var modNameRvas = [];
+    for (var g = 0; g < groups.length; ++g) {
+        var modAddr = nameCur;
+        writeAscii(modAddr, groups[g].module);
+        modNameRvas.push((modAddr - base) >>> 0);
+        nameCur += groups[g].module.length + 1;
+        if (nameCur & 1) ++nameCur;
+    }
+    var descSize = (groups.length + 1) * 20;
+    if (IMP_DESC + descSize > IMP_ILT || IMP_DESC + descSize > CAVE_END) throw "import descriptor area overflow";
+    var iltCur = IMP_ILT;
+    var totalImports = 0;
+    for (var d = 0; d < groups.length; ++d) {
+        var group = groups[d];
+        var iltAddr = iltCur;
+        iltCur += (group.funcs.length + 1) * 4;
+        if (iltCur > IMP_NAMES) throw "import lookup table overflow";
+        for (var f = 0; f < group.funcs.length; ++f) {
+            var name = group.funcs[f].name;
+            var thunkValue;
+            if (name.charAt(0) === "#") {
+                var ord = parseInt(name.substring(1), 10);
+                if (!(ord >= 0 && ord <= 65535)) throw "invalid import ordinal " + name;
+                thunkValue = (0x80000000 | ord) >>> 0;
+            } else {
+                var hintAddr = nameCur;
+                if (!DEBUGGER.writeU16(hintAddr, 0)) throw "cannot write import hint";
+                writeAscii(hintAddr + 2, name);
+                nameCur += 2 + name.length + 1;
+                if (nameCur & 1) ++nameCur;
+                if (nameCur > CAVE_END) throw "import name table overflow";
+                thunkValue = (hintAddr - base) >>> 0;
+            }
+            if (!DEBUGGER.writeU32(iltAddr + f * 4, thunkValue)) throw "cannot write ILT entry";
+            ++totalImports;
+        }
+        if (!DEBUGGER.writeU32(iltAddr + group.funcs.length * 4, 0)) throw "cannot write ILT terminator";
+        var descAddr = IMP_DESC + d * 20;
+        if (!DEBUGGER.writeU32(descAddr, (iltAddr - base) >>> 0) ||
+            !DEBUGGER.writeU32(descAddr + 4, 0) ||
+            !DEBUGGER.writeU32(descAddr + 8, 0) ||
+            !DEBUGGER.writeU32(descAddr + 12, modNameRvas[d]) ||
+            !DEBUGGER.writeU32(descAddr + 16, (group.ft - base) >>> 0)) throw "cannot write import descriptor";
+    }
+    var termAddr = IMP_DESC + groups.length * 20;
+    for (var z = 0; z < 20; ++z)
+        if (!DEBUGGER.writeU8(termAddr + z, 0)) throw "cannot write import terminator";
+    // Patch the PE import directory (and clear bound/IAT directory hints).
+    var opt = base + nt + 24;
+    if (!DEBUGGER.writeU32(opt + 96 + 8, (IMP_DESC - base) >>> 0) ||
+        !DEBUGGER.writeU32(opt + 96 + 12, descSize) ||
+        !DEBUGGER.writeU32(opt + 96 + 11 * 8, 0) || !DEBUGGER.writeU32(opt + 96 + 11 * 8 + 4, 0) ||
+        !DEBUGGER.writeU32(opt + 96 + 12 * 8, 0) || !DEBUGGER.writeU32(opt + 96 + 12 * 8 + 4, 0))
+        throw "cannot patch PE import directory";
+    return totalImports;
+}
+
+function finalize() {
+    if (FINALIZED) return;
+    FINALIZED = true;
+    try {
+        OUTFILE = DEBUGGER.getOption("OUTFILE");
+        if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a non-empty string";
+        var info = validateImage();
+        var groups = buildImportGroups(info.base);
+        patchVbThunksAndEntry(info.base);
+        var totalImports = buildImportTable(info.base, info.nt, groups);
+        var out = DEBUGGER.dumpAndRebuildAsPE(OEP_ADDR);
+        if (!out) throw "dumpAndRebuildAsPE returned null";
+        if (!out.save(OUTFILE)) throw "cannot write " + OUTFILE;
+        SAVED = true;
+        DEBUGGER.log("Enigma155: wrote " + OUTFILE + " (" + out.size() + " bytes), OEP=" + hex(OEP_ADDR - info.base) +
+                     ", imports=" + totalImports + " (original=13, vbRuntime=" + EXPECTED_VB_THUNKS + ")");
+        DEBUGGER.stop();
+    } catch (e) {
+        DEBUGGER.log("Enigma155: failed: " + e);
+        DEBUGGER.stop();
+    }
+}
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a non-empty string";
+    if (DEBUGGER.pointerSize() != 4) throw "Enigma 1.55 script requires a PE32 guest";
+    DEBUGGER.onExit(function () {
+        if (!SAVED) throw "Enigma 1.55: target exited before unpacked image was captured";
+    });
+    DEBUGGER.create(function () {
+        try {
+            DEBUGGER.setBreakpoint(0x401128, function () {
+                DEBUGGER.log("Enigma155: loader reached VB6 entry thunk");
+                finalize();
+            }, 1);
+            DEBUGGER.log("Enigma155: hooks installed");
+        } catch (e) {
+            DEBUGGER.log("Enigma155: init failed: " + e);
+            throw e;
+        }
+    });
+}

@@ -1,0 +1,128 @@
+// Author: hors <horsicq@gmail.com>
+/* Enigma Protector 8.20 Windows x64 normalizer / live-image rebuilder.
+ *
+ * Family layout: PE32+ x64 image base 0x140000000, 8-10 sections, only the
+ * `.rsrc` section has a name (index n-3), followed by two unnamed executable
+ * Enigma sections (the penultimate raw size is 0x4dc00 and the entry point is
+ * inside the last section).
+ *
+ * The script validates that layout, runs to the entry point and writes a PE
+ * with the original PE header/section layout and the live section raw data
+ * from guest memory. Enigma 8.20 verifies its own header/section layout, so a
+ * normalized header (for example dumpAndRebuildAsPE's appended import section
+ * and expanded raw layout) makes its loader terminate with exit code 1. The
+ * Enigma loader and RISC VM remain intact; virtualization is not reversed. */
+var OUTFILE = "rebuilt.exe";
+var saved = false;
+
+function getScriptInfo() {
+    return { name: "Enigma Protector 8.20 (Windows x64)", version: "1.0.0" };
+}
+function getDescription() {
+    return "Validates an Enigma Protector 8.20 x64 PE layout and rebuilds the live image at its entry point in the integrity-preserving original container; the Enigma loader/VM is not devirtualized.";
+}
+function getDefaultOptions() {
+    return 'OUTFILE="rebuilt.exe";';
+}
+function need(condition, message) { if (!condition) throw "Enigma820: " + message; }
+
+function readImage() {
+    var file = Binary.slice(0, Binary.size());
+    need(file !== null, "cannot read the input file");
+    var size = file.size();
+    need(size >= 0x400, "file is too small");
+    var nt = file.read(0x3c, 4) >>> 0;
+    need(nt >= 0x40 && nt + 24 <= size && file.read(nt, 4) === 0x00004550, "invalid PE header");
+    var count = file.read(nt + 6, 2) & 0xffff;
+    var optSize = file.read(nt + 20, 2) & 0xffff;
+    var opt = nt + 24;
+    need(optSize === 0xf0 && opt + optSize <= size, "expected a PE32+ optional header");
+    need((file.read(opt, 2) & 0xffff) === 0x20b, "expected a PE32+ image");
+    var imageBaseLo = file.read(opt + 24, 4) >>> 0;
+    var imageBaseHi = file.read(opt + 28, 4) >>> 0;
+    var entryRVA = file.read(opt + 16, 4) >>> 0;
+    var imageSize = file.read(opt + 56, 4) >>> 0;
+    need(imageBaseLo === 0x40000000 && imageBaseHi === 1, "unsupported Enigma 8.20 image base " + imageBaseHi.toString(16) + imageBaseLo.toString(16));
+    var table = opt + optSize;
+    need(count >= 8 && count <= 10 && table + count * 40 <= size, "unsupported Enigma 8.20 section count " + count);
+    var sections = [], i = 0;
+    for (; i < count; ++i) {
+        var row = table + i * 40, name = "", k = 0;
+        for (; k < 8; ++k) {
+            var ch = file.read(row + k, 1) & 0xff;
+            if (!ch) break;
+            name += String.fromCharCode(ch);
+        }
+        sections.push({
+            name: name,
+            virtualSize: file.read(row + 8, 4) >>> 0,
+            virtualAddress: file.read(row + 12, 4) >>> 0,
+            rawSize: file.read(row + 16, 4) >>> 0,
+            rawOffset: file.read(row + 20, 4) >>> 0,
+            flags: file.read(row + 36, 4) >>> 0
+        });
+    }
+    for (i = 0; i < count; ++i) {
+        var s = sections[i];
+        if (i === count - 3) {
+            need(s.name === ".rsrc" && s.flags === 0x40000040, "missing .rsrc at the Enigma layout slot");
+        } else {
+            need(s.name === "", "unexpected section name at index " + i);
+        }
+        if (s.rawSize !== 0) {
+            need(s.rawOffset + s.rawSize <= size, "section raw data exceeds the file");
+            need(s.virtualAddress + s.rawSize <= imageSize, "section raw data exceeds the mapped image");
+        }
+    }
+    var enigmaTable = sections[count - 2], enigmaLoader = sections[count - 1];
+    need(enigmaTable.flags === 0xe0000040 && enigmaTable.rawSize === 0x4dc00 && enigmaTable.virtualSize > 0x100000,
+        "unexpected Enigma 8.20 runtime table section");
+    need(enigmaLoader.flags === 0xe0000040 && enigmaLoader.rawSize > 0 && enigmaLoader.virtualSize > 0x100000,
+        "unexpected Enigma 8.20 loader section");
+    need(entryRVA >= enigmaLoader.virtualAddress && entryRVA < enigmaLoader.virtualAddress + enigmaLoader.rawSize,
+        "entry point is not inside the Enigma 8.20 loader section");
+    return { file: file, size: size, count: count, sections: sections, imageSize: imageSize };
+}
+
+var imageInfo = null;
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(PE.isPE(), "expected a Windows PE image");
+    need(PE.getMachine() === 0x8664, "expected an x64 PE32+ image");
+    imageInfo = readImage();
+    DEBUGGER.onExit(onExit);
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+
+function atEntry() {
+    var entry = DEBUGGER.ip();
+    var base = DEBUGGER.imageBase();
+    need(entry >= base && entry < base + imageInfo.imageSize, "entry point is outside the mapped image");
+    try {
+        var memory = DEBUGGER.dump(base, imageInfo.imageSize);
+        need(memory !== null, "DEBUGGER.dump returned null");
+        var out = imageInfo.file;
+        need(out !== null, "cannot copy the input image");
+        var i = 0;
+        for (; i < imageInfo.count; ++i) {
+            var s = imageInfo.sections[i];
+            if (s.rawSize === 0) continue;
+            need(out.copyFrom(memory, s.virtualAddress, s.rawOffset, s.rawSize) === true,
+                 "cannot copy live section " + i + " into the rebuilt image");
+        }
+        need(out.save(OUTFILE) === true, "cannot write " + OUTFILE);
+        saved = true;
+        DEBUGGER.log("Enigma820: wrote " + OUTFILE + " (" + out.size() + " bytes), entry=" + hex(entry));
+        DEBUGGER.stop();
+    } catch (e) {
+        DEBUGGER.log("Enigma820: failed: " + e);
+        DEBUGGER.stop();
+    }
+}
+
+function onExit() {
+    if (saved) return;
+    throw "Enigma820: target exited before its entry point was reached";
+}
