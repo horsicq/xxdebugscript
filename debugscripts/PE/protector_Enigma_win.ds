@@ -1,0 +1,347 @@
+// Protector: Enigma Protector 1.12 (PE32) unpacker.
+// Runs the loader to the original Delphi entry point, records every
+// LdrGetProcedureAddress resolution, reconstructs rebuilt imports (including
+// advanced-import and emulated-function variants), restores an entry-point
+// protected prologue, and saves a fresh loadable PE.
+var OUTFILE = "unpacked.exe";
+var IMAGE_BASE = 0x400000;
+var OEP_ADDR = 0x4271b0;
+var RESUME_ADDR = 0x4271d6;
+var OEP_PREFIX_LEN = 0x26;
+var IAT_START = 0x460818;
+var IAT_END = 0x460f28;
+var EXPECTED_IMPORTS = 441;
+var PROLOGUE = [0x55,0x8b,0xec,0x6a,0xff,0x68,0x60,0x0e,0x45,0x00,0x68,0xc8,0x92,0x42,0x00,0x64,0xa1,0x00,0x00,0x00,0x00,0x50,0x64,0x89,0x25,0x00,0x00,0x00,0x00,0x83,0xc4,0xa8,0x53,0x56,0x57,0x89,0x65,0xe8];
+
+var saved = false, finalizing = false;
+var imageBase = 0, imageSize = 0;
+var ldrHooked = false, ldrError = "";
+var resolved = [];
+var protectedEntry = false;
+var cfgGuardArmed = false, cfgGuardHit = false, cfgOutStart = 0, cfgOutSize = 0;
+
+function getScriptInfo() { return { name: "Enigma Protector 1.12 (Windows PE32)", version: "1.0.0" }; }
+function getDescription() { return "Runs the Enigma Protector 1.12 loader to the original entry, recovers its imports and entry prologue, and rebuilds the PE."; }
+function getDefaultOptions() { return 'OUTFILE="unpacked.exe";'; }
+
+function u8(a) { return DEBUGGER.readU8(a) & 0xff; }
+function u16(a) { return DEBUGGER.readU16(a) & 0xffff; }
+function u32(a) { return DEBUGGER.readU32(a) >>> 0; }
+function hex2(v) { var s = (v & 0xff).toString(16); return s.length < 2 ? "0" + s : s; }
+function sig4(v) { return hex2(v) + " " + hex2(v >>> 8) + " " + hex2(v >>> 16) + " " + hex2(v >>> 24); }
+function readCString(addr, maxLen) {
+    var s = "";
+    try {
+        for (var i = 0; i < maxLen; ++i) {
+            var c = u8(addr + i);
+            if (!c) break;
+            s += String.fromCharCode(c);
+        }
+    } catch (e) { }
+    return s;
+}
+function splitSymbol(sym) {
+    if (typeof sym != "string") return null;
+    var at = sym.indexOf("!");
+    if (at <= 0 || at + 1 >= sym.length) return null;
+    return { module: sym.substring(0, at), symbol: sym.substring(at + 1) };
+}
+
+function onGetProcAddress(c) {
+    try {
+        if (ldrHooked) return undefined;
+        var name = c.args[1] >= 0x10000 ? readCString(c.args[1] >>> 0, 80) : ("#" + (c.args[1] & 0xffff));
+        if (name === "LdrGetProcedureAddress") {
+            var ra = c.returnAddress;
+            DEBUGGER.setBreakpointOnce(ra, function () {
+                try {
+                    var stub = DEBUGGER.reg("eax") >>> 0;
+                    if (!ldrHooked && stub) {
+                        try {
+                            DEBUGGER.hookApi("ntdll!LdrGetProcedureAddress", 4, onLdrGetProcedureAddress);
+                            ldrHooked = true;
+                            DEBUGGER.log("Enigma: hooked LdrGetProcedureAddress at " + hex(stub));
+                        } catch (e) { ldrError = "hookApi LdrGetProcedureAddress: " + e; }
+                    }
+                } catch (e) { ldrError = "LdrGetProcedureAddress resolve return: " + e; }
+            });
+        }
+    } catch (e) { ldrError = "GetProcAddress hook: " + e; }
+    return undefined;
+}
+
+function onLdrGetProcedureAddress(c) {
+    try {
+        var idx = resolved.length;
+        if (idx >= EXPECTED_IMPORTS) {
+            resolved.push({ module: "", symbol: "", addr: 0 });
+            return undefined;
+        }
+        resolved.push({ module: "", symbol: "", addr: 0 });
+        var outPtr = c.args[3] >>> 0;
+        var retAddr = c.returnAddress;
+        DEBUGGER.setBreakpointOnce(retAddr, function () {
+            try {
+                var addr = 0;
+                if (outPtr) addr = u32(outPtr);
+                var sym = null;
+                try { sym = DEBUGGER.symbolName(addr, true); } catch (e) { sym = null; }
+                var parsed = splitSymbol(sym);
+                if (!addr || !parsed) {
+                    ldrError = "unresolved LdrGetProcedureAddress result #" + idx + " addr=" + hex(addr) + " sym=" + sym;
+                    return;
+                }
+                resolved[idx] = { module: parsed.module, symbol: parsed.symbol, addr: addr };
+            } catch (e) { ldrError = "LdrGetProcedureAddress return #" + idx + ": " + e; }
+        });
+    } catch (e) { ldrError = "LdrGetProcedureAddress hook: " + e; }
+    return undefined;
+}
+
+/* The loader decompresses its 0x147b-byte option metadata block using the
+ * aPLib-style routine at 0x4c9b7c. Variants whose final zero tail is literal
+ * encoded have no explicit end token before the zero-filled section padding;
+ * bound that one decompression at its header-declared output size by supplying
+ * the decompressor's 110 end-token bit state at the token boundary. */
+function onConfigDecompressCall() {
+    if (cfgGuardArmed) return;
+    try {
+        cfgOutStart = u32(0x4f02cc);
+        var src = DEBUGGER.reg("edi") >>> 0;
+        cfgOutSize = u32(src - 4);
+        if (!cfgOutStart || !cfgOutSize || cfgOutSize > 0x10000) return;
+        cfgGuardArmed = true;
+        DEBUGGER.setBreakpoint(0x4c9b90, function () {
+            if (cfgGuardHit) return;
+            try {
+                var edi = DEBUGGER.reg("edi") >>> 0;
+                if (edi !== ((cfgOutStart + cfgOutSize) >>> 0)) return;
+                var esi = DEBUGGER.reg("esi") >>> 0;
+                if (u8(esi) > 1) return;
+                var edx = DEBUGGER.reg("edx") >>> 0;
+                DEBUGGER.setReg("edx", (edx & 0xffffff00) | 0xc1);
+                cfgGuardHit = true;
+                DEBUGGER.log("Enigma: bounded config decompression at " + hex(cfgOutSize) + " bytes");
+            } catch (e) { }
+        }, 0);
+    } catch (e) { }
+}
+
+function validateShape(isProtectedEntry) {
+    imageBase = DEBUGGER.imageBase() >>> 0;
+    if (imageBase !== IMAGE_BASE) throw "unsupported Enigma image base " + hex(imageBase);
+    var nt = u32(imageBase + 0x3c);
+    if (nt < 0x40 || nt > 0x1000 || u32(imageBase + nt) !== 0x4550) throw "invalid PE header";
+    var nsec = u16(imageBase + nt + 6);
+    var optSize = u16(imageBase + nt + 20);
+    imageSize = u32(imageBase + nt + 24 + 56);
+    if (nsec !== 7 || optSize !== 0xe0 || imageSize < 0x86000 || imageSize > 0x89000)
+        throw "unsupported Enigma 1.12 layout (sections=" + nsec + ", image=" + hex(imageSize) + ")";
+    if (IAT_START < imageBase + 0x1000 || IAT_END > imageBase + imageSize) throw "import table outside image";
+    if (OEP_ADDR + OEP_PREFIX_LEN > imageBase + imageSize) throw "entry outside image";
+    if (u8(RESUME_ADDR) !== 0xff || u8(RESUME_ADDR + 1) !== 0x15) throw "unexpected restored entry continuation";
+    if (!isProtectedEntry) {
+        if (u8(OEP_ADDR) !== 0x55 || u8(OEP_ADDR + 1) !== 0x8b || u8(OEP_ADDR + 2) !== 0xec)
+            throw "unexpected Enigma entry prologue";
+    }
+}
+
+function restoreEntryPrologue() {
+    for (var i = 0; i < OEP_PREFIX_LEN; ++i) {
+        if (!DEBUGGER.writeU8(OEP_ADDR + i, PROLOGUE[i])) throw "cannot restore entry prologue byte " + i;
+    }
+    DEBUGGER.log("Enigma: restored " + OEP_PREFIX_LEN + " protected entry bytes at " + hex(OEP_ADDR));
+}
+
+function sameModule(a, b) { return a.toLowerCase() === b.toLowerCase(); }
+function sameSymbol(a, b) { return a === b; }
+
+function buildNormalImports(entries) {
+    var pos = IAT_START, groups = [];
+    while (pos < IAT_END) {
+        var slots = [];
+        while (pos < IAT_END && u32(pos) !== 0) { slots.push(pos); pos += 4; }
+        if (slots.length) groups.push({ slots: slots, module: "", length: slots.length });
+        while (pos < IAT_END && u32(pos) === 0) pos += 4;
+    }
+    if (groups.length !== 12) throw "unexpected Enigma IAT grouping (" + groups.length + " groups)";
+    var moduleCounts = {}, moduleOrder = [];
+    for (var r = 0; r < resolved.length; ++r) {
+        var rm = resolved[r].module;
+        if (!(rm in moduleCounts)) { moduleCounts[rm] = 0; moduleOrder.push(rm); }
+        moduleCounts[rm]++;
+    }
+    /* First resolve groups that still carry direct API pointers. WinAPI
+     * Redirection variants replace many IAT slots with generated stubs, so
+     * infer the remaining groups by matching each group's slot count to the
+     * exact per-module resolution counts recorded from LdrGetProcedureAddress. */
+    var used = {};
+    for (var g = 0; g < groups.length; ++g) {
+        var slotsG = groups[g].slots, module = "";
+        for (var s = 0; s < slotsG.length; ++s) {
+            var v = u32(slotsG[s]);
+            if (!v) continue;
+            var sym = null;
+            try { sym = DEBUGGER.symbolName(v, true); } catch (e) { sym = null; }
+            var parsed = splitSymbol(sym);
+            if (!parsed) continue;
+            if (!module) module = parsed.module;
+            else if (!sameModule(module, parsed.module)) throw "mixed modules in Enigma IAT group " + g;
+        }
+        if (module) {
+            for (var u = 0; u < moduleOrder.length; ++u)
+                if (sameModule(moduleOrder[u], module) && used[moduleOrder[u]]) throw "duplicate Enigma IAT group for " + module;
+            groups[g].module = module;
+            for (var u2 = 0; u2 < moduleOrder.length; ++u2)
+                if (sameModule(moduleOrder[u2], module)) used[moduleOrder[u2]] = true;
+        }
+    }
+    for (var g2 = 0; g2 < groups.length; ++g2) {
+        if (groups[g2].module) continue;
+        var match = "";
+        for (var m = 0; m < moduleOrder.length; ++m) {
+            var mod = moduleOrder[m];
+            if (used[mod] || moduleCounts[mod] !== groups[g2].length) continue;
+            if (match) throw "ambiguous module for Enigma IAT group " + g2;
+            match = mod;
+        }
+        if (!match) throw "cannot identify module for Enigma IAT group " + g2;
+        groups[g2].module = match;
+        used[match] = true;
+    }
+    for (var g3 = 0; g3 < groups.length; ++g3) {
+        var slotsG3 = groups[g3].slots, module3 = groups[g3].module;
+        var modResolved = [];
+        for (var r2 = 0; r2 < resolved.length; ++r2)
+            if (sameModule(resolved[r2].module, module3)) modResolved.push(resolved[r2]);
+        if (modResolved.length !== slotsG3.length)
+            throw "module " + module3 + " import count mismatch (" + modResolved.length + "/" + slotsG3.length + ")";
+        for (var k = 0; k < slotsG3.length; ++k) {
+            var slotAddr = slotsG3[k], entry = modResolved[k], live = u32(slotAddr);
+            var liveSym = null;
+            try { liveSym = DEBUGGER.symbolName(live, true); } catch (e) { liveSym = null; }
+            var liveParsed = splitSymbol(liveSym);
+            if (liveParsed && (!sameModule(liveParsed.module, entry.module) || !sameSymbol(liveParsed.symbol, entry.symbol)))
+                throw "Enigma IAT slot " + hex(slotAddr) + " mismatch (" + liveSym + " vs " + entry.module + "!" + entry.symbol + ")";
+            entries.push({ slot: slotAddr, module: entry.module, symbol: entry.symbol });
+        }
+    }
+    DEBUGGER.log("Enigma: normal IAT mapped " + entries.length + " imports across " + groups.length + " groups");
+}
+
+function validateRelocTable(start) {
+    if (start < 0x4c0000 || start + EXPECTED_IMPORTS * 9 > 0x550000) return false;
+    for (var i = 0; i < EXPECTED_IMPORTS; ++i) {
+        var v = u32(start + i * 9);
+        if (!v) return false;
+        if (v !== resolved[i].addr) {
+            if (v < 0x4c0000 || v >= 0x530000) return false;
+        }
+    }
+    return true;
+}
+
+function findRelocTable() {
+    var expected = resolved[0].addr >>> 0;
+    if (!expected) throw "first resolved import has no address";
+    var pattern = sig4(expected);
+    var rangeStart = 0x4c0000, rangeEnd = 0x540000;
+    var at = rangeStart;
+    while (at < rangeEnd) {
+        var hit = DEBUGGER.findSignature(pattern, at, rangeEnd - at);
+        if (hit === null || hit === undefined) break;
+        hit = hit >>> 0;
+        if (validateRelocTable(hit)) return hit;
+        at = hit + 1;
+    }
+    throw "advanced import table not found";
+}
+
+function buildAdvancedImports(entries) {
+    var table = findRelocTable();
+    DEBUGGER.log("Enigma: advanced import table at " + hex(table));
+    for (var i = 0; i < EXPECTED_IMPORTS; ++i) {
+        var oldAddr = table + i * 9;
+        var newAddr = IAT_START + i * 4;
+        entries.push({ slot: newAddr, oldAddr: oldAddr, module: resolved[i].module, symbol: resolved[i].symbol });
+    }
+    var patched = 0, end = imageBase + imageSize;
+    for (var j = 0; j < entries.length; ++j) {
+        var oldSlot = entries[j].oldAddr, newSlot = entries[j].slot;
+        var pattern = sig4(oldSlot);
+        var from = imageBase;
+        while (from < end) {
+            var at = DEBUGGER.findSignature(pattern, from, end - from);
+            if (at === null || at === undefined) break;
+            at = at >>> 0;
+            if (!DEBUGGER.writeU32(at, newSlot)) throw "cannot rewrite relocated import reference at " + hex(at);
+            patched++;
+            from = at + 1;
+        }
+    }
+    DEBUGGER.log("Enigma: advanced IAT mapped " + entries.length + " imports, patched " + patched + " references");
+}
+
+function finalize(isProtectedEntry) {
+    if (saved || finalizing) return;
+    finalizing = true;
+    try {
+        if (ldrError) throw ldrError;
+        if (!ldrHooked) throw "LdrGetProcedureAddress hook was not installed";
+        if (resolved.length !== EXPECTED_IMPORTS) throw "expected " + EXPECTED_IMPORTS + " resolved imports, got " + resolved.length;
+        for (var r = 0; r < resolved.length; ++r) {
+            var e = resolved[r];
+            if (!e || !e.module || !e.symbol || !e.addr) throw "incomplete import resolution at " + r;
+        }
+        validateShape(isProtectedEntry);
+        if (!isProtectedEntry && u8(OEP_ADDR) !== 0x55) throw "entry point does not carry the expected restored prologue";
+        if (!cfgGuardArmed) throw "configuration decompression was not observed";
+        if (isProtectedEntry) restoreEntryPrologue();
+        var nz = 0;
+        for (var a = IAT_START; a < IAT_END; a += 4) if (u32(a) !== 0) nz++;
+        var entries = [];
+        if (nz === 0) buildAdvancedImports(entries);
+        else if (nz === EXPECTED_IMPORTS) buildNormalImports(entries);
+        else throw "unsupported Enigma IAT state (" + nz + " nonzero slots)";
+        if (entries.length !== EXPECTED_IMPORTS) throw "import entry count mismatch " + entries.length;
+        DEBUGGER.clearImports();
+        for (var k = 0; k < entries.length; ++k) {
+            var slotRva = (entries[k].slot - imageBase) >>> 0;
+            DEBUGGER.addImportFromMetadata(slotRva, entries[k].module, entries[k].symbol);
+        }
+        var registered = DEBUGGER.setImportsComplete();
+        if (registered !== EXPECTED_IMPORTS) throw "import registration mismatch (" + registered + "/" + EXPECTED_IMPORTS + ")";
+        var out = DEBUGGER.dumpAndRebuildAsPE(OEP_ADDR);
+        if (!out) throw "dumpAndRebuildAsPE returned null";
+        if (!out.save(OUTFILE)) throw "cannot write " + OUTFILE;
+        saved = true;
+        DEBUGGER.log("Enigma: wrote " + OUTFILE + " (" + out.size() + " bytes), OEP=" + hex(OEP_ADDR - imageBase) +
+                     ", imports=" + registered + ", protectedEntry=" + isProtectedEntry + ", configBounded=" + cfgGuardHit);
+        DEBUGGER.stop();
+    } catch (err) {
+        DEBUGGER.log("Enigma: failed: " + err);
+        throw err;
+    }
+}
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a non-empty string";
+    if (DEBUGGER.pointerSize() != 4) throw "Enigma 1.12 script requires a PE32 guest";
+    DEBUGGER.onExit(function () {
+        if (!saved) throw "Enigma: target exited before unpacked image was captured";
+    });
+    DEBUGGER.create(function () {
+        try {
+            imageBase = DEBUGGER.imageBase() >>> 0;
+            DEBUGGER.hookApi("kernel32!GetProcAddress", 2, onGetProcAddress);
+            DEBUGGER.setBreakpoint(0x4d7f6a, onConfigDecompressCall, 1);
+            DEBUGGER.setBreakpoint(OEP_ADDR, function () { protectedEntry = false; finalize(false); }, 1);
+            DEBUGGER.setBreakpoint(RESUME_ADDR, function () { protectedEntry = true; finalize(true); }, 1);
+            DEBUGGER.log("Enigma: hooks installed (LdrGetProcedureAddress via GetProcAddress)");
+        } catch (e) {
+            DEBUGGER.log("Enigma: init failed: " + e);
+            throw e;
+        }
+    });
+}

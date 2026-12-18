@@ -1,0 +1,265 @@
+// Protector: Armadillo 1.90/1.91c/2.00 (PE32) child-image unpacker.
+// The outer loader extracts a template PE with .text zeroed to X fill and a
+// decrypted .text stream from the sample overlay, creates a suspended child
+// from the template, and writes the .text section into the child with
+// WriteProcessMemory. Variants with guard-page code protection XOR each page
+// with the loader parses per-page key table before writing it (the parent
+// debugger normally decrypts pages on guard exceptions); recover those page
+// keys from the loader and undo the XOR while rebuilding the image.
+var OUTFILE = "unpacked.exe", ADD_RELOCS = true, ADD_OVERLAY = false;
+var MAIN_BASE = 0x400000, CHILD_BASE = 0x400000, SCRATCH = 0x1000000, MAX_IMAGE = 0x200000;
+var wfList = [], wpmList = [], lastEip = 0, saved = false, finalizing = false, tplInfo = null;
+var pageCrypt = null, pageCryptChecked = false;
+var LAYOUT = "", CRYPT_BASE_PTR = 0, CRYPT_PAGES_PTR = 0, CRYPT_KEYS_PTR = 0, CRYPT_FLAG_PTR = 0;
+
+function getScriptInfo() { return { name: "Armadillo (Windows)", version: "1.2.0" }; }
+function getDescription() {
+    return "Runs the Armadillo 1.90/1.91c/2.00 parent loader, captures its PE template and WriteProcessMemory payload for the child, undoes CopyMem-II page-key XOR when enabled, and rebuilds the unpacked image at OEP.";
+}
+function getDefaultOptions() { return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;'; }
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    ADD_RELOCS = DEBUGGER.getOption("ADD_RELOCS");
+    ADD_OVERLAY = DEBUGGER.getOption("ADD_OVERLAY");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a non-empty string";
+    if (typeof ADD_RELOCS != "boolean" || typeof ADD_OVERLAY != "boolean") throw "ADD_RELOCS/ADD_OVERLAY must be booleans";
+    if (DEBUGGER.pointerSize() != 4) throw "Armadillo script requires a PE32 guest";
+    DEBUGGER.onExit(function () {
+        if (saved) return;
+        try { finalize(); } catch (e) { DEBUGGER.log("Armadillo: exit without dump: " + e); }
+    });
+    DEBUGGER.create(function () {
+        /* The 1.90/1.91c/2.00 loader uses the four-section VC6 packed layout
+         * (SizeOfImage 0x1c000/0x1f000). Armadillo 1.84 (0x18000) and the
+         * later multi-section 2.52+ tail layouts are not handled here; fail
+         * closed before executing an unsupported loader. */
+        var nt = DEBUGGER.readU32(MAIN_BASE + 0x3c) >>> 0;
+        var nsec = nt && nt < 0x1000 ? (DEBUGGER.readU32(MAIN_BASE + nt + 6) & 0xffff) : 0;
+        var optSize = nt && nt < 0x1000 ? (DEBUGGER.readU32(MAIN_BASE + nt + 20) & 0xffff) : 0;
+        var imageSize = nt && nt < 0x1000 ? (DEBUGGER.readU32(MAIN_BASE + nt + 24 + 56) >>> 0) : 0;
+        if (nsec !== 4 || imageSize < 0x1c000 || imageSize > 0x30000)
+            throw "unsupported Armadillo layout (expected 1.90/1.91c/2.00)";
+        var textSec = nt + 24 + optSize;
+        var textVs = DEBUGGER.readU32(MAIN_BASE + textSec + 8) >>> 0;
+        if (imageSize === 0x1f000) {
+            LAYOUT = "2.00";
+            CRYPT_BASE_PTR = 0x415140; CRYPT_PAGES_PTR = 0x415148;
+            CRYPT_KEYS_PTR = 0x415154; CRYPT_FLAG_PTR = 0x41539e;
+        } else if (textVs >= 0xd400) {
+            LAYOUT = "1.91c";
+            CRYPT_BASE_PTR = 0x412110; CRYPT_PAGES_PTR = 0x412118;
+            CRYPT_KEYS_PTR = 0x412128; CRYPT_FLAG_PTR = 0x41236e;
+        } else {
+            LAYOUT = "1.90";
+            CRYPT_BASE_PTR = 0x412110; CRYPT_PAGES_PTR = 0x412118;
+            CRYPT_KEYS_PTR = 0x412124; CRYPT_FLAG_PTR = 0x41236e;
+        }
+        DEBUGGER.log("Armadillo: " + LAYOUT + " packed layout (text=" + hex(textVs) + ")");
+        DEBUGGER.setApiBreakpoint("kernel32.dll!WriteFile", onWriteFile, 0);
+        DEBUGGER.setApiBreakpoint("kernel32.dll!WriteProcessMemory", onWpm, 0);
+        DEBUGGER.setApiBreakpoint("kernel32.dll!SetThreadContext", onSetCtx, 0);
+        DEBUGGER.setApiBreakpoint("kernel32.dll!CreateProcessA", function () { DEBUGGER.log("Armadillo: child process start"); }, 0);
+        DEBUGGER.setApiBreakpoint("kernel32.dll!UnhandledExceptionFilter", function () {
+            var sp = DEBUGGER.reg("esp");
+            try {
+                var ptrs = DEBUGGER.readU32(sp + 4) >>> 0;
+                var rec = ptrs ? DEBUGGER.readU32(ptrs) >>> 0 : 0;
+                var ctx = ptrs ? DEBUGGER.readU32(ptrs + 4) >>> 0 : 0;
+                var code = rec ? DEBUGGER.readU32(rec) >>> 0 : 0;
+                var eip = ctx ? DEBUGGER.readU32(ctx + 0xb8) >>> 0 : 0;
+                DEBUGGER.log("Armadillo: UEF code=" + hex(code) + " eip=" + hex(eip));
+            } catch (e) { DEBUGGER.log("Armadillo: UEF read failed: " + e); }
+        }, 0);
+        DEBUGGER.log("Armadillo: hooks installed");
+    });
+}
+
+function arg(i) { var sp = DEBUGGER.reg("esp"); return DEBUGGER.readU32(sp + 4 * (i + 1)) >>> 0; }
+
+function onWriteFile() {
+    var h = arg(0), buf = arg(1), size = arg(2);
+    if (!buf || !size || size > 0x100000) return;
+    try {
+        var d = DEBUGGER.read(buf, size);
+        if (d) wfList.push({ h: h, size: size, data: d });
+    } catch (e) { DEBUGGER.log("Armadillo: WriteFile read failed: " + e); }
+}
+
+function capturePageCrypt() {
+    try {
+        if (DEBUGGER.readU8(CRYPT_FLAG_PTR) === 0) return null;
+        var base = DEBUGGER.readU32(CRYPT_BASE_PTR) >>> 0;
+        var pages = DEBUGGER.readU32(CRYPT_PAGES_PTR) >>> 0;
+        var keysPtr = DEBUGGER.readU32(CRYPT_KEYS_PTR) >>> 0;
+        if (!base || !pages || pages > 4096 || !keysPtr) return null;
+        var keys = [];
+        for (var i = 0; i < pages; ++i) keys.push(DEBUGGER.readU32(keysPtr + i * 4) >>> 0);
+        DEBUGGER.log("Armadillo: " + LAYOUT + " guard-page page keys base=" + hex(base) + " pages=" + pages);
+        return { base: base, pages: pages, keys: keys };
+    } catch (e) { DEBUGGER.log("Armadillo: guard-page key read failed: " + e); return null; }
+}
+
+function onWpm() {
+    var h = arg(0), dst = arg(1), buf = arg(2), size = arg(3);
+    if (!buf || !size || size > 0x400000) return;
+    try {
+        var d = DEBUGGER.read(buf, size);
+        if (!d) return;
+        if (!pageCryptChecked) {
+            pageCryptChecked = true;
+            pageCrypt = capturePageCrypt();
+        }
+        var trap = false;
+        try { trap = (size === 2 && d.read(0, 2) === 0xfeeb); } catch (e) { trap = false; }
+        var crypt = null;
+        if (!trap && pageCrypt && dst >= pageCrypt.base && ((dst - pageCrypt.base) + size) <= pageCrypt.pages * 0x1000)
+            crypt = pageCrypt;
+        wpmList.push({ dst: dst, size: size, data: d, crypt: crypt, skip: trap });
+        DEBUGGER.log("Armadillo: child write dst=" + hex(dst) + " size=" + hex(size) + (trap ? " [EB FE trap skip]" : crypt ? " [page-key XOR]" : ""));
+        parseTemplate();
+    } catch (e) { DEBUGGER.log("Armadillo: WriteProcessMemory read failed: " + e); }
+}
+
+function onSetCtx() {
+    var ctx = arg(1);
+    if (!ctx) return;
+    try {
+        lastEip = DEBUGGER.readU32(ctx + 0xb8) >>> 0;
+        DEBUGGER.log("Armadillo: SetThreadContext eip=" + hex(lastEip));
+    } catch (e) { DEBUGGER.log("Armadillo: SetThreadContext read failed: " + e); }
+}
+
+function parseTemplate() {
+    if (tplInfo) return tplInfo;
+    var first = null, firstIdx = -1;
+    for (var i = 0; i < wfList.length; ++i) {
+        var e = wfList[i];
+        if (e.size < 0x100) continue;
+        try {
+            var d = e.data;
+            if (d.read(0, 2) !== 0x5a4d) continue;
+            var nt = d.read(0x3c, 4) >>> 0;
+            if (nt < 0x40 || nt > 0x300) continue;
+            if (d.read(nt, 4) !== 0x4550) continue;
+            var opt = nt + 24;
+            if (d.read(opt, 2) !== 0x10b) continue;
+            if ((d.read(opt + 28, 4) >>> 0) !== CHILD_BASE) continue;
+            first = e; firstIdx = i; break;
+        } catch (ex) { }
+    }
+    if (!first) return null;
+    var d0 = first.data, nt0 = d0.read(0x3c, 4) >>> 0, opt0 = nt0 + 24;
+    var nsec = d0.read(nt0 + 6, 2), osz = d0.read(nt0 + 20, 2);
+    var sizeImage = d0.read(opt0 + 56, 4) >>> 0, sizeHeaders = d0.read(opt0 + 60, 4) >>> 0, ep = d0.read(opt0 + 16, 4) >>> 0;
+    if (nsec < 1 || nsec > 96 || sizeImage < 0x1000 || sizeImage > MAX_IMAGE || sizeHeaders < 0x200 || sizeHeaders > sizeImage) return null;
+    var table = nt0 + 24 + osz, secs = [], fileEnd = sizeHeaders;
+    for (var k = 0; k < nsec; ++k) {
+        var p = table + k * 40;
+        var vs = d0.read(p + 8, 4) >>> 0, rva = d0.read(p + 12, 4) >>> 0, rs = d0.read(p + 16, 4) >>> 0, rp = d0.read(p + 20, 4) >>> 0;
+        if (rva >= sizeImage || (rs && rp + rs > 0x100000)) return null;
+        secs.push({ vsize: vs, rva: rva, rawsize: rs, rawptr: rp });
+        if (rp + rs > fileEnd) fileEnd = rp + rs;
+    }
+    if (fileEnd > 0x100000) return null;
+    var chunks = [], total = 0, h = first.h;
+    for (var j = firstIdx; j < wfList.length && total < fileEnd; ++j) {
+        var w = wfList[j];
+        if (w.h !== h) continue;
+        var take = Math.min(w.size, fileEnd - total);
+        if (take <= 0) break;
+        chunks.push({ size: take, data: w.data });
+        total += take;
+    }
+    if (total < fileEnd) return null;
+    tplInfo = { sizeImage: sizeImage, sizeHeaders: sizeHeaders, ep: ep, secs: secs, fileEnd: fileEnd, chunks: chunks };
+    DEBUGGER.log("Armadillo: template image=" + hex(sizeImage) + " ep=" + hex(ep) + " file=" + hex(fileEnd) + " chunks=" + chunks.length);
+    return tplInfo;
+}
+
+function tplU8(off) {
+    for (var i = 0; i < tplInfo.chunks.length; ++i) {
+        var c = tplInfo.chunks[i];
+        if (off < c.size) return c.data.read(off, 1);
+        off -= c.size;
+    }
+    return 0;
+}
+function tplU32(off) {
+    for (var i = 0; i < tplInfo.chunks.length; ++i) {
+        var c = tplInfo.chunks[i];
+        if (off + 4 <= c.size) return c.data.read(off, 4) >>> 0;
+        if (off < c.size) {
+            return (tplU8(off) | (tplU8(off + 1) << 8) | (tplU8(off + 2) << 16) | (tplU8(off + 3) << 24)) >>> 0;
+        }
+        off -= c.size;
+    }
+    return 0;
+}
+
+function finalize() {
+    if (saved || finalizing) return;
+    finalizing = true;
+    try {
+        var tpl = parseTemplate();
+        if (!tpl) throw "template PE was not captured";
+        if (!wpmList.length) throw "no child WriteProcessMemory writes captured";
+        var imageSize = tpl.sizeImage, total = 0, applied = 0;
+        if (!DEBUGGER.writeU32(SCRATCH, 0x00905a4d)) throw "scratch region is not writable";
+        for (var z = 0; z < imageSize; z += 4) DEBUGGER.writeU32(SCRATCH + z, 0);
+        var hl = Math.min(tpl.sizeHeaders, imageSize), o = 0;
+        for (; o + 4 <= hl; o += 4) DEBUGGER.writeU32(SCRATCH + o, tplU32(o));
+        for (; o < hl; ++o) DEBUGGER.writeU8(SCRATCH + o, tplU8(o));
+        for (var s = 0; s < tpl.secs.length; ++s) {
+            var sec = tpl.secs[s], len = Math.min(sec.rawsize, imageSize - sec.rva), src = sec.rawptr;
+            o = 0;
+            while (o < len && ((src + o) & 3) !== 0) { DEBUGGER.writeU8(SCRATCH + sec.rva + o, tplU8(src + o)); ++o; }
+            for (; o + 4 <= len; o += 4) DEBUGGER.writeU32(SCRATCH + sec.rva + o, tplU32(src + o));
+            for (; o < len; ++o) DEBUGGER.writeU8(SCRATCH + sec.rva + o, tplU8(src + o));
+        }
+        for (var w = 0; w < wpmList.length; ++w) {
+            var wr = wpmList[w];
+            /* Skip only the loader's 2-byte EB FE trap writes. The companion
+             * 2-byte restore writes are real application bytes (needed when a
+             * template-EP trap overlapped live code); for guard-page variants
+             * those restored bytes are still page-XOR encrypted and are
+             * decrypted below with the same key table. */
+            if (wr.skip) continue;
+            if (wr.dst < CHILD_BASE) continue;
+            var off = wr.dst - CHILD_BASE;
+            if (off >= imageSize) continue;
+            var wl = Math.min(wr.size, imageSize - off);
+            if (wl <= 0) continue;
+            var d = wr.data, j = 0;
+            for (; j + 4 <= wl; j += 4) {
+                var v = d.read(j, 4) >>> 0;
+                if (wr.crypt) {
+                    var page = ((wr.dst - wr.crypt.base) + j) >>> 12;
+                    v = (v ^ wr.crypt.keys[page]) >>> 0;
+                }
+                DEBUGGER.writeU32(SCRATCH + off + j, v);
+            }
+            for (; j < wl; ++j) {
+                var b = d.read(j, 1);
+                if (wr.crypt) {
+                    var absOff = (wr.dst - wr.crypt.base) + j;
+                    var keyByte = (wr.crypt.keys[absOff >>> 12] >>> ((absOff & 3) * 8)) & 0xff;
+                    b = (b ^ keyByte) & 0xff;
+                }
+                DEBUGGER.writeU8(SCRATCH + off + j, b);
+            }
+            ++applied; total += wl;
+        }
+        var oep = lastEip;
+        if (!(oep >= CHILD_BASE && oep < CHILD_BASE + imageSize)) oep = CHILD_BASE + tpl.ep;
+        var out = DEBUGGER.dumpAndRebuildAsPE(SCRATCH + (oep - CHILD_BASE), SCRATCH, CHILD_BASE);
+        if (!out || !out.save(OUTFILE)) throw "cannot rebuild/save PE";
+        saved = true;
+        finalizing = false;
+        DEBUGGER.log("Armadillo: wrote " + OUTFILE + " (" + out.size() + " bytes), OEP=" + hex(oep) + " writes=" + applied + " bytes=" + total + " image=" + hex(imageSize));
+        DEBUGGER.stop();
+    } catch (e) {
+        finalizing = false;
+        throw e;
+    }
+}

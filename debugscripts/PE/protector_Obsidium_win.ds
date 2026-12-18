@@ -1,0 +1,582 @@
+// Author: hors <horsicq@gmail.com>
+/* Obsidium 1.4.x (PE32) unpacker.
+ *
+ * Runs the Obsidium loader until execution reaches written application pages
+ * outside the packed loader section, skipping its transient image stubs, then
+ * recovers the protected import inventory from the runtime metadata and
+ * rebuilds the restored application image.
+ *
+ * At the application entry the live IAT consists of Obsidium runtime thunks
+ * with per-build encodings: two 16-bit register immediates encode the function
+ * and record indices after XOR with keys read from the dispatcher, and the
+ * metadata flags are 16-bit rotated by a per-build count.  Import names use
+ * the custom CRC32 table embedded next to the standard table in the loader
+ * section (the polynomial is recovered from the table at runtime); wrapper
+ * imports resolve through the context wrapper table, and the self-modifying
+ * special stub is mapped through the adjacent metadata entry (`lstrlenA`,
+ * along with GetVersion, GetCurrentProcessId, GetCommandLineA, VirtualQuery,
+ * FreeResource and ExitProcess).
+ *
+ * With "Remove bytes at OEP" enabled the loader transfers control after the
+ * removed entry prologue.  The script recognizes the post-prologue register
+ * frame relative to the process-entry registers saved at the packed entry and
+ * restores the standard Delphi frame prologue (`push ebp; mov ebp,esp;
+ * add esp,-N; push ebx; mov eax,imm32`) at the original entry address before
+ * dumping; other removed-prologue shapes are left untouched.
+ *
+ * Options:
+ *   OUTFILE   output dump (default unpacked.exe)
+ */
+var OUTFILE = "unpacked.exe";
+var imageBase = 0, imageSize = 0, entrySec = -1, sections = [], saved = false;
+var crcCustomTable = null, crcStdTable = null;
+var moduleCache = {};
+var entryRegs = null;
+
+function getScriptInfo() { return { name: "Obsidium Protector (Windows PE32)", version: "1.0.0" }; }
+function getDescription() { return "Runs the Obsidium loader to the restored application, recovers its protected imports, and rebuilds the PE."; }
+function getDefaultOptions() { return 'OUTFILE="unpacked.exe";'; }
+function need(c, m) { if (!c) throw "Obsidium: " + m; }
+function u8(a) { return DEBUGGER.readU8(a) & 0xff; }
+function u16(a) { return DEBUGGER.readU16(a) & 0xffff; }
+function u32(a) { return DEBUGGER.readU32(a) >>> 0; }
+function i32(v) { v = v >>> 0; return v >= 0x80000000 ? v - 0x100000000 : v; }
+function readCString(addr, maxLength) {
+    var text = "";
+    try {
+        for (var i = 0; i < maxLength; ++i) {
+            var c = u8(addr + i);
+            if (c === 0) return text;
+            if (c < 0x20 || c > 0x7e) return null;
+            text += String.fromCharCode(c);
+        }
+    } catch (e) { return null; }
+    return null;
+}
+function sectionAt(rva) {
+    for (var i = 0; i < sections.length; ++i)
+        if (rva >= sections[i].va && rva < sections[i].va + Math.max(sections[i].vs, sections[i].rawSize)) return i;
+    return -1;
+}
+function makeCrcTable(poly) {
+    var table = [];
+    for (var i = 0; i < 256; ++i) {
+        var c = i;
+        for (var k = 0; k < 8; ++k) c = (c & 1) ? ((c >>> 1) ^ poly) : (c >>> 1);
+        table.push(c >>> 0);
+    }
+    return table;
+}
+function initCrcTables() {
+    if (crcStdTable !== null) return;
+    crcStdTable = makeCrcTable(0xedb88320);
+}
+function crcString(text, table) {
+    var c = 0xffffffff;
+    for (var i = 0; i < text.length; ++i) {
+        var ch = text.charCodeAt(i) & 0xff;
+        c = ((c >>> 8) ^ table[(c ^ ch) & 0xff]) >>> 0;
+    }
+    return (~c) >>> 0;
+}
+function getModuleInfo(mbase) {
+    if (moduleCache.hasOwnProperty(mbase)) return moduleCache[mbase];
+    var info = null;
+    try {
+        if (u16(mbase) === 0x5a4d) {
+            var nt = u32(mbase + 0x3c);
+            if (nt >= 0x40 && nt < 0x1000 && u32(mbase + nt) === 0x4550) {
+                var opt = nt + 24;
+                if (u16(mbase + opt) === 0x10b) {
+                    var expRva = u32(mbase + opt + 96);
+                    if (expRva >= 0x1000 && expRva < 0x1000000) {
+                        var ed = mbase + expRva;
+                        var dll = readCString(mbase + u32(ed + 12), 64);
+                        var nNames = u32(ed + 24);
+                        if (dll !== null && nNames > 0 && nNames < 4096) {
+                            var funcs = mbase + u32(ed + 28);
+                            var names = mbase + u32(ed + 32);
+                            var ords = mbase + u32(ed + 36);
+                            var byHash = {}, byRva = {};
+                            for (var i = 0; i < nNames; ++i) {
+                                var nameRva = u32(names + i * 4);
+                                var sym = readCString(mbase + nameRva, 200);
+                                if (sym === null) continue;
+                                var ordinalIndex = u16(ords + i * 2);
+                                var funcRva = u32(funcs + ordinalIndex * 4);
+                                byHash[crcString(sym, crcCustomTable)] = sym;
+                                byRva[funcRva] = sym;
+                            }
+                            info = { base: mbase, dll: dll.toLowerCase(), byHash: byHash, byRva: byRva };
+                        }
+                    }
+                }
+            }
+        }
+    } catch (e) { info = null; }
+    moduleCache[mbase] = info;
+    return info;
+}
+function parseThunk(addr) {
+    var p = addr, s1 = -1, s2 = -1, imm = -1;
+    try {
+        for (var step = 0; step < 32; ++step) {
+            var op = u8(p);
+            if (op === 0xeb) {
+                var r = u8(p + 1); if (r >= 0x80) r -= 0x100;
+                p = (p + 2 + r) >>> 0; continue;
+            }
+            if (op === 0x60 || op === 0x9c) { p = (p + 1) >>> 0; continue; }
+            if (op === 0xb8) { imm = u32(p + 1); p = (p + 5) >>> 0; continue; }
+            if (op === 0x66) {
+                var r16 = u8(p + 1);
+                if (r16 >= 0xb8 && r16 <= 0xbf) {
+                    var val = u16(p + 2);
+                    if (s1 < 0) s1 = val; else if (s2 < 0) s2 = val;
+                    p = (p + 4) >>> 0; continue;
+                }
+            }
+            if (op === 0xe9) {
+                var target = (p + 5 + i32(u32(p + 1))) >>> 0;
+                if (s1 >= 0 && s2 >= 0) return { kind: 0, target: target, s1: s1, s2: s2 };
+                if (imm >= 0) return { kind: 1, target: target, imm: imm };
+                return { kind: 2, target: target };
+            }
+            return null;
+        }
+    } catch (e) { return null; }
+    return null;
+}
+function findIatRuns() {
+    var runs = [];
+    var lower = imageBase + imageSize;
+    var upper = imageBase + 0x8000000;
+    for (var si = 0; si < sections.length; ++si) {
+        if (si === entrySec) continue;
+        var s = sections[si];
+        var start = (imageBase + s.va + 3) & ~3;
+        var end = imageBase + Math.min(s.va + Math.max(s.vs, s.rawSize), imageSize) - 4;
+        var addr = start;
+        while (addr <= end) {
+            var v = u32(addr);
+            if (v > lower && v < upper) {
+                var first = false;
+                try { var op = u8(v); first = (op === 0x60 || op === 0x9c || op === 0xeb || op === 0xb8); } catch (e) { first = false; }
+                if (first && parseThunk(v) !== null) {
+                    var runStart = addr;
+                    var items = [], j = addr;
+                    while (j <= end) {
+                        var tv = u32(j);
+                        if (tv <= lower || tv >= upper) break;
+                        var ti = parseThunk(tv);
+                        if (ti === null) break;
+                        items.push({ slotRva: (j - imageBase) >>> 0, thunk: tv, info: ti });
+                        j += 4;
+                    }
+                    if (items.length >= 2) runs.push({ start: runStart, items: items });
+                    addr = j;
+                    continue;
+                }
+            }
+            addr += 4;
+        }
+    }
+    runs.sort(function (a, b) { return a.start - b.start; });
+    return runs;
+}
+function analyzeDispatcher(D, items) {
+    var callPos = -1;
+    for (var i = 0; i < 0x40; ++i) {
+        if (u8(D + i) === 0xe8 && u32(D + i + 1) === 0 && u8(D + i + 5) === 0x5d) { callPos = i; break; }
+    }
+    if (callPos < 0) return null;
+    var ebpBase = (D + callPos + 5) >>> 0;
+    var subPos = -1;
+    for (var p = callPos + 6; p < callPos + 0x60; ++p) {
+        if (u8(D + p) === 0x81 && u8(D + p + 1) === 0xed) { subPos = p; break; }
+    }
+    if (subPos < 0) return null;
+    var ebpSub = (ebpBase - u32(D + subPos + 2)) >>> 0;
+    var cands = [], dxCands = [], axCands = [], rotCands = [];
+    for (var q = -0x3000; q < 0x3000; ++q) {
+        try {
+            if (u8(D + q) === 0x8b && u8(D + q + 1) === 0x9d) {
+                var addr = (ebpSub + u32(D + q + 2)) >>> 0;
+                var ctx = u32(addr);
+                if (ctx >= 0x10000) {
+                    var table = u32(ctx + 0x48), count = u32(table);
+                    if (table >= 0x10000 && count >= 1 && count <= 64) {
+                        var records = [], ok = true;
+                        for (var k = 0; k < count; ++k) {
+                            var rec = (table + 0x0c + k * 24) >>> 0;
+                            var b = u32(rec), marker = u32(rec + 4), f = u32(rec + 0x14);
+                            if (!b || !marker || !f) { ok = false; break; }
+                            records.push({ base: b, ftOffset: f });
+                        }
+                        if (ok) {
+                            var dup = false;
+                            for (var ci0 = 0; ci0 < cands.length; ++ci0) if (cands[ci0].ctx === ctx) dup = true;
+                            if (!dup) cands.push({ ctx: ctx, table: table, recordCount: count, records: records });
+                        }
+                    }
+                }
+            }
+            if (u8(D + q) === 0x66 && u8(D + q + 1) === 0x33 && u8(D + q + 2) === 0x95)
+                dxCands.push(u16((ebpSub + u32(D + q + 3)) >>> 0));
+            if (u8(D + q) === 0x66 && u8(D + q + 1) === 0x33 && u8(D + q + 2) === 0x85)
+                axCands.push(u16((ebpSub + u32(D + q + 3)) >>> 0));
+            if (u8(D + q) === 0x8a && u8(D + q + 1) === 0x8d) {
+                var raddr = (ebpSub + u32(D + q + 2)) >>> 0;
+                rotCands.push(u8(raddr) & 15);
+            }
+        } catch (e) { }
+    }
+    if (!cands.length || !dxCands.length || !axCands.length || !rotCands.length) return null;
+    var best = null, bestScore = -1;
+    for (var ci = 0; ci < cands.length; ++ci) {
+        for (var di = 0; di < dxCands.length; ++di) {
+            for (var ai = 0; ai < axCands.length; ++ai) {
+                for (var ri = 0; ri < rotCands.length; ++ri) {
+                    for (var swap = 0; swap < 2; ++swap) {
+                        var c = cands[ci], score = 0;
+                        for (var ti = 0; ti < items.length; ++ti) {
+                            var th = items[ti].info;
+                            if (th.kind !== 0) continue;
+                            var rawDi = swap ? th.s1 : th.s2;
+                            var rawFi = swap ? th.s2 : th.s1;
+                            var recIdx = (rawDi ^ dxCands[di]) & 0xffff;
+                            if (recIdx >= c.recordCount) continue;
+                            var fi = (rawFi ^ axCands[ai]) & 0xffff;
+                            var ft = (c.table + c.records[recIdx].ftOffset) >>> 0;
+                            var low = 0;
+                            try { low = ror16(u32(ft + fi * 8), rotCands[ri]); } catch (e3) { continue; }
+                            if (low === 0x2 || low === 0x80 || low === 0x8 || low === 0x40) score++;
+                        }
+                        if (score > bestScore) {
+                            bestScore = score;
+                            best = { ctx: c.ctx, table: c.table, recordCount: c.recordCount, records: c.records,
+                                     keyDx: dxCands[di], keyAx: axCands[ai], rot: rotCands[ri], swap: swap };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (best === null || bestScore < Math.floor(items.length * 0.5)) return null;
+    return best;
+}
+function thunkFi(info, meta) {
+    return ((meta.swap ? info.s2 : info.s1) ^ meta.keyAx) & 0xffff;
+}
+function thunkDi(info, meta) {
+    return ((meta.swap ? info.s1 : info.s2) ^ meta.keyDx) & 0xffff;
+}
+function ror16(value, count) {
+    value &= 0xffff;
+    count &= 15;
+    if (count === 0) return value;
+    return ((value >>> count) | (value << (16 - count))) & 0xffff;
+}
+function crcByteForPoly(value, poly) {
+    var c = value & 0xff;
+    for (var k = 0; k < 8; ++k) c = (c & 1) ? ((c >>> 1) ^ poly) : (c >>> 1);
+    return c >>> 0;
+}
+function discoverCrcPolys() {
+    var found = [], es = sections[entrySec];
+    var start = imageBase + es.va;
+    var end = start + Math.max(es.vs, es.rawSize);
+    for (var addr = start; addr + 0x400 <= end; ++addr) {
+        try {
+            if (u32(addr) !== 0) continue;
+            var poly = u32(addr + 0x200);
+            if (poly === 0 || poly === 0xffffffff) continue;
+            var ok = true;
+            for (var j = 1; j < 8; ++j) {
+                if (u32(addr + j * 4) !== crcByteForPoly(j, poly)) { ok = false; break; }
+            }
+            if (!ok) continue;
+            var table = makeCrcTable(poly);
+            for (var i = 0; i < 256; ++i) {
+                if (u32(addr + i * 4) !== table[i]) { ok = false; break; }
+            }
+            if (!ok) continue;
+            var dup = false;
+            for (var x = 0; x < found.length; ++x) if (found[x] === poly) dup = true;
+            if (!dup) found.push(poly);
+        } catch (e) { }
+    }
+    return found;
+}
+var wrapSlots = [0x210, 0x214, 0x21c, 0x218, 0x220, 0x22c, 0x230, 0x238, 0x23c, 0x234, 0x240, 0x244, 0x248, 0x24c,
+                 0x250, 0x254, 0x258, 0x25c, 0x260, 0x264, 0x228, 0x224, 0x268, 0x270, 0x26c, 0x274, 0x278, 0x27c, 0x280, 0x284, 0x20c];
+function resolveWrapperApi(ctx, index, moduleBase) {
+    if (!(index >= 0 && index < wrapSlots.length)) return null;
+    var minfo = getModuleInfo(moduleBase);
+    if (!minfo) return null;
+    var wrapper = u32(ctx + wrapSlots[index]);
+    if (!wrapper) return null;
+    var callPos = -1;
+    for (var i = 0; i < 0x30; ++i) {
+        if (u8(wrapper + i) === 0xe8 && u32(wrapper + i + 1) === 0) { callPos = i; break; }
+    }
+    if (callPos < 0) return null;
+    var baseAfterCall = (wrapper + callPos + 5) >>> 0;
+    var disp = -1;
+    for (var j = callPos + 5; j < callPos + 0x100; ++j) {
+        if (u8(wrapper + j) === 0xff && u8(wrapper + j + 1) === 0xb6) { disp = u32(wrapper + j + 2); break; }
+    }
+    if (disp < 0) return null;
+    var apiPtr = u32((baseAfterCall + disp) >>> 0);
+    var rva = (apiPtr - moduleBase) >>> 0;
+    if (apiPtr < moduleBase || rva >= 0x1000000) return null;
+    return minfo.byRva[rva] || null;
+}
+function recoverImports() {
+    var runs = findIatRuns();
+    need(runs.length > 0, "cannot locate the restored import thunk table");
+    var mainRun = runs[0], ri;
+    for (ri = 1; ri < runs.length; ++ri) if (runs[ri].items.length > mainRun.items.length) mainRun = runs[ri];
+    need(mainRun.items.length >= 32, "cannot locate the restored import thunk table");
+    var dispatcher = -1;
+    for (var i = 0; i < mainRun.items.length; ++i)
+        if (mainRun.items[i].info.kind === 0) { dispatcher = mainRun.items[i].info.target; break; }
+    need(dispatcher >= 0, "cannot locate the Obsidium import dispatcher");
+    var meta = analyzeDispatcher(dispatcher, mainRun.items);
+    need(meta !== null, "unsupported Obsidium import dispatcher layout");
+    DEBUGGER.log("Obsidium: dispatcher=" + hex(dispatcher) + " ctx=" + hex(meta.ctx) + " records=" + meta.recordCount + " rot=" + meta.rot + " orient=" + meta.swap);
+
+    var polys = discoverCrcPolys();
+    need(polys.length > 0, "cannot locate the Obsidium import hash table");
+    var chosenPoly = polys[0];
+    for (i = 0; i < polys.length; ++i) if (polys[i] !== 0xedb88320) { chosenPoly = polys[i]; break; }
+    crcCustomTable = makeCrcTable(chosenPoly);
+    moduleCache = {};
+    DEBUGGER.log("Obsidium: import-hash poly=" + hex(chosenPoly) + " tables=" + polys.length);
+
+    var acceptedRuns = [];
+    for (ri = 0; ri < runs.length; ++ri) {
+        var run = runs[ri], validStd = 0;
+        for (i = 0; i < run.items.length; ++i) {
+            var ri2 = run.items[i].info;
+            if (ri2.kind !== 0) continue;
+            var rdi = thunkDi(ri2, meta), rfi = thunkFi(ri2, meta);
+            if (rdi >= meta.recordCount) continue;
+            try {
+                var rrec = meta.records[rdi];
+                var rft = meta.table + rrec.ftOffset;
+                var rlow = ror16(u32(rft + rfi * 8), meta.rot);
+                if (rlow === 0x2 || rlow === 0x80 || rlow === 8 || rlow === 0x40) validStd++;
+            } catch (e0) { }
+        }
+        if (run.items.length >= 4 && validStd >= 2) acceptedRuns.push(run);
+    }
+    need(acceptedRuns.length > 0, "no validated Obsidium import slot runs");
+    var slotItems = [];
+    for (ri = 0; ri < acceptedRuns.length; ++ri)
+        for (i = 0; i < acceptedRuns[ri].items.length; ++i) slotItems.push(acceptedRuns[ri].items[i]);
+    DEBUGGER.log("Obsidium: import runs=" + acceptedRuns.length + " total-slots=" + slotItems.length +
+                 " first-rva=" + hex(slotItems[0].slotRva) + " main-rva=" + hex((mainRun.start - imageBase) >>> 0));
+
+    var specialNames = { 0: "GetVersion", 2: "GetCurrentProcessId", 3: "GetCommandLineA", 4: "lstrlenA" };
+    var resolved = [], unresolved = 0, sentinels = 0;
+    var item, th;
+    for (i = 0; i < slotItems.length; ++i) {
+        item = slotItems[i]; th = item.info;
+        if (th.kind === 1) continue;
+        if (th.kind !== 0) { unresolved++; continue; }
+        var fi = thunkFi(th, meta);
+        var di = thunkDi(th, meta);
+        if (di >= meta.recordCount) { sentinels++; continue; }
+        var rec = meta.records[di];
+        var minfo = getModuleInfo(rec.base);
+        if (!minfo) { unresolved++; continue; }
+        var ft = meta.table + rec.ftOffset;
+        var d0 = u32(ft + fi * 8);
+        var d1 = u32(ft + fi * 8 + 4);
+        var low = ror16(d0, meta.rot);
+        var name = null;
+        if (low === 0x2) {
+            name = minfo.byHash[d1];
+        } else if (low === 0x80) {
+            name = resolveWrapperApi(meta.ctx, d1, rec.base);
+        } else if (low === 0x40) {
+            if (d1 === 0) name = "VirtualQuery";
+            else if (d1 === 2) name = "FreeResource";
+            else if (d1 === 3) name = "ExitProcess";
+        } else if (low === 0x8) {
+            name = specialNames[d1];
+        }
+        if (name === null || name === undefined) {
+            unresolved++;
+            DEBUGGER.log("Obsidium: unresolved import slot rva=" + hex(item.slotRva) + " di=" + di + " fi=" + fi + " low=" + hex(low) + " d1=" + hex(d1));
+            continue;
+        }
+        resolved.push({ slotRva: item.slotRva, dll: minfo.dll, name: name, di: di, fi: fi, kind: "std" });
+    }
+    // Self-modifying special stubs (low 0x4000) are not parseable thunks and
+    // split the slot array into runs.  A single missing slot between two runs
+    // of the same record whose function indices jump by two is the removed
+    // const/special slot.
+    var gapSpecials = 0;
+    for (i = 0; i + 1 < slotItems.length; ++i) {
+        var sa = slotItems[i], sb = slotItems[i + 1];
+        if (sa.info.kind !== 0 || sb.info.kind !== 0) continue;
+        if (sb.slotRva - sa.slotRva !== 8) continue;
+        var gdi = thunkDi(sa.info, meta);
+        if (thunkDi(sb.info, meta) !== gdi || gdi >= meta.recordCount) continue;
+        var gfa = thunkFi(sa.info, meta), gfb = thunkFi(sb.info, meta);
+        if (gfb !== gfa + 2) continue;
+        var gfi = gfa + 1;
+        var grec = meta.records[gdi];
+        var gminfo = getModuleInfo(grec.base);
+        if (!gminfo) continue;
+        var gft = meta.table + grec.ftOffset;
+        var ge0 = u32(gft + gfi * 8);
+        var ge1 = u32(gft + gfi * 8 + 4);
+        var gname = (ror16(ge0, meta.rot) === 0x8) ? specialNames[ge1] : null;
+        if (gname) {
+            resolved.push({ slotRva: (sa.slotRva + 4) >>> 0, dll: gminfo.dll, name: gname, di: gdi, fi: gfi, kind: "special" });
+            gapSpecials++;
+        } else {
+            unresolved++;
+        }
+    }
+    // const stubs: infer missing table index between adjacent std slots of the same record
+    for (i = 0; i < slotItems.length; ++i) {
+        item = slotItems[i];
+        if (item.info.kind !== 1) continue;
+        var pred = null, succ = null, j;
+        for (j = i - 1; j >= 0; --j) { if (slotItems[j].info.kind === 0) { if (thunkDi(slotItems[j].info, meta) < meta.recordCount) { pred = j; break; } } }
+        for (j = i + 1; j < slotItems.length; ++j) { if (slotItems[j].info.kind === 0) { if (thunkDi(slotItems[j].info, meta) < meta.recordCount) { succ = j; break; } } }
+        if (pred === null || succ === null) { unresolved++; continue; }
+        var pdi = thunkDi(slotItems[pred].info, meta);
+        var sdi = thunkDi(slotItems[succ].info, meta);
+        var pfi = thunkFi(slotItems[pred].info, meta);
+        var sfi = thunkFi(slotItems[succ].info, meta);
+        if (pdi !== sdi || sfi <= pfi + 1) { unresolved++; continue; }
+        var mfi = pfi + 1;
+        var r2 = meta.records[pdi];
+        var m2 = getModuleInfo(r2.base);
+        if (!m2) { unresolved++; continue; }
+        var ft2 = meta.table + r2.ftOffset;
+        var e0 = u32(ft2 + mfi * 8);
+        var e1 = u32(ft2 + mfi * 8 + 4);
+        var cname = (ror16(e0, meta.rot) === 0x8) ? specialNames[e1] : null;
+        if (!cname) { unresolved++; continue; }
+        resolved.push({ slotRva: item.slotRva, dll: m2.dll, name: cname, di: pdi, fi: mfi, kind: "const" });
+    }
+    resolved.sort(function (a, b) { return a.slotRva - b.slotRva; });
+    DEBUGGER.log("Obsidium: import slots resolved=" + resolved.length + " gap-specials=" + gapSpecials +
+                 " sentinels=" + sentinels + " unresolved/skipped=" + unresolved);
+    DEBUGGER.clearImports();
+    var added = 0, failed = 0, dllMap = {};
+    for (i = 0; i < resolved.length; ++i) {
+        try {
+            DEBUGGER.addImportFromMetadata(resolved[i].slotRva, resolved[i].dll, resolved[i].name);
+            added++; dllMap[resolved[i].dll] = 1;
+        } catch (e2) {
+            failed++;
+            DEBUGGER.log("Obsidium: import add failed rva=" + hex(resolved[i].slotRva) + " " + resolved[i].dll + "!" + resolved[i].name + " " + e2);
+        }
+    }
+    var dllCount = 0;
+    for (var key in dllMap) if (dllMap.hasOwnProperty(key)) dllCount++;
+    var registered = DEBUGGER.setImportsComplete();
+    need(registered === added, "import inventory mismatch (" + registered + "/" + added + ")");
+    DEBUGGER.log("Obsidium: restored " + registered + " imports across " + dllCount + " DLLs (failed=" + failed + ")");
+}
+function tryRestoreRemovedEntry(ip) {
+    if (entryRegs === null || ip - 12 < imageBase + 0x1000) return 0;
+    var curEsp = DEBUGGER.reg("esp"), curEbp = DEBUGGER.reg("ebp");
+    var curEax = DEBUGGER.reg("eax"), curEbx = DEBUGGER.reg("ebx");
+    var curEcx = DEBUGGER.reg("ecx"), curEdx = DEBUGGER.reg("edx");
+    var curEsi = DEBUGGER.reg("esi"), curEdi = DEBUGGER.reg("edi");
+    if (curEbp !== ((entryRegs.esp - 4) >>> 0)) return 0;
+    if (curEbx !== entryRegs.ebx || curEcx !== entryRegs.ecx || curEdx !== entryRegs.edx ||
+        curEsi !== entryRegs.esi || curEdi !== entryRegs.edi) return 0;
+    if (curEsp > entryRegs.esp - 8) return 0;
+    var extra = (entryRegs.esp - 8 - curEsp) >>> 0;
+    if (extra > 0x80) return 0;
+    try {
+        if (u32(curEbp) !== entryRegs.ebp || u32(curEsp) !== curEbx) return 0;
+    } catch (e) { return 0; }
+    var codeAddr = ip - 12;
+    var bytes = [0x55, 0x8b, 0xec, 0x83, 0xc4, (0x100 - extra) & 0xff, 0x53, 0xb8,
+                 curEax & 0xff, (curEax >>> 8) & 0xff, (curEax >>> 16) & 0xff, (curEax >>> 24) & 0xff];
+    for (var i = 0; i < 12; ++i) DEBUGGER.writeU8(codeAddr + i, bytes[i]);
+    DEBUGGER.log("Obsidium: restored removed entry prologue at " + hex(codeAddr) +
+                 " (stack delta=" + hex(extra) + ", eax=" + hex(curEax) + ")");
+    return codeAddr;
+}
+function saveDump(dump, entry, base, source) {
+    if (dump === null) throw "Obsidium: dumpAndRebuildAsPE returned null";
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("Obsidium: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(entry - base) + " base=" + hex(base) + " [" + source + "]");
+    DEBUGGER.stop();
+}
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
+    need(PE.isPE(), "expected a Windows PE image");
+    need(PE.getMachine() === 0x14c, "expected an x86 PE32 image");
+    DEBUGGER.onExit(function () { if (!saved) throw "Obsidium: target exited before restored code ran"; });
+    DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
+}
+function atEntry() {
+    imageBase = DEBUGGER.imageBase();
+    var nt = u32(imageBase + 0x3c);
+    need(nt >= 0x40 && nt < 0x1000, "invalid NT header offset");
+    need(u32(imageBase + nt) === 0x4550, "invalid PE signature");
+    imageSize = u32(imageBase + nt + 24 + 56);
+    var secOff = nt + 24 + u16(imageBase + nt + 20);
+    var nsect = u16(imageBase + nt + 6);
+    need(nsect >= 4 && nsect <= 16, "unexpected Obsidium section count");
+    need(imageSize > 0x10000 && imageSize < 0x4000000, "invalid image geometry");
+    sections = [];
+    var rsrc = false, unnamed = 0;
+    for (var i = 0; i < nsect; ++i) {
+        var o = secOff + i * 40;
+        var name = readCString(imageBase + o, 8);
+        if (name === null) name = "";
+        if (name === ".rsrc") rsrc = true;
+        if (name === "") unnamed++;
+        sections.push({ name: name, vs: u32(imageBase + o + 8), va: u32(imageBase + o + 12),
+                        rawSize: u32(imageBase + o + 16), chars: u32(imageBase + o + 36) });
+    }
+    var entryRva = u32(imageBase + nt + 24 + 16);
+    entrySec = sectionAt(entryRva);
+    need(rsrc, "missing .rsrc section");
+    need(unnamed === nsect - 1, "unexpected named sections");
+    need(entrySec === nsect - 1, "entry point is not in the last section");
+    need((sections[entrySec].chars & 0x20000000) !== 0, "entry section is not executable");
+    need(sections[0].rawSize === 0, "first section is not zero-raw");
+    initCrcTables();
+    entryRegs = { esp: DEBUGGER.reg("esp"), ebp: DEBUGGER.reg("ebp"), ebx: DEBUGGER.reg("ebx"),
+                  ecx: DEBUGGER.reg("ecx"), edx: DEBUGGER.reg("edx"), esi: DEBUGGER.reg("esi"),
+                  edi: DEBUGGER.reg("edi") };
+    DEBUGGER.log("Obsidium: image=" + hex(imageBase) + " entry=" + hex(entryRva) + " sections=" + nsect + " imageSize=" + hex(imageSize));
+    var es = sections[entrySec];
+    var esStart = es.va, esEnd = Math.max(es.va + es.vs, es.va + es.rawSize);
+    DEBUGGER.setWrittenExecBreakpoint(function () {
+        var ip = DEBUGGER.ip();
+        if (ip < imageBase + 0x1000 || ip >= imageBase + imageSize) return;
+        var si = sectionAt(ip - imageBase);
+        if (si < 0 || si === entrySec) return;
+        var page = ip & ~0xfff, nz = 0;
+        for (var k = 0; k < 0x1000; ++k) { try { if (u8(page + k) !== 0) nz++; } catch (e) { } }
+        if (nz <= 64) { DEBUGGER.log("Obsidium: ignoring transient image stub at " + hex(ip)); return; }
+        DEBUGGER.log("Obsidium: restored application execution at " + hex(ip) + " rva=" + hex(ip - imageBase) + " nz=" + nz);
+        var entryAddr = ip;
+        var restoredEntry = tryRestoreRemovedEntry(ip);
+        if (restoredEntry !== 0) entryAddr = restoredEntry;
+        try { DEBUGGER.writeU32(imageBase + nt + 24 + 16, (entryAddr - imageBase) >>> 0); } catch (e) { }
+        recoverImports();
+        var dump = null;
+        try { dump = DEBUGGER.dumpAndRebuildAsPE(entryAddr); } catch (e3) { throw "Obsidium: dumpAndRebuildAsPE failed: " + e3; }
+        saveDump(dump, entryAddr, imageBase, "application image");
+    }, 0);
+    DEBUGGER.setWrittenExecSkip(imageBase + esStart, imageBase + esEnd);
+    DEBUGGER.setWrittenExecSkip(imageBase + imageSize, 0xffffffff);
+}
