@@ -2,12 +2,14 @@
 
 #include <ctype.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 typedef struct die_connection {
     const char *format, *category, *name;
     xxdebugscript_die_route route;
     const char *major, *info_prefix;
+    uint8_t unversioned_only;
 } die_connection;
 
 #define DOS_SFX(name, file, arg, options) \
@@ -172,6 +174,17 @@ static const die_connection connections[] = {
     {"PE", "protector", "ASProtect", {"PE/packer_ASProtect_win.ds", "unpacked.exe"}},
     {"PE", "protector", "NTkrnl Protector",
         {"PE/protector_NTkrnl_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}},
+    {"PE", "protector", "Obsidium",
+        {"PE/protector_Obsidium_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}},
+    /* The script handles the unversioned 1.90/1.91c/2.00 four-section
+     * Armadillo layout; versioned "(3.X-9.X)/(6.X-9.X)" later layouts stay
+     * on the generic strategy instead of being sent to this script. */
+    {"PE", "protector", "Armadillo",
+        {"PE/protector_Armadillo_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}, NULL, NULL, 1},
+    /* The script handles the unversioned Enigma Protector 1.12 loader family;
+     * versioned Enigma detections stay on the generic strategy instead. */
+    {"PE", "protector", "Enigma",
+        {"PE/protector_Enigma_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}, NULL, NULL, 1},
     {"PE", "protector", "PESpin", {"PE/protector_PESpin_win.ds", "unpacked.exe"}},
     {"PE", "protector", "HidePE", {"PE/protector_HidePE_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}},
     {"PE", "protector", "AnslymPacker", {"PE/protector_AnslymPacker_win.ds", "unpacked.exe"}},
@@ -260,6 +273,7 @@ const xxdebugscript_die_route *xxdebugscript_die_lookup_result(
             (category && !equal(category, entry->category))) continue;
         if (entry->major && (!starts_with(version, entry->major) ||
             isdigit((unsigned char)version[strlen(entry->major)]))) continue;
+        if (entry->unversioned_only && version != NULL) continue;
         if (entry->info_prefix && !starts_with(info, entry->info_prefix)) continue;
         if ((equal(name, "Inno Setup Module") || equal(name, "Inno Setup")) &&
             starts_with(info, "uninstall")) continue;

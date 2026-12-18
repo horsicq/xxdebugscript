@@ -15,6 +15,10 @@
  * those tables and registers the complete import inventory so the rebuilt PE
  * has real imports instead of stale wrapper pointers.
  *
+ * NTkrnl 0.15.b calls an obfuscated two-level delay stub at RVA
+ * 0x47a26..0x47a74 hundreds of times before reaching the helper stage.  After
+ * verifying the exact decrypted stub bytes, a hardware breakpoint skips it.
+ *
  * Options:
  *   OUTFILE   output dump (default unpacked.exe)
  */
@@ -24,10 +28,11 @@ var imageSize = 0;
 var loaderSkipStart = 0;
 var loaderSkipEnd = 0;
 var hits = 0;
+var delaySkips = 0;
 var saved = false;
 
 function getScriptInfo() {
-    return { name: "NTkrnl Protector (Windows PE32)", version: "1.1.0" };
+    return { name: "NTkrnl Protector (Windows PE32)", version: "1.2.0" };
 }
 function getDescription() {
     return "Runs the NTkrnl Protector loader past its helper image, restores imports, and dumps the application image.";
@@ -340,10 +345,39 @@ function restoreOriginalImports() {
     need(registered === total, "import inventory mismatch (" + registered + "/" + total + ")");
     DEBUGGER.log("NTkrnl: restored " + total + " imports across " + runs.length + " DLLs");
 }
+function skipObfuscatedDelay() {
+    /* NTkrnl variant 0.15.b spends >200M instructions in an obfuscated
+     * two-level delay loop at RVA 0x47a26..0x47a74:
+     *   push ecx; movzx ecx,cl; push ecx; movzx ecx,cl
+     *   ... loop 0x447a2b ... ; pop ecx; test dx,dx; loop 0x447a27; pop ecx
+     * Every body instruction is balanced (push/pop, xor dl,dh twice,
+     * shift by 0xc0 masked to 0, dec/inc ecx) or a stack-only no-op; after
+     * pop ecx all registers, ESP and memory are restored and 0x447a75
+     * (or eax,0) overwrites the flags.  Verify the exact decrypted stub
+     * before jumping from 0x447a26 to 0x447a75. */
+    var p = imageBase + 0x47a26;
+    if (DEBUGGER.readU8(p) !== 0x51 || DEBUGGER.readU8(p + 1) !== 0x0f ||
+        DEBUGGER.readU8(p + 2) !== 0xb6 || DEBUGGER.readU8(p + 3) !== 0xc9 ||
+        DEBUGGER.readU8(p + 4) !== 0x51 || DEBUGGER.readU8(p + 5) !== 0x0f ||
+        DEBUGGER.readU8(p + 6) !== 0xb6 || DEBUGGER.readU8(p + 7) !== 0xc9 ||
+        DEBUGGER.readU8(imageBase + 0x47a68) !== 0xf5 ||
+        DEBUGGER.readU8(imageBase + 0x47a69) !== 0xe2 ||
+        DEBUGGER.readU8(imageBase + 0x47a6a) !== 0xc0 ||
+        DEBUGGER.readU8(imageBase + 0x47a72) !== 0xe2 ||
+        DEBUGGER.readU8(imageBase + 0x47a73) !== 0xb3 ||
+        DEBUGGER.readU8(imageBase + 0x47a74) !== 0x59 ||
+        DEBUGGER.readU8(imageBase + 0x47a75) !== 0x0d)
+        return;
+    if (delaySkips === 0)
+        DEBUGGER.log("NTkrnl: accelerating obfuscated delay stub at 0x447a26");
+    delaySkips++;
+    DEBUGGER.setReg("eip", imageBase + 0x47a75);
+}
 function saveDump(dump, entry, base, source) {
     if (dump === null) throw "NTkrnl: dumpAndRebuildAsPE returned null";
     need(dump.save(OUTFILE), "cannot write " + OUTFILE);
     saved = true;
+    if (delaySkips > 0) DEBUGGER.log("NTkrnl: skipped " + delaySkips + " obfuscated delay loops");
     DEBUGGER.log("NTkrnl: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(entry - base) +
                  " base=" + hex(base) + " [" + source + "]");
     DEBUGGER.stop();
@@ -398,6 +432,7 @@ function init() {
         imageSize = file.read(opt + 56, 4) >>> 0;
         DEBUGGER.log("NTkrnl: image=" + hex(imageBase) + " size=" + hex(imageSize) +
                      " loader-skip=" + hex(loaderSkipStart) + "-" + hex(loaderSkipEnd));
+        DEBUGGER.setHardwareBreakpoint(imageBase + 0x47a26, skipObfuscatedDelay);
         DEBUGGER.setWrittenExecBreakpoint(function () {
             var ip = DEBUGGER.ip();
             hits++;
