@@ -1,21 +1,47 @@
 // Author: hors <horsicq@gmail.com>
-/* Obsidium 1.4.x (PE32) unpacker.
+/* Obsidium 1.2.5-1.4.x (PE32) unpacker.
  *
  * Runs the Obsidium loader until execution reaches written application pages
  * outside the packed loader section, skipping its transient image stubs, then
  * recovers the protected import inventory from the runtime metadata and
  * rebuilds the restored application image.
  *
- * At the application entry the live IAT consists of Obsidium runtime thunks
- * with per-build encodings: two 16-bit register immediates encode the function
- * and record indices after XOR with keys read from the dispatcher, and the
- * metadata flags are 16-bit rotated by a per-build count.  Import names use
- * the custom CRC32 table embedded next to the standard table in the loader
- * section (the polynomial is recovered from the table at runtime); wrapper
- * imports resolve through the context wrapper table, and the self-modifying
- * special stub is mapped through the adjacent metadata entry (`lstrlenA`,
- * along with GetVersion, GetCurrentProcessId, GetCommandLineA, VirtualQuery,
- * FreeResource and ExitProcess).
+ * Obsidium 1.3.0 (1.30) shares the 1.3.x IAT/metadata layout but uses a
+ * 12-byte heap thunk (`pushal; mov r16,imm16; mov r8,imm8; jmp dispatcher`,
+ * without pushfd), stores module records at metadata+4 (no IAT RVA dword) and
+ * hashes imports with standard CRC32 (no custom table in the loader). Its
+ * loader also contains a date gate that calls GetSystemTime and requires
+ * SYSTEMTIME.wDay == 6, otherwise deliberately calls a junk pointer and
+ * corrupts the SEH chain. A filtered GetSystemTime hook installed at entry
+ * satisfies only callers matching that generated check sequence; all other
+ * GetSystemTime calls run normally.
+ *
+ * Obsidium 1.2.5 keeps the same 12-byte thunk/table layout, but its loader
+ * section is marked 0xc0000040 (non-executable legacy layout), its context
+ * lives unaligned in the loader section with the dispatcher at ctx+0x30 and
+ * metadata at ctx+0x44, and some variants perform a slow linear CRC32 export
+ * scan that needs a larger instruction budget.
+ *
+ * Obsidium 1.3.4.x-1.3.6.x keeps its IAT in the restored image pointing at
+ * heap-resident `pushal/pushfd; mov r16,imm16; mov r8,imm8; jmp dispatcher`
+ * thunks.  The immediate registers differ per build, the 16-bit immediate is
+ * the function index XOR a per-build key and the 8-bit immediate is the module
+ * record index XOR a per-build key.  The script groups the contiguous IAT
+ * slots, verifies the 16-bit key from the sequential function indices, finds
+ * the module/function metadata table and loader context in the runtime heap,
+ * recovers the 8-bit record key by matching decoded entries against the loaded
+ * modules' export tables, and decodes exact-hash, ordinal, special and wrapper
+ * imports through the wrapper offsets recovered from the dispatcher case table.
+ *
+ * Obsidium 1.4.x uses per-build inline thunks instead: two 16-bit register
+ * immediates encode the function and record indices after XOR with keys read
+ * from the dispatcher, and the metadata flags are 16-bit rotated by a per-build
+ * count.  Import names use the custom CRC32 table embedded next to the
+ * standard table in the loader section (the polynomial is recovered from the
+ * table at runtime); wrapper imports resolve through the context wrapper table,
+ * and the self-modifying special stub is mapped through the adjacent metadata
+ * entry (`lstrlenA`, along with GetVersion, GetCurrentProcessId,
+ * GetCommandLineA, VirtualQuery, FreeResource and ExitProcess).
  *
  * With "Remove bytes at OEP" enabled the loader transfers control after the
  * removed entry prologue.  The script recognizes the post-prologue register
@@ -32,8 +58,9 @@ var imageBase = 0, imageSize = 0, entrySec = -1, sections = [], saved = false;
 var crcCustomTable = null, crcStdTable = null;
 var moduleCache = {};
 var entryRegs = null;
+var dateCheckHook = null, dateCheckHandled = false;
 
-function getScriptInfo() { return { name: "Obsidium Protector (Windows PE32)", version: "1.0.0" }; }
+function getScriptInfo() { return { name: "Obsidium Protector (Windows PE32)", version: "1.2.0" }; }
 function getDescription() { return "Runs the Obsidium loader to the restored application, recovers its protected imports, and rebuilds the PE."; }
 function getDefaultOptions() { return 'OUTFILE="unpacked.exe";'; }
 function need(c, m) { if (!c) throw "Obsidium: " + m; }
@@ -92,22 +119,29 @@ function getModuleInfo(mbase) {
                     if (expRva >= 0x1000 && expRva < 0x1000000) {
                         var ed = mbase + expRva;
                         var dll = readCString(mbase + u32(ed + 12), 64);
+                        var ordinalBase = u32(ed + 16);
+                        var nFuncs = u32(ed + 20);
                         var nNames = u32(ed + 24);
-                        if (dll !== null && nNames > 0 && nNames < 4096) {
+                        if (dll !== null && nNames < 4096 && nFuncs > 0 && nFuncs < 65536) {
                             var funcs = mbase + u32(ed + 28);
                             var names = mbase + u32(ed + 32);
                             var ords = mbase + u32(ed + 36);
-                            var byHash = {}, byRva = {};
+                            var byHash = {}, byRva = {}, byOrdinal = {}, hasOrdinal = {};
                             for (var i = 0; i < nNames; ++i) {
                                 var nameRva = u32(names + i * 4);
                                 var sym = readCString(mbase + nameRva, 200);
                                 if (sym === null) continue;
                                 var ordinalIndex = u16(ords + i * 2);
+                                if (ordinalIndex >= nFuncs) continue;
                                 var funcRva = u32(funcs + ordinalIndex * 4);
                                 byHash[crcString(sym, crcCustomTable)] = sym;
                                 byRva[funcRva] = sym;
+                                byOrdinal[ordinalBase + ordinalIndex] = sym;
                             }
-                            info = { base: mbase, dll: dll.toLowerCase(), byHash: byHash, byRva: byRva };
+                            for (var oi = 0; oi < nFuncs; ++oi)
+                                if (u32(funcs + oi * 4) !== 0) hasOrdinal[ordinalBase + oi] = 1;
+                            info = { base: mbase, dll: dll.toLowerCase(), byHash: byHash, byRva: byRva,
+                                     byOrdinal: byOrdinal, hasOrdinal: hasOrdinal };
                         }
                     }
                 }
@@ -310,11 +344,12 @@ function discoverCrcPolys() {
 }
 var wrapSlots = [0x210, 0x214, 0x21c, 0x218, 0x220, 0x22c, 0x230, 0x238, 0x23c, 0x234, 0x240, 0x244, 0x248, 0x24c,
                  0x250, 0x254, 0x258, 0x25c, 0x260, 0x264, 0x228, 0x224, 0x268, 0x270, 0x26c, 0x274, 0x278, 0x27c, 0x280, 0x284, 0x20c];
-function resolveWrapperApi(ctx, index, moduleBase) {
-    if (!(index >= 0 && index < wrapSlots.length)) return null;
+function resolveWrapperApi(ctx, index, moduleBase, slots) {
+    slots = slots || wrapSlots;
+    if (!(index >= 0 && index < slots.length)) return null;
     var minfo = getModuleInfo(moduleBase);
     if (!minfo) return null;
-    var wrapper = u32(ctx + wrapSlots[index]);
+    var wrapper = u32(ctx + slots[index]);
     if (!wrapper) return null;
     var callPos = -1;
     for (var i = 0; i < 0x30; ++i) {
@@ -332,9 +367,371 @@ function resolveWrapperApi(ctx, index, moduleBase) {
     if (apiPtr < moduleBase || rva >= 0x1000000) return null;
     return minfo.byRva[rva] || null;
 }
+function parse1361Stub(addr) {
+    try {
+        var b0 = u8(addr), b1 = u8(addr + 1), o16, o8, size, rel;
+        if (b0 !== 0x60) return null;
+        if (b1 === 0x9c) {
+            /* 1.3.4-1.3.6: pushal; pushfd; mov r16,imm16; mov r8,imm8; jmp rel32 */
+            if (u8(addr + 2) !== 0x66 || u8(addr + 8) !== 0xe9) return null;
+            o16 = 3; o8 = 6; size = 13;
+            rel = i32(u32(addr + 9));
+        } else if (b1 === 0x66) {
+            /* 1.3.0 (1.30): pushal; mov r16,imm16; mov r8,imm8; jmp rel32 */
+            if (u8(addr + 7) !== 0xe9) return null;
+            o16 = 2; o8 = 5; size = 12;
+            rel = i32(u32(addr + 8));
+        } else return null;
+        if (u8(addr + o16) < 0xb8 || u8(addr + o16) > 0xbf ||
+            u8(addr + o8) < 0xb0 || u8(addr + o8) > 0xb7) return null;
+        return { raw16: u16(addr + o16 + 1), raw8: u8(addr + o8 + 1),
+                 reg16: u8(addr + o16) - 0xb8, reg8: u8(addr + o8) - 0xb0,
+                 target: (addr + size + rel) >>> 0 };
+    } catch (e) { return null; }
+}
+function findDispatcher1361() {
+    var lower = imageBase + imageSize, upper = imageBase + 0x8000000;
+    var counts = {}, best = 0, bestCount = 0;
+    for (var si = 0; si < sections.length; ++si) {
+        if (si === entrySec) continue;
+        var s = sections[si];
+        var start = (imageBase + s.va + 3) & ~3;
+        var end = imageBase + Math.min(s.va + Math.max(s.vs, s.rawSize), imageSize) - 4;
+        for (var addr = start; addr <= end; addr += 4) {
+            try {
+                var v = u32(addr), st;
+                if (v <= lower || v >= upper) continue;
+                st = parse1361Stub(v);
+                if (st === null) continue;
+                counts[st.target] = (counts[st.target] || 0) + 1;
+                if (counts[st.target] > bestCount) { bestCount = counts[st.target]; best = st.target; }
+            } catch (e) {}
+        }
+    }
+    return bestCount >= 16 ? (best >>> 0) : 0;
+}
+function find1361IatRun(dispatcher) {
+    var lower = imageBase + imageSize, upper = imageBase + 0x8000000;
+    var best = null;
+    for (var si = 0; si < sections.length; ++si) {
+        if (si === entrySec) continue;
+        var s = sections[si];
+        var start = (imageBase + s.va + 3) & ~3;
+        var end = imageBase + Math.min(s.va + Math.max(s.vs, s.rawSize), imageSize) - 4;
+        var addr = start;
+        while (addr <= end) {
+            var st = null;
+            try { st = parse1361Stub(u32(addr)); } catch (e) {}
+            if (st === null || st.target !== dispatcher) { addr += 4; continue; }
+            var runStart = addr, items = [], p = addr;
+            while (p <= end) {
+                try {
+                    var w = u32(p);
+                    if (w <= lower || w >= upper) break;
+                    var ps = parse1361Stub(w);
+                    items.push(ps !== null && ps.target === dispatcher
+                               ? { kind: "p", raw16: ps.raw16, raw8: ps.raw8 }
+                               : { kind: "s" });
+                } catch (e) { break; }
+                p += 4;
+            }
+            if (best === null || items.length > best.items.length) best = { start: runStart, items: items };
+            addr = p > addr ? p : addr + 4;
+        }
+    }
+    return best !== null && best.items.length >= 32 ? best : null;
+}
+function group1361Items(items) {
+    var groups = [], byRaw = {}, cur = -1;
+    for (var i = 0; i < items.length; ++i) {
+        var it = items[i];
+        if (it.kind === "p") {
+            if (cur < 0 || groups[cur].raw8 !== it.raw8) {
+                if (byRaw.hasOwnProperty(it.raw8)) return null;
+                cur = groups.length;
+                groups.push({ raw8: it.raw8, slots: [] });
+                byRaw[it.raw8] = cur;
+            }
+            groups[cur].slots.push({ index: i, pushal: true, raw16: it.raw16 });
+        } else {
+            if (cur < 0) return null;
+            groups[cur].slots.push({ index: i, pushal: false, raw16: 0 });
+        }
+    }
+    if (groups.length < 1 || groups.length > 64) return null;
+    for (var gi = 0; gi < groups.length; ++gi) if (groups[gi].slots.length < 2) return null;
+    var cands = {};
+    for (gi = 0; gi < groups.length; ++gi)
+        for (var pos = 0; pos < groups[gi].slots.length; ++pos) {
+            var sl = groups[gi].slots[pos];
+            if (sl.pushal) cands[(sl.raw16 ^ pos) & 0xffff] = 1;
+        }
+    var keys = [];
+    for (var keyStr in cands) if (cands.hasOwnProperty(keyStr)) {
+        var key = Number(keyStr), ok = true;
+        for (gi = 0; gi < groups.length && ok; ++gi)
+            for (pos = 0; pos < groups[gi].slots.length; ++pos) {
+                sl = groups[gi].slots[pos];
+                if (sl.pushal && ((sl.raw16 ^ key) & 0xffff) !== pos) { ok = false; break; }
+            }
+        if (ok) keys.push(key);
+    }
+    return keys.length === 1 ? { groups: groups, key16: keys[0] } : null;
+}
+function find1361Table(dispatcher, iatRva, groupCount) {
+    function recordsValid(base) {
+        try {
+            for (var i = 0; i < groupCount; ++i)
+                if (u16(u32(base + i * 0x18)) !== 0x5a4d) return false;
+            return true;
+        } catch (e) { return false; }
+    }
+    function scan(from, to) {
+        var a = from & ~3;
+        for (; a <= to; a += 4) {
+            try {
+                if (u32(a) !== groupCount) continue;
+                /* 1.3.4-1.3.6: header [count][iatRva], records at +0x0c. */
+                if (u32(a + 4) === iatRva && recordsValid(a + 0x0c)) return { table: a >>> 0, recOff: 0x0c };
+                /* 1.3.0 (1.30): header [count], records at +4. */
+                if (recordsValid(a + 4)) return { table: a >>> 0, recOff: 0x04 };
+            } catch (e) {}
+        }
+        return null;
+    }
+    return scan(dispatcher - 0x20000, dispatcher + 0x20000) ||
+           scan(imageBase + imageSize, imageBase + imageSize + 0x100000);
+}
+function find1361Context(dispatcher, table) {
+    var layouts = [{ table: 0x48, dispatcher: 0x34 }, { table: 0x44, dispatcher: 0x30 }];
+    for (var pass = 0; pass < 2; ++pass) {
+        var from = pass === 0 ? dispatcher - 0x20000 : imageBase + imageSize;
+        var to = pass === 0 ? dispatcher + 0x20000 : imageBase + imageSize + 0x100000;
+        for (var a = from & ~3; a <= to; a += 4) {
+            try {
+                if (u32(a) !== table) continue;
+                for (var li = 0; li < layouts.length; ++li) {
+                    var ctx = (a - layouts[li].table) >>> 0;
+                    if (u32(ctx + layouts[li].dispatcher) === dispatcher) return ctx;
+                }
+            } catch (e) {}
+        }
+    }
+    /* 1.2.5 keeps an unaligned context pointer inside the loader section, so an
+     * aligned table scan misses it. Decode the dispatcher prologue's
+     * `call $+5; pop ebx; mov ebp,ebx; mov ebx,[ebx+disp]` instead. */
+    function skipJumps(start) {
+        var pos = start;
+        for (var depth = 0; depth < 16; ++depth) {
+            var b = u8(pos);
+            if (b === 0xeb) {
+                var rel = u8(pos + 1);
+                if (rel >= 0x80) rel -= 0x100;
+                pos = (pos + 2 + rel) >>> 0;
+                continue;
+            }
+            if (b === 0xe9) {
+                pos = (pos + 5 + i32(u32(pos + 1))) >>> 0;
+                continue;
+            }
+            return pos;
+        }
+        return 0;
+    }
+    for (var i = 0; i < 0x80; ++i) {
+        try {
+            if (u8(dispatcher + i) !== 0xe8 || u32(dispatcher + i + 1) !== 0) continue;
+            var returnAddress = (dispatcher + i + 5) >>> 0;
+            var pos = skipJumps(returnAddress);
+            for (var step = 0; step < 12 && pos !== 0; ++step) {
+                var op = u8(pos), disp = 0;
+                if (op === 0x5b || op === 0x5d || op === 0x58) {
+                    pos = skipJumps((pos + 1) >>> 0);
+                    continue;
+                }
+                if (op === 0x8b && u8(pos + 1) === 0xeb) {
+                    pos = skipJumps((pos + 2) >>> 0);
+                    continue;
+                }
+                if (op === 0x8b && u8(pos + 1) === 0x9b) disp = i32(u32(pos + 2));
+                else if (op === 0x8b && u8(pos + 1) === 0x5b) {
+                    disp = u8(pos + 2);
+                    if (disp >= 0x80) disp -= 0x100;
+                } else break;
+                var ctx = u32((returnAddress + disp) >>> 0) >>> 0;
+                if (ctx !== 0 && (u32(ctx + 0x48) === table || u32(ctx + 0x44) === table)) return ctx;
+                break;
+            }
+        } catch (e) {}
+    }
+    return 0;
+}
+function find1361WrapOffsets(dispatcher, ctx) {
+    var ebpBase = 0, ebpSub = 0, i, op, p;
+    function skipJumps(start) {
+        var pos = start;
+        for (var depth = 0; depth < 16; ++depth) {
+            var b = u8(pos);
+            if (b === 0xeb) {
+                var rel = u8(pos + 1);
+                if (rel >= 0x80) rel -= 0x100;
+                pos = (pos + 2 + rel) >>> 0;
+                continue;
+            }
+            if (b === 0xe9) {
+                pos = (pos + 5 + i32(u32(pos + 1))) >>> 0;
+                continue;
+            }
+            return pos;
+        }
+        return 0;
+    }
+    for (i = 0; i < 0x80 && !ebpBase; ++i) {
+        try {
+            if (u8(dispatcher + i) !== 0xe8 || u32(dispatcher + i + 1) !== 0) continue;
+            var returnAddress = (dispatcher + i + 5) >>> 0;
+            p = skipJumps(returnAddress);
+            if (!p) continue;
+            op = u8(p);
+            /* 1.3.4-1.3.6: call $+5; pop ebp.  1.3.0: call $+5; pop ebx; mov ebp,ebx. */
+            if (op === 0x5d) ebpBase = returnAddress;
+            else if (op === 0x5b) {
+                var next = skipJumps((p + 1) >>> 0);
+                if (next !== 0 && u8(next) === 0x8b && u8(next + 1) === 0xeb) ebpBase = returnAddress;
+            }
+        } catch (e) {}
+    }
+    if (!ebpBase) return null;
+    for (i = 0; i < 0x100 && !ebpSub; ++i) {
+        try {
+            if (u8(dispatcher + i) === 0x81 && u8(dispatcher + i + 1) === 0xed)
+                ebpSub = (ebpBase - u32(dispatcher + i + 2)) >>> 0;
+        } catch (e) {}
+    }
+    if (!ebpSub) return null;
+    var jt = 0;
+    for (i = 0; i < 0x2000 && !jt; ++i) {
+        try {
+            if (u8(dispatcher + i) === 0x03 && u8(dispatcher + i + 1) === 0x94 && u8(dispatcher + i + 2) === 0x85)
+                jt = (ebpSub + u32(dispatcher + i + 3)) >>> 0;
+        } catch (e) {}
+    }
+    if (!jt) return null;
+    var offsets = [];
+    for (var idx = 0; idx < 32; ++idx) {
+        var off = 0;
+        try {
+            var target = (ebpSub + u32(jt + idx * 4)) >>> 0;
+            for (var k = 0; k < 0x60; ++k) {
+                if (u8(target + k) !== 0x8b || u8(target + k + 1) !== 0x83) continue;
+                var v = u32(target + k + 2);
+                if (v >= 0x80 && v < 0x1000 && (v & 3) === 0 && u32(ctx + v) !== 0) { off = v; break; }
+            }
+        } catch (e) {}
+        offsets.push(off >>> 0);
+    }
+    return offsets;
+}
+function recoverImports1361() {
+    var dispatcher = findDispatcher1361();
+    need(dispatcher !== 0, "cannot locate the Obsidium 1.3.x import dispatcher");
+    var run = find1361IatRun(dispatcher);
+    need(run !== null, "cannot locate the Obsidium 1.3.x import thunk table");
+    var grouped = group1361Items(run.items);
+    need(grouped !== null, "unsupported Obsidium 1.3.x thunk grouping");
+    var groups = grouped.groups, groupCount = groups.length;
+    var iatRva = (run.start - imageBase) >>> 0;
+    var tableInfo = find1361Table(dispatcher, iatRva, groupCount);
+    need(tableInfo !== null && tableInfo.table !== 0, "cannot locate the Obsidium 1.3.x import metadata");
+    var table = tableInfo.table, tableRecOff = tableInfo.recOff;
+    var ctx = find1361Context(dispatcher, table);
+    need(ctx !== 0, "cannot locate the Obsidium 1.3.x loader context");
+    var wrapOffsets1361 = find1361WrapOffsets(dispatcher, ctx);
+
+    var polys = discoverCrcPolys();
+    var chosenPoly = 0xedb88320;
+    for (var pi = 0; pi < polys.length; ++pi) if (polys[pi] !== 0xedb88320) { chosenPoly = polys[pi]; break; }
+    crcCustomTable = makeCrcTable(chosenPoly);
+    moduleCache = {};
+    DEBUGGER.log("Obsidium: 1.3.x dispatcher=" + hex(dispatcher) + " ctx=" + hex(ctx) + " table=" + hex(table) +
+                 " modules=" + groupCount + " key16=" + hex(grouped.key16) + " import-hash poly=" + hex(chosenPoly));
+
+    var special1361 = { 0: "GetVersion", 1: "GetCurrentProcess", 2: "GetCurrentProcessId", 3: "GetCommandLineA", 4: "lstrlenA" };
+    var special40 = { 0: "VirtualQuery", 2: "FreeResource", 3: "ExitProcess" };
+    function decodeFor(key8) {
+        var recByGroup = {}, used = {}, i, gi;
+        for (gi = 0; gi < groupCount; ++gi) {
+            var rec = (groups[gi].raw8 ^ key8) & 0xff;
+            if (rec >= groupCount || used[rec]) return null;
+            used[rec] = 1;
+            recByGroup[gi] = rec;
+        }
+        var resolved = [], unresolved = 0;
+        for (gi = 0; gi < groupCount; ++gi) {
+            var g = groups[gi], rec = recByGroup[gi];
+            var recBase = table + tableRecOff + rec * 0x18;
+            var mbase = u32(recBase), minfo = getModuleInfo(mbase);
+            if (!minfo) { unresolved += g.slots.length - 1; continue; }
+            var ft = table + u32(recBase + 0x14);
+            for (var pos = 0; pos < g.slots.length - 1; ++pos) {
+                var sl = g.slots[pos];
+                var entry = ft + pos * 8;
+                var d0 = u32(entry), d1 = u32(entry + 4), low = d0 & 0xffff, name = null;
+                if (low === 2) name = minfo.byHash[d1];
+                else if (low === 1) {
+                    name = minfo.byOrdinal[d1];
+                    if (!name && minfo.hasOrdinal[d1]) name = "#" + d1;
+                } else if (low === 8) name = special1361[d1];
+                else if (low === 0x40) name = special40[d1];
+                else if (low === 0x80) name = wrapOffsets1361 ? resolveWrapperApi(ctx, d1, mbase, wrapOffsets1361) : null;
+                var slotRva = (run.start - imageBase + sl.index * 4) >>> 0;
+                if (!name) {
+                    unresolved++;
+                    continue;
+                }
+                resolved.push({ slotRva: slotRva, dll: minfo.dll, name: name, rec: rec, fi: pos });
+            }
+        }
+        return { resolved: resolved, unresolved: unresolved };
+    }
+    var bestKey = -1, best = null, bestCount = -1;
+    for (var key8 = 0; key8 < 256; ++key8) {
+        var cand = decodeFor(key8);
+        if (cand === null) continue;
+        if (cand.resolved.length > bestCount) {
+            bestCount = cand.resolved.length; best = cand; bestKey = key8;
+        }
+    }
+    need(best !== null, "cannot decode Obsidium 1.3.x import keys");
+    var sentinels = groupCount;
+    best.resolved.sort(function (a, b) { return a.slotRva - b.slotRva; });
+    DEBUGGER.log("Obsidium: 1.3.x import slots resolved=" + best.resolved.length + " sentinels=" + sentinels +
+                 " unresolved/skipped=" + best.unresolved + " key8=" + hex(bestKey));
+    DEBUGGER.clearImports();
+    var added = 0, failed = 0, dllMap = {};
+    for (var ri = 0; ri < best.resolved.length; ++ri) {
+        try {
+            DEBUGGER.addImportFromMetadata(best.resolved[ri].slotRva, best.resolved[ri].dll, best.resolved[ri].name);
+            added++;
+            dllMap[best.resolved[ri].dll] = 1;
+        } catch (e2) {
+            failed++;
+            DEBUGGER.log("Obsidium: import add failed rva=" + hex(best.resolved[ri].slotRva) + " " +
+                         best.resolved[ri].dll + "!" + best.resolved[ri].name + " " + e2);
+        }
+    }
+    var dllCount = 0;
+    for (var key in dllMap) if (dllMap.hasOwnProperty(key)) dllCount++;
+    var registered = DEBUGGER.setImportsComplete();
+    need(registered === added, "import inventory mismatch (" + registered + "/" + added + ")");
+    DEBUGGER.log("Obsidium: restored " + registered + " imports across " + dllCount + " DLLs (failed=" + failed + ")");
+}
 function recoverImports() {
     var runs = findIatRuns();
-    need(runs.length > 0, "cannot locate the restored import thunk table");
+    if (runs.length > 0) { recoverImports14(runs); return; }
+    recoverImports1361();
+}
+function recoverImports14(runs) {
     var mainRun = runs[0], ri;
     for (ri = 1; ri < runs.length; ++ri) if (runs[ri].items.length > mainRun.items.length) mainRun = runs[ri];
     need(mainRun.items.length >= 32, "cannot locate the restored import thunk table");
@@ -509,6 +906,42 @@ function tryRestoreRemovedEntry(ip) {
                  " (stack delta=" + hex(extra) + ", eax=" + hex(curEax) + ")");
     return codeAddr;
 }
+function isObsidium130DateCheck(ret) {
+    var seenSystemTimeRead = false;
+    try {
+        for (var i = 0; i < 0x20; ++i) {
+            var b = u8(ret + i);
+            if (!seenSystemTimeRead) {
+                if (b === 0x66 && u8(ret + i + 1) === 0x8b && u8(ret + i + 2) === 0x45 && u8(ret + i + 3) === 0xf6) {
+                    seenSystemTimeRead = true;
+                    i += 3;
+                }
+            } else if (b === 0x66 && u8(ret + i + 1) === 0x3b && u8(ret + i + 2) === 0x43 && u8(ret + i + 3) === 0x4f) {
+                return true;
+            }
+        }
+    } catch (e) { }
+    return false;
+}
+function installObsidium130DateHook() {
+    if (dateCheckHook !== null) return;
+    if (DEBUGGER.resolveApi("kernel32.dll!GetSystemTime") === null) return;
+    dateCheckHook = DEBUGGER.hookApi("kernel32.dll!GetSystemTime", 1, function (call) {
+        var ret = (typeof call.returnAddress === "string" ? parseInt(call.returnAddress, 16) : call.returnAddress) >>> 0;
+        if (!isObsidium130DateCheck(ret)) return undefined;
+        var st = (typeof call.args[0] === "string" ? parseInt(call.args[0], 16) : call.args[0]) >>> 0;
+        try {
+            DEBUGGER.writeU16(st, 2026); DEBUGGER.writeU16(st + 2, 12); DEBUGGER.writeU16(st + 4, 6);
+            DEBUGGER.writeU16(st + 6, 6); DEBUGGER.writeU16(st + 8, 12); DEBUGGER.writeU16(st + 10, 0);
+            DEBUGGER.writeU16(st + 12, 0); DEBUGGER.writeU16(st + 14, 0);
+        } catch (e) { return undefined; }
+        if (!dateCheckHandled) {
+            dateCheckHandled = true;
+            DEBUGGER.log("Obsidium: satisfied 1.3.0 GetSystemTime date check");
+        }
+        return 0;
+    });
+}
 function saveDump(dump, entry, base, source) {
     if (dump === null) throw "Obsidium: dumpAndRebuildAsPE returned null";
     need(dump.save(OUTFILE), "cannot write " + OUTFILE);
@@ -550,13 +983,17 @@ function atEntry() {
     need(rsrc, "missing .rsrc section");
     need(unnamed === nsect - 1, "unexpected named sections");
     need(entrySec === nsect - 1, "entry point is not in the last section");
-    need((sections[entrySec].chars & 0x20000000) !== 0, "entry section is not executable");
+    /* Obsidium 1.2/1.2.5 mark the loader section 0xc0000040 (no execute bit);
+     * the legacy samples still enter there (Windows XP without DEP). */
+    need((sections[entrySec].chars & 0x20000000) !== 0 || sections[entrySec].chars === 0xc0000040,
+         "entry section is not executable");
     need(sections[0].rawSize === 0, "first section is not zero-raw");
     initCrcTables();
     entryRegs = { esp: DEBUGGER.reg("esp"), ebp: DEBUGGER.reg("ebp"), ebx: DEBUGGER.reg("ebx"),
                   ecx: DEBUGGER.reg("ecx"), edx: DEBUGGER.reg("edx"), esi: DEBUGGER.reg("esi"),
                   edi: DEBUGGER.reg("edi") };
     DEBUGGER.log("Obsidium: image=" + hex(imageBase) + " entry=" + hex(entryRva) + " sections=" + nsect + " imageSize=" + hex(imageSize));
+    installObsidium130DateHook();
     var es = sections[entrySec];
     var esStart = es.va, esEnd = Math.max(es.va + es.vs, es.va + es.rawSize);
     DEBUGGER.setWrittenExecBreakpoint(function () {

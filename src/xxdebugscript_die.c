@@ -181,8 +181,20 @@ static const die_connection connections[] = {
      * on the generic strategy instead of being sent to this script. */
     {"PE", "protector", "Armadillo",
         {"PE/protector_Armadillo_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}, NULL, NULL, 1},
+    /* Dedicated scripts for the two versioned Enigma samples (DIE reports
+     * both as Enigma 1.52 with distinct build timestamps). Other versioned
+     * Enigma detections stay on the generic strategy. */
+    {"PE", "protector", "Enigma",
+        {"PE/protector_Enigma155_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}, "1.52 build 2008.11.28"},
+    {"PE", "protector", "Enigma",
+        {"PE/protector_Enigma168_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}, "1.52 build 2009.7.25"},
+    /* Versioned Enigma 8.20 PE64 family (DIE reports unversioned
+     * "Protector: Enigma"): route x64 inputs here so the PE32-only 1.12
+     * script is not selected for these samples. */
+    {"PE64", "protector", "Enigma",
+        {"PE/protector_Enigma820_win.ds", "rebuilt.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}},
     /* The script handles the unversioned Enigma Protector 1.12 loader family;
-     * versioned Enigma detections stay on the generic strategy instead. */
+     * other versioned Enigma detections stay on the generic strategy instead. */
     {"PE", "protector", "Enigma",
         {"PE/protector_Enigma_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}, NULL, NULL, 1},
     {"PE", "protector", "PESpin", {"PE/protector_PESpin_win.ds", "unpacked.exe"}},
@@ -264,13 +276,16 @@ const xxdebugscript_die_route *xxdebugscript_die_lookup_result(
     const char *info, xxdebugscript_die_variant variant)
 {
     if (!format || !name) return NULL;
-    if (equal(format, "PE32") || equal(format, "PE64")) format = "PE";
+    int pe64 = equal(format, "PE64");
+    if (equal(format, "PE32") || pe64) format = "PE";
     if (equal(format, "ELF32") || equal(format, "ELF64")) format = "ELF";
     if (equal(format, "Mach-O32") || equal(format, "Mach-O64")) format = "MACH";
     for (size_t i = 0; i < sizeof(connections) / sizeof(*connections); ++i) {
         const die_connection *entry = &connections[i];
-        if (!equal(format, entry->format) || !equal(name, entry->name) ||
-            (category && !equal(category, entry->category))) continue;
+        if (equal(entry->format, "PE64")) {
+            if (!pe64) continue;
+        } else if (!equal(format, entry->format)) continue;
+        if (!equal(name, entry->name) || (category && !equal(category, entry->category))) continue;
         if (entry->major && (!starts_with(version, entry->major) ||
             isdigit((unsigned char)version[strlen(entry->major)]))) continue;
         if (entry->unversioned_only && version != NULL) continue;
