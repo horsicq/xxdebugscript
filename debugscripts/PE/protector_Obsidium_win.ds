@@ -1,5 +1,5 @@
 // Author: hors <horsicq@gmail.com>
-/* Obsidium 1.2.5-1.4.x (PE32) unpacker.
+/* Obsidium 1.2-1.4.x (PE32) unpacker.
  *
  * Runs the Obsidium loader until execution reaches written application pages
  * outside the packed loader section, skipping its transient image stubs, then
@@ -21,6 +21,16 @@
  * lives unaligned in the loader section with the dispatcher at ctx+0x30 and
  * metadata at ctx+0x44, and some variants perform a slow linear CRC32 export
  * scan that needs a larger instruction budget.
+ *
+ * Obsidium 1.2 uses the same 12-byte thunk and table layout, but its restored
+ * IAT is split into separate short runs (one per module record, each ending
+ * in a sentinel slot) instead of one contiguous run, and its import names are
+ * hashed with a per-build custom CRC32 polynomial rather than the standard
+ * polynomial.  The lazy resolver keeps its hash helper and table in a
+ * self-decrypting block in the loader section, so the script monitors the
+ * legacy block decryptor prologues while the loader runs, and when the first
+ * lazy import resolution triggers the helper, captures the decrypted CRC
+ * table polynomial before rebuilding the image at the saved OEP.
  *
  * Obsidium 1.3.4.x-1.3.6.x keeps its IAT in the restored image pointing at
  * heap-resident `pushal/pushfd; mov r16,imm16; mov r8,imm8; jmp dispatcher`
@@ -59,8 +69,10 @@ var crcCustomTable = null, crcStdTable = null;
 var moduleCache = {};
 var entryRegs = null;
 var dateCheckHook = null, dateCheckHandled = false;
+var runtimeCrcPolys = [], cryptoBpIds = [], writtenExecBpId = 0;
+var waitingLegacyPoly = false, pendingLegacyEntry = 0;
 
-function getScriptInfo() { return { name: "Obsidium Protector (Windows PE32)", version: "1.2.0" }; }
+function getScriptInfo() { return { name: "Obsidium Protector (Windows PE32)", version: "1.3.0" }; }
 function getDescription() { return "Runs the Obsidium loader to the restored application, recovers its protected imports, and rebuilds the PE."; }
 function getDefaultOptions() { return 'OUTFILE="unpacked.exe";'; }
 function need(c, m) { if (!c) throw "Obsidium: " + m; }
@@ -430,8 +442,8 @@ function find1361IatRun(dispatcher) {
                     if (w <= lower || w >= upper) break;
                     var ps = parse1361Stub(w);
                     items.push(ps !== null && ps.target === dispatcher
-                               ? { kind: "p", raw16: ps.raw16, raw8: ps.raw8 }
-                               : { kind: "s" });
+                               ? { kind: "p", raw16: ps.raw16, raw8: ps.raw8, addr: p }
+                               : { kind: "s", addr: p });
                 } catch (e) { break; }
                 p += 4;
             }
@@ -440,6 +452,46 @@ function find1361IatRun(dispatcher) {
         }
     }
     return best !== null && best.items.length >= 32 ? best : null;
+}
+/* Obsidium 1.2 splits the IAT into separate short per-module runs (each
+ * followed by zero padding) instead of one contiguous run.  Collect every
+ * aligned run of slots referencing the dispatcher thunks in address order. */
+function find1361IatRuns(dispatcher) {
+    var lower = imageBase + imageSize, upper = imageBase + 0x8000000;
+    var out = [];
+    for (var si = 0; si < sections.length; ++si) {
+        if (si === entrySec) continue;
+        var s = sections[si];
+        var start = (imageBase + s.va + 3) & ~3;
+        var end = imageBase + Math.min(s.va + Math.max(s.vs, s.rawSize), imageSize) - 4;
+        var addr = start;
+        while (addr <= end) {
+            var st = null;
+            try { st = parse1361Stub(u32(addr)); } catch (e) { }
+            if (st === null || st.target !== dispatcher) { addr += 4; continue; }
+            var runStart = addr, items = [], p = addr;
+            while (p <= end) {
+                try {
+                    var w = u32(p);
+                    if (w <= lower || w >= upper) break;
+                    var ps = parse1361Stub(w);
+                    items.push(ps !== null && ps.target === dispatcher
+                               ? { kind: "p", raw16: ps.raw16, raw8: ps.raw8, addr: p }
+                               : { kind: "s", addr: p });
+                } catch (e2) { break; }
+                p += 4;
+            }
+            if (items.length >= 2) out.push({ start: runStart, items: items });
+            addr = p > addr ? p : addr + 4;
+        }
+    }
+    if (out.length === 0) return null;
+    out.sort(function (a, b) { return a.start - b.start; });
+    var items = [];
+    for (var ri = 0; ri < out.length; ++ri) {
+        for (var ii = 0; ii < out[ri].items.length; ++ii) items.push(out[ri].items[ii]);
+    }
+    return { start: out[0].start, runs: out, items: items, multiRun: true };
 }
 function group1361Items(items) {
     var groups = [], byRaw = {}, cur = -1;
@@ -452,10 +504,10 @@ function group1361Items(items) {
                 groups.push({ raw8: it.raw8, slots: [] });
                 byRaw[it.raw8] = cur;
             }
-            groups[cur].slots.push({ index: i, pushal: true, raw16: it.raw16 });
+            groups[cur].slots.push({ index: i, addr: it.addr, pushal: true, raw16: it.raw16 });
         } else {
             if (cur < 0) return null;
-            groups[cur].slots.push({ index: i, pushal: false, raw16: 0 });
+            groups[cur].slots.push({ index: i, addr: it.addr, pushal: false, raw16: 0 });
         }
     }
     if (groups.length < 1 || groups.length > 64) return null;
@@ -634,27 +686,27 @@ function find1361WrapOffsets(dispatcher, ctx) {
 }
 function recoverImports1361() {
     var dispatcher = findDispatcher1361();
-    need(dispatcher !== 0, "cannot locate the Obsidium 1.3.x import dispatcher");
+    need(dispatcher !== 0, "cannot locate the Obsidium import dispatcher");
     var run = find1361IatRun(dispatcher);
-    need(run !== null, "cannot locate the Obsidium 1.3.x import thunk table");
+    if (run === null) run = find1361IatRuns(dispatcher);
+    need(run !== null, "cannot locate the Obsidium import thunk table");
     var grouped = group1361Items(run.items);
-    need(grouped !== null, "unsupported Obsidium 1.3.x thunk grouping");
+    need(grouped !== null, "unsupported Obsidium thunk grouping");
     var groups = grouped.groups, groupCount = groups.length;
     var iatRva = (run.start - imageBase) >>> 0;
     var tableInfo = find1361Table(dispatcher, iatRva, groupCount);
-    need(tableInfo !== null && tableInfo.table !== 0, "cannot locate the Obsidium 1.3.x import metadata");
+    need(tableInfo !== null && tableInfo.table !== 0, "cannot locate the Obsidium import metadata");
     var table = tableInfo.table, tableRecOff = tableInfo.recOff;
     var ctx = find1361Context(dispatcher, table);
-    need(ctx !== 0, "cannot locate the Obsidium 1.3.x loader context");
+    need(ctx !== 0, "cannot locate the Obsidium loader context");
     var wrapOffsets1361 = find1361WrapOffsets(dispatcher, ctx);
 
-    var polys = discoverCrcPolys();
-    var chosenPoly = 0xedb88320;
-    for (var pi = 0; pi < polys.length; ++pi) if (polys[pi] !== 0xedb88320) { chosenPoly = polys[pi]; break; }
-    crcCustomTable = makeCrcTable(chosenPoly);
-    moduleCache = {};
-    DEBUGGER.log("Obsidium: 1.3.x dispatcher=" + hex(dispatcher) + " ctx=" + hex(ctx) + " table=" + hex(table) +
-                 " modules=" + groupCount + " key16=" + hex(grouped.key16) + " import-hash poly=" + hex(chosenPoly));
+    var discovered = discoverCrcPolys();
+    var candidates = [];
+    function addPolyCandidate(poly) { if (candidates.indexOf(poly) < 0) candidates.push(poly); }
+    for (var rp = 0; rp < runtimeCrcPolys.length; ++rp) addPolyCandidate(runtimeCrcPolys[rp]);
+    for (var pi = 0; pi < discovered.length; ++pi) addPolyCandidate(discovered[pi]);
+    addPolyCandidate(0xedb88320);
 
     var special1361 = { 0: "GetVersion", 1: "GetCurrentProcess", 2: "GetCurrentProcessId", 3: "GetCommandLineA", 4: "lstrlenA" };
     var special40 = { 0: "VirtualQuery", 2: "FreeResource", 3: "ExitProcess" };
@@ -684,7 +736,7 @@ function recoverImports1361() {
                 } else if (low === 8) name = special1361[d1];
                 else if (low === 0x40) name = special40[d1];
                 else if (low === 0x80) name = wrapOffsets1361 ? resolveWrapperApi(ctx, d1, mbase, wrapOffsets1361) : null;
-                var slotRva = (run.start - imageBase + sl.index * 4) >>> 0;
+                var slotRva = (sl.addr !== undefined ? sl.addr - imageBase : run.start - imageBase + sl.index * 4) >>> 0;
                 if (!name) {
                     unresolved++;
                     continue;
@@ -694,15 +746,26 @@ function recoverImports1361() {
         }
         return { resolved: resolved, unresolved: unresolved };
     }
-    var bestKey = -1, best = null, bestCount = -1;
-    for (var key8 = 0; key8 < 256; ++key8) {
-        var cand = decodeFor(key8);
-        if (cand === null) continue;
-        if (cand.resolved.length > bestCount) {
-            bestCount = cand.resolved.length; best = cand; bestKey = key8;
+    var maxResolvable = 0;
+    for (var gmi = 0; gmi < groupCount; ++gmi) maxResolvable += Math.max(0, groups[gmi].slots.length - 1);
+    var bestKey = -1, best = null, bestCount = -1, chosenPoly = 0xedb88320;
+    for (var ci = 0; ci < candidates.length; ++ci) {
+        crcCustomTable = makeCrcTable(candidates[ci]);
+        moduleCache = {};
+        for (var key8 = 0; key8 < 256; ++key8) {
+            var cand = decodeFor(key8);
+            if (cand === null) continue;
+            if (cand.resolved.length > bestCount) {
+                bestCount = cand.resolved.length; best = cand; bestKey = key8; chosenPoly = candidates[ci];
+            }
         }
+        if (bestCount >= maxResolvable) break;
     }
-    need(best !== null, "cannot decode Obsidium 1.3.x import keys");
+    need(best !== null, "cannot decode Obsidium import keys");
+    crcCustomTable = makeCrcTable(chosenPoly);
+    moduleCache = {};
+    DEBUGGER.log("Obsidium: 1.3.x dispatcher=" + hex(dispatcher) + " ctx=" + hex(ctx) + " table=" + hex(table) +
+                 " modules=" + groupCount + " key16=" + hex(grouped.key16) + " import-hash poly=" + hex(chosenPoly));
     var sentinels = groupCount;
     best.resolved.sort(function (a, b) { return a.slotRva - b.slotRva; });
     DEBUGGER.log("Obsidium: 1.3.x import slots resolved=" + best.resolved.length + " sentinels=" + sentinels +
@@ -949,12 +1012,135 @@ function saveDump(dump, entry, base, source) {
     DEBUGGER.log("Obsidium: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(entry - base) + " base=" + hex(base) + " [" + source + "]");
     DEBUGGER.stop();
 }
+function finalizeOep(entryAddr) {
+    recoverImports();
+    var dump = null;
+    try { dump = DEBUGGER.dumpAndRebuildAsPE(entryAddr); } catch (e3) { throw "Obsidium: dumpAndRebuildAsPE failed: " + e3; }
+    saveDump(dump, entryAddr, imageBase, "application image");
+}
+function clearLegacyCryptoBreakpoints() {
+    for (var i = 0; i < cryptoBpIds.length; ++i) {
+        try { DEBUGGER.removeBreakpoint(cryptoBpIds[i]); } catch (e) { }
+    }
+    cryptoBpIds = [];
+}
+function crcTableMatchesAt(addr, poly) {
+    try {
+        for (var j = 1; j < 8; ++j) if (u32(addr + j * 4) !== crcByteForPoly(j, poly)) return false;
+        var tab = makeCrcTable(poly);
+        for (var i = 0; i < 256; ++i) if (u32(addr + i * 4) !== tab[i]) return false;
+        return true;
+    } catch (e) { return false; }
+}
+function findCrcPolyInRange(start, end) {
+    for (var a = start; a + 0x404 <= end; ++a) {
+        try {
+            if (u32(a) !== 0) continue;
+            var poly = u32(a + 0x200);
+            if (poly === 0 || poly === 0xffffffff) continue;
+            if (crcTableMatchesAt(a, poly)) return { addr: a, poly: poly };
+        } catch (e) { }
+    }
+    return null;
+}
+function finishLegacyOep() {
+    if (!waitingLegacyPoly) return;
+    waitingLegacyPoly = false;
+    clearLegacyCryptoBreakpoints();
+    DEBUGGER.log("Obsidium: rebuilding at saved OEP " + hex(pendingLegacyEntry) + " after lazy resolver exposed its hash table");
+    finalizeOep(pendingLegacyEntry);
+}
+/* Obsidium 1.2/1.2.5 keep self-decrypting helper blocks in the legacy loader
+ * section.  Each block starts with a call to a decryptor stub whose prologue is
+ * `pushal; sub dword [esp+0x20],5` and ends with `popal; ...; ret`.  Watch
+ * those stubs so that when the 1.2 lazy import resolver decrypts its hash
+ * helper and CRC table, the table can be captured while it is in memory. */
+function installObsidiumLegacyCryptoCapture() {
+    var es = sections[entrySec];
+    if (es.chars !== 0xc0000040) return;
+    var secStart = (imageBase + es.va) >>> 0;
+    var secEnd = (imageBase + es.va + Math.min(Math.max(es.vs, es.rawSize), imageSize - es.va)) >>> 0;
+    function makeRetHandler(blockBase) {
+        return function () {
+            try {
+                var hit = findCrcPolyInRange(blockBase, Math.min((blockBase + 0x2000) >>> 0, secEnd));
+                if (hit === null) return;
+                if (runtimeCrcPolys.indexOf(hit.poly) < 0) {
+                    runtimeCrcPolys.push(hit.poly);
+                    DEBUGGER.log("Obsidium: captured runtime import-hash poly=" + hex(hit.poly) + " table=" + hex(hit.addr) + " block=" + hex(blockBase));
+                }
+                if (waitingLegacyPoly) finishLegacyOep();
+            } catch (e1) { DEBUGGER.log("Obsidium: legacy hash table scan error " + e1); }
+        };
+    }
+    function makeDecryptorHandler(D, retAddr) {
+        return function () {
+            try {
+                var sp = DEBUGGER.reg("esp") >>> 0;
+                var blockBase = (u32(sp + 0x20) - 5) >>> 0;
+                DEBUGGER.setBreakpointOnce(retAddr, makeRetHandler(blockBase));
+            } catch (e) { DEBUGGER.log("Obsidium: legacy decryptor hit error " + e); }
+        };
+    }
+    try {
+        for (var p = secStart; p + 0x60 < secEnd; ++p) {
+            /* The pushal/opaque prologue varies, but the decryptor always
+             * subtracts 5 from the saved return address at [esp+0x20]. */
+            if (u8(p) !== 0x83 || u8(p + 1) !== 0x6c || u8(p + 2) !== 0x24 || u8(p + 3) !== 0x20 || u8(p + 4) !== 0x05) continue;
+            var jne = -1;
+            for (var i = 5; i < 0xc0 && p + i + 6 < secEnd; ++i) {
+                if (u8(p + i) === 0x0f && u8(p + i + 1) === 0x85) {
+                    var rel = i32(u32(p + i + 2));
+                    var tgt = i + 6 + rel;
+                    if (tgt >= 0 && tgt < i) { jne = i; break; }
+                }
+            }
+            if (jne < 0) continue;
+            var pos = jne + 6, cf = -1, sawPop = false, retOff = -1;
+            for (var step = 0; step < 40; ++step) {
+                var b = u8(p + pos);
+                if (b === 0xf8) { cf = 0; pos += 1; }
+                else if (b === 0xf9) { cf = 1; pos += 1; }
+                else if (b === 0xf5) { cf = cf < 0 ? -1 : 1 - cf; pos += 1; }
+                else if (b === 0xeb) {
+                    var r8 = u8(p + pos + 1);
+                    if (r8 >= 0x80) r8 -= 0x100;
+                    pos = pos + 2 + r8;
+                } else if (b === 0x72 || b === 0x73) {
+                    var rj = u8(p + pos + 1);
+                    if (rj >= 0x80) rj -= 0x100;
+                    if (cf < 0) break;
+                    var take = (b === 0x72 && cf === 1) || (b === 0x73 && cf === 0);
+                    pos = take ? pos + 2 + rj : pos + 2;
+                } else if (b === 0x61) { sawPop = true; pos += 1; }
+                else if (b === 0xc3) { if (sawPop) retOff = pos; break; }
+                else break;
+            }
+            if (retOff < 0) continue;
+            var D = p, retAddr = (p + retOff) >>> 0;
+            var bpId = DEBUGGER.setBreakpoint(D, makeDecryptorHandler(D, retAddr), 1);
+            if (bpId) cryptoBpIds.push(bpId);
+        }
+    } catch (e2) { DEBUGGER.log("Obsidium: legacy crypto capture install error " + e2); }
+}
+function needsLegacyRuntimePoly() {
+    if (sections[entrySec].chars !== 0xc0000040) return false;
+    if (cryptoBpIds.length === 0) return false;
+    var dispatcher = 0;
+    try { dispatcher = findDispatcher1361(); } catch (e) { return false; }
+    if (!dispatcher) return false;
+    try { if (find1361IatRun(dispatcher) !== null) return false; } catch (e2) { }
+    return true;
+}
 function init() {
     OUTFILE = DEBUGGER.getOption("OUTFILE");
     need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
     need(PE.isPE(), "expected a Windows PE image");
     need(PE.getMachine() === 0x14c, "expected an x86 PE32 image");
-    DEBUGGER.onExit(function () { if (!saved) throw "Obsidium: target exited before restored code ran"; });
+    DEBUGGER.onExit(function () {
+        if (waitingLegacyPoly && !saved) throw "Obsidium: target exited before lazy resolver exposed its import hash table";
+        if (!saved) throw "Obsidium: target exited before restored code ran";
+    });
     DEBUGGER.create(function () { DEBUGGER.setEntryPointBreakpoint(atEntry); });
 }
 function atEntry() {
@@ -988,6 +1174,7 @@ function atEntry() {
     need((sections[entrySec].chars & 0x20000000) !== 0 || sections[entrySec].chars === 0xc0000040,
          "entry section is not executable");
     need(sections[0].rawSize === 0, "first section is not zero-raw");
+    installObsidiumLegacyCryptoCapture();
     initCrcTables();
     entryRegs = { esp: DEBUGGER.reg("esp"), ebp: DEBUGGER.reg("ebp"), ebx: DEBUGGER.reg("ebx"),
                   ecx: DEBUGGER.reg("ecx"), edx: DEBUGGER.reg("edx"), esi: DEBUGGER.reg("esi"),
@@ -996,7 +1183,7 @@ function atEntry() {
     installObsidium130DateHook();
     var es = sections[entrySec];
     var esStart = es.va, esEnd = Math.max(es.va + es.vs, es.va + es.rawSize);
-    DEBUGGER.setWrittenExecBreakpoint(function () {
+    writtenExecBpId = DEBUGGER.setWrittenExecBreakpoint(function () {
         var ip = DEBUGGER.ip();
         if (ip < imageBase + 0x1000 || ip >= imageBase + imageSize) return;
         var si = sectionAt(ip - imageBase);
@@ -1009,10 +1196,18 @@ function atEntry() {
         var restoredEntry = tryRestoreRemovedEntry(ip);
         if (restoredEntry !== 0) entryAddr = restoredEntry;
         try { DEBUGGER.writeU32(imageBase + nt + 24 + 16, (entryAddr - imageBase) >>> 0); } catch (e) { }
-        recoverImports();
-        var dump = null;
-        try { dump = DEBUGGER.dumpAndRebuildAsPE(entryAddr); } catch (e3) { throw "Obsidium: dumpAndRebuildAsPE failed: " + e3; }
-        saveDump(dump, entryAddr, imageBase, "application image");
+        if (needsLegacyRuntimePoly()) {
+            pendingLegacyEntry = entryAddr;
+            waitingLegacyPoly = true;
+            if (writtenExecBpId) {
+                try { DEBUGGER.removeBreakpoint(writtenExecBpId); } catch (e0) { }
+                writtenExecBpId = 0;
+            }
+            DEBUGGER.log("Obsidium: waiting for legacy lazy resolver to decrypt its import hash table");
+            return;
+        }
+        clearLegacyCryptoBreakpoints();
+        finalizeOep(entryAddr);
     }, 0);
     DEBUGGER.setWrittenExecSkip(imageBase + esStart, imageBase + esEnd);
     DEBUGGER.setWrittenExecSkip(imageBase + imageSize, 0xffffffff);
