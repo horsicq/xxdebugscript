@@ -51,6 +51,14 @@ The generic entry points are `xxdebug_script_new_target`,
 emulator must remain alive until its script is freed. Do not use an engine
 concurrently with its script.
 
+## Checking syntax
+
+Use `xxdebug_script_check_file(path, error, sizeof(error))` with a caller-owned
+character buffer. It returns 1 for parseable source or decodable xx_js
+bytecode. It requires no target and executes no script code. It does not
+verify entry points, callbacks or option values. Use `xxdebug_script_describe`
+only when evaluating the file to read its metadata is intended.
+
 ## Scripts
 
 Scripts normally define `getScriptInfo`, `getDescription`,

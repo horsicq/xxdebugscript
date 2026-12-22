@@ -5003,43 +5003,63 @@ int xxdebug_script_run(xxdebug_script *s, const char *source, size_t size, const
     return result;
 }
 
-int xxdebug_script_run_file(xxdebug_script *s, const char *script_path, const char **error)
+static char *script_file_data(const char *path, size_t *size, const char **error)
 {
-    char *buf;
-    int rc;
-
-    if (error) *error = NULL;
-    if (!s) return 0;
-    if (!script_path || !*script_path) {
-        set_error(s, "missing script path");
-        if (error) *error = s->error;
-        return 0;
+    if (!path || !*path) {
+        *error = "missing script path";
+        return NULL;
     }
-    xx_io_device *file = xx_io_file_open(script_path, "rb");
+    xx_io_device *file = xx_io_file_open(path, "rb");
     if (!file) {
-        set_error(s, "cannot open script");
-        if (error) *error = s->error;
-        return 0;
+        *error = "cannot open script";
+        return NULL;
     }
     int64_t n = xx_io_size(file);
     if (n <= 0 || (uint64_t)n >= SIZE_MAX / 2) {
-        set_error(s, n == 0 ? "empty script" : "cannot read script size");
-        if (error) *error = s->error;
+        *error = n == 0 ? "empty script" : "cannot read script size";
         xx_io_close(file);
-        return 0;
+        return NULL;
     }
-    size_t size = (size_t)n;
-    buf = (char *)malloc(size + 1u);
-    if (!buf || !xx_io_read_at(file, 0, buf, size)) {
-        set_error(s, buf ? "cannot read script" : "out of memory reading script");
-        if (error) *error = s->error;
+    *size = (size_t)n;
+    char *buf = (char *)malloc(*size + 1);
+    if (!buf || !xx_io_read_at(file, 0, buf, *size)) {
+        *error = buf ? "cannot read script" : "out of memory reading script";
         free(buf);
         xx_io_close(file);
+        return NULL;
+    }
+    buf[*size] = 0;
+    xx_io_close(file);
+    return buf;
+}
+
+int xxdebug_script_check_file(const char *script_path, char *error, size_t capacity)
+{
+    const char *message = NULL;
+    size_t size = 0;
+    char *buf = script_file_data(script_path, &size, &message);
+    JSCtx *js = buf ? js_new() : NULL;
+    int ok = js && js_check_program(js, buf, size, script_path);
+    if (buf && !ok) message = js ? js_error(js) : "cannot initialize JavaScript parser";
+    if (error && capacity) snprintf(error, capacity, "%s", ok ? "" : message ? message : "invalid script");
+    if (js) js_free(js);
+    free(buf);
+    return ok;
+}
+
+int xxdebug_script_run_file(xxdebug_script *s, const char *script_path, const char **error)
+{
+    if (error) *error = NULL;
+    if (!s) return 0;
+    const char *message = NULL;
+    size_t size = 0;
+    char *buf = script_file_data(script_path, &size, &message);
+    if (!buf) {
+        set_error(s, message);
+        if (error) *error = s->error;
         return 0;
     }
-    buf[size] = '\0';
-    xx_io_close(file);
-    rc = run_buffer(s, buf, size, script_path, error);
+    int rc = run_buffer(s, buf, size, script_path, error);
     free(buf);
     return rc;
 }
@@ -5088,22 +5108,13 @@ static char *describe_call(JSCtx *c, const char *fn, const char *key)
 int xxdebug_script_describe(const char *script_path, xxdebug_script_info *info, char *error, size_t error_capacity)
 {
     xxdebug_script *s;
-    xx_io_device *file;
-    char *source = NULL;
     const char *failure = NULL;
-    int64_t n;
+    size_t n = 0;
     if (error && error_capacity) error[0] = 0;
     if (!info) return 0;
     memset(info, 0, sizeof(*info));
-    if (!script_path) return 0;
-    file = xx_io_file_open(script_path, "rb");
-    if (!file) failure = "cannot open script";
-    else if ((n = xx_io_size(file)) < 0 || (uint64_t)n >= SIZE_MAX / 2) failure = "cannot read script";
-    else if (!n) failure = "empty script";
-    else if (!(source = (char *)malloc((size_t)n + 1u)) || !xx_io_read_at(file, 0, source, (size_t)n)) failure = "cannot read script";
-    else if (!js_is_bytecode(source, (size_t)n) && memchr(source, 0, (size_t)n)) failure = "embedded NUL in script source";
-    else source[n] = 0;
-    if (file) xx_io_close(file);
+    char *source = script_file_data(script_path, &n, &failure);
+    if (source && !js_is_bytecode(source, n) && memchr(source, 0, n)) failure = "embedded NUL in script source";
     if (failure) {
         free(source);
         if (error && error_capacity) snprintf(error, error_capacity, "%s", failure);
@@ -5116,7 +5127,7 @@ int xxdebug_script_describe(const char *script_path, xxdebug_script_info *info, 
         return 0;
     }
     js_clear_error(s->js);
-    if (js_is_bytecode(source, (size_t)n) ? !js_eval_nested_bytecode(s->js, source, (size_t)n, script_path) : !js_eval(s->js, source, script_path, NULL))
+    if (js_is_bytecode(source, n) ? !js_eval_nested_bytecode(s->js, source, n, script_path) : !js_eval(s->js, source, script_path, NULL))
         failure = js_error(s->js);
     else {
         info->name = describe_call(s->js, "getScriptInfo", "name");

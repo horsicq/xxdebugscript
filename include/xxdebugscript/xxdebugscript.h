@@ -145,6 +145,10 @@ XXDEBUGSCRIPT_API int xxdebug_script_set_options(xxdebug_script *script, const c
  */
 XXDEBUGSCRIPT_API int xxdebug_script_run(xxdebug_script *script, const char *source, size_t size, const char *name, const char **error);
 
+/* Parse a .ds file without evaluating it or creating a debug target.
+ * Returns 1 on success. The optional error buffer receives a diagnostic. */
+XXDEBUGSCRIPT_API int xxdebug_script_check_file(const char *script_path, char *error, size_t capacity);
+
 /* Convenience: read the script file from disk and run it. */
 XXDEBUGSCRIPT_API int xxdebug_script_run_file(xxdebug_script *script, const char *script_path, const char **error);
 
