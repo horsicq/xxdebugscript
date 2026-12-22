@@ -138,6 +138,8 @@ XXDEBUGSCRIPT_API int xxdebug_script_set_options(xxdebug_script *script, const c
 /*
  * Evaluate a script (source text or precompiled xx_js bytecode), call its
  * init(), and, if it asked to debug, drive the session to completion.
+ * size counts bytes. In-memory text may include a final NUL in size but
+ * does not need a terminator. Embedded NULs and empty input are rejected.
  * Returns 1 on success, 0 on error with a message in *error (owned by the
  * script object).
  */
