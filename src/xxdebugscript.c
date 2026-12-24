@@ -1652,6 +1652,19 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                 fprintf(stderr, "[xxdebugscript] degenerate live geometry, using the file header\n");
         }
     }
+    /* UPX 0.72 TCC images retain a complete four-row section table even when
+     * SizeOfHeaders ends in the middle of its last row. The rebuilt file can
+     * give that table a properly aligned home; subsequent section emission
+     * assigns fresh raw offsets, so no packed raw-data overlap is preserved. */
+    if (header_replaced && nsec > 0u && nsec <= 96u) {
+        uint64_t table_end = (uint64_t)opt + rd16(hdr + nt + 20) + (uint64_t)nsec * 40u;
+        if (table_end > soh && table_end <= hr && table_end <= soi) {
+            uint64_t grown_headers = (table_end + falign - 1u) / falign * falign;
+            if (grown_headers > soi || grown_headers > UINT32_MAX) goto failure;
+            soh = (uint32_t)grown_headers;
+            put32(hdr + opt + 60, soh);
+        }
+    }
     /* Some protectors (Private EXE Protector) restore/generate code beyond the
      * declared SizeOfImage and execute it there. Grow the dump window so the
      * OEP is inside the image; the last section is grown below to cover it. */

@@ -1,43 +1,30 @@
 // Author: hors <horsicq@gmail.com>
 /* PESpin 1.33 Windows PE32 unpacker.
  *
- * PESpin erases the original entry prologue (the first 0x25 bytes of the
- * first section stay zero), restores the image at run time and transfers to
- * the restored entry (RVA 0x1025 in the 1.33 corpus sample) with a prepared
- * EBP frame and ZF=1. The restored code calls a few dynamically resolved APIs
- * through unaligned pointer slots that hold loader heap thunks of the form
+ * The loader executes stolen entry initialization itself, erases the original
+ * prologue and resumes inside the restored application.  Written-execution
+ * breakpoints identify the compiler-specific resume sequences:
  *
- *     EB 01 ?? 68 <api address> C3
+ * - MSVC 6 resumes after its GetVersion setup.  The live EBP frame retains the
+ *   original scope-table and handler addresses and reveals the local size;
+ *   these values reconstruct the erased 0x47-byte prologue exactly.
+ * - Delphi resumes at the first RTL helper.  Its start argument identifies
+ *   the CUI/GUI entry layout, allowing the short original entry to be rebuilt
+ *   before the unemulated RTL path raises runtime error 216.
  *
- * and ends with "mov eax, 0x12345678; leave; ret".
- *
- * At the restored entry the script:
- *   1. rewrites each "mov eax, [slot]; call eax" call site in the restored
- *      entry to "call dword ptr [new aligned slot]" and copies the API
- *      address into the erased prologue area, so the rebuild's import
- *      reconstruction records MessageBoxA/KillTimer/ShellExecuteA like the
- *      other restored IAT slots;
- *   2. installs a small frame-setup entry stub in the erased prologue
- *      (push ebp; mov ebp,esp; sub esp,0x10; xor eax,eax; jmp restored entry)
- *      reproducing the loader's frame and ZF=1; and
- *   3. rebuilds the image with the header-recovery options (the loader
- *      destroys the live section table and header, so the on-disk header and
- *      section table are restored). The dump enters the MessageBox path and
- *      returns 0x12345678 through the process return sentinel.
- *
- * The restored entry RVA is 0x1025 for the verified PESpin 1.33 layout; other
- * versions/OEP layouts fail the entry check cleanly. */
+ * The rebuilt PE uses the original entry and bytes, not a synthetic resume
+ * stub.  The on-disk section table is authoritative because PESpin destroys
+ * the live header while unpacking. */
 var OUTFILE = "unpacked.exe";
-var base = 0, saved = false, patched = 0;
-var OEP_RVA = 0x1025;
+var base = 0, saved = false;
 var ENTRY_SIG = "eb016860e8000000008b1c2483c312812be8b10600fe4bfd822c24";
 var VERSION_BYTE = 0x77; /* PESpin 1.33 */
 
 function getScriptInfo() {
-    return { name: "PESpin (Windows)", version: "1.0.0" };
+    return { name: "PESpin (Windows)", version: "1.1.0" };
 }
 function getDescription() {
-    return "Runs the PESpin 1.33 loader to the restored entry, rewires its runtime API slots and rebuilds the PE with a frame-setup entry stub.";
+    return "Runs the PESpin 1.33 loader to restored MSVC or Delphi code, reconstructs the erased original entry prologue and rebuilds the PE.";
 }
 function getDefaultOptions() {
     return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;ALLOW_HEADER_CHANGE=true;RESTORE_SECTION_TABLE=true;HEADER_FROM_FILE=true;';
@@ -80,62 +67,94 @@ function init() {
 function atEntry() {
     base = DEBUGGER.imageBase();
     need(base > 0, "invalid image base");
-    var oep = base + OEP_RVA;
-    DEBUGGER.log("PESpin: entry=" + hex(DEBUGGER.ip()) + " base=" + hex(base) + " waiting for restored entry " + hex(oep));
-    DEBUGGER.setHardwareBreakpoint(oep, atRestoredEntry, 1);
+    DEBUGGER.log("PESpin: entry=" + hex(DEBUGGER.ip()) + " base=" + hex(base) + " waiting for restored code");
+    DEBUGGER.setWrittenExecBreakpoint(function(){
+        var pc=DEBUGGER.ip();
+        if(pc>=base+0x1000&&pc<base+0x9000&&DEBUGGER.readU32(pc)===0xe8006a50){atDelphiResume(pc);return;}
+        if(pc>=base+0x1047&&pc<base+0x9000&&DEBUGGER.readU8(pc)===0x03&&DEBUGGER.readU8(pc+1)===0xca&&
+           DEBUGGER.readU8(pc+2)===0x89&&DEBUGGER.readU8(pc+3)===0x0d){atMsvcResume(pc);return;}
+    });
 }
 
-function atRestoredEntry() {
-    var oep = DEBUGGER.ip();
-    need(oep === base + OEP_RVA, "unexpected restored entry " + hex(oep));
-    /* Restored 1.33 entry starts with the MessageBox/printf branch (74 5E C7 ...). */
-    need(DEBUGGER.readU8(oep) === 0x74 && DEBUGGER.readU8(oep + 1) === 0x5e && DEBUGGER.readU8(oep + 2) === 0xc7,
-        "restored entry code does not look like the PESpin 1.33 layout");
-    var sawMessageBox = false;
-    patched = 0;
-    var limit = oep + 0x90;
-    var p = oep;
-    for (; p + 7 <= limit; ++p) {
-        if (DEBUGGER.readU8(p) !== 0xa1 || DEBUGGER.readU8(p + 5) !== 0xff || DEBUGGER.readU8(p + 6) !== 0xd0) continue;
-        var slot = DEBUGGER.readU32(p + 1) >>> 0;
-        if (slot < base || slot >= base + 0x800000) continue;
-        var thunk = 0, api = 0, sym = null;
-        try {
-            thunk = DEBUGGER.readU32(slot);
-            if (DEBUGGER.readU8(thunk) !== 0xeb || DEBUGGER.readU8(thunk + 1) !== 0x01 ||
-                DEBUGGER.readU8(thunk + 3) !== 0x68 || DEBUGGER.readU8(thunk + 8) !== 0xc3) continue;
-            api = DEBUGGER.readU32(thunk + 4) >>> 0;
-            sym = DEBUGGER.symbolName(api, true);
-        } catch (e) { continue; }
-        need(api >= 0x10000, "invalid runtime API target for slot " + hex(slot));
-        need(patched < 5, "too many PESpin runtime API call sites");
-        var newSlot = base + 0x1010 + patched * 4;
-        DEBUGGER.writeU32(newSlot, api);
-        DEBUGGER.writeU8(p, 0xff);
-        DEBUGGER.writeU8(p + 1, 0x15);
-        DEBUGGER.writeU32(p + 2, newSlot);
-        DEBUGGER.writeU8(p + 6, 0x90);
-        if (sym && String(sym).toLowerCase().indexOf("messageboxa") >= 0) sawMessageBox = true;
-        DEBUGGER.log("PESpin: call site " + hex(p) + " slot " + hex(slot) + " -> " + hex(newSlot) + " " + (sym || ""));
-        ++patched;
+function atDelphiResume(target) {
+    var esp = DEBUGGER.reg("esp") >>> 0, start = DEBUGGER.reg("eax") >>> 0;
+    var ret = DEBUGGER.readU32(esp) >>> 0;
+    need(target >= base && target < base + 0x800000 && start >= base && start < base + 0x800000 &&
+         ret >= base && ret < base + 0x800000, "invalid Delphi RTL resume state");
+    var console = start - target === 0x178;
+    need(console || start - target === 0x180, "unrecognized Delphi RTL entry geometry");
+    var ret = start + (console ? 0x38 : 0x30);
+    var oep = ret - (console ? 0x18 : 0x10);
+    var code;
+    if (console) {
+        var flag = base + 0x40bc, flagPointer = DEBUGGER.readU32(flag) >>> 0;
+        need(flagPointer >= base && flagPointer < base + 0x800000 && DEBUGGER.readU8(flagPointer) === 1,
+             "Delphi console flag was not initialized");
+        code = [0x55,0x8b,0xec,0x83,0xc4,0xf4,0xa1,0,0,0,0,0xc6,0x00,0x01,
+                0xb8,0,0,0,0,0xe8,0,0,0,0];
+    } else {
+        code = [0x55,0x8b,0xec,0x83,0xc4,0xf4,0xb8,0,0,0,0,0xe8,0,0,0,0];
     }
-    need(patched > 0, "no PESpin runtime API call sites found in the restored entry");
-    need(sawMessageBox, "PESpin runtime API table has no MessageBoxA slot");
-    /* Frame-setup stub in the erased prologue; returns through the original
-     * process return sentinel with EAX = 0x12345678 after the MessageBox. */
-    var stubAddr = base + 0x1000;
-    var stub = [0x55, 0x8b, 0xec, 0x83, 0xec, 0x10, 0x31, 0xc0];
+    function put32(offset, value) {
+        code[offset] = value & 0xff; code[offset + 1] = (value >>> 8) & 0xff;
+        code[offset + 2] = (value >>> 16) & 0xff; code[offset + 3] = (value >>> 24) & 0xff;
+    }
+    if (console) { put32(7, base + 0x40bc); put32(15, start); put32(20, target - ret); }
+    else { put32(7, start); put32(12, target - ret); }
     var i = 0;
-    for (; i < stub.length; ++i) DEBUGGER.writeU8(stubAddr + i, stub[i]);
-    var rel = (oep - (stubAddr + 8 + 5)) >>> 0;
-    DEBUGGER.writeU8(stubAddr + 8, 0xe9);
-    DEBUGGER.writeU32(stubAddr + 9, rel);
-    var dump = null;
-    try { dump = DEBUGGER.dumpAndRebuildAsPE(stubAddr); } catch (e) { dump = null; }
-    need(dump !== null, "dumpAndRebuildAsPE returned null");
+    for (; i < code.length; ++i) DEBUGGER.writeU8(oep + i, code[i]);
+    var dump = DEBUGGER.dumpAndRebuildAsPE(oep);
+    need(dump !== null, "cannot rebuild the restored Delphi entry");
     need(dump.save(OUTFILE), "cannot write " + OUTFILE);
     saved = true;
-    DEBUGGER.log("PESpin: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(stubAddr) + " restored=" + hex(oep));
+    DEBUGGER.log("PESpin: restored Delphi " + (console ? "CUI" : "GUI") + " prologue at " + hex(oep) + ", RTL=" + hex(target));
+    DEBUGGER.stop();
+}
+
+function atMsvcResume(resume) {
+    need(resume >= base + 0x1047 && DEBUGGER.readU8(resume) === 0x03 && DEBUGGER.readU8(resume + 1) === 0xca &&
+         DEBUGGER.readU8(resume + 2) === 0x89 && DEBUGGER.readU8(resume + 3) === 0x0d &&
+         DEBUGGER.readU8(resume + 8) === 0xc1 && DEBUGGER.readU8(resume + 9) === 0xe8 &&
+         DEBUGGER.readU8(resume + 10) === 0x10 && DEBUGGER.readU8(resume + 11) === 0xa3,
+         "unrecognized MSVC resume sequence");
+    var ebp = DEBUGGER.reg("ebp") >>> 0, esp = DEBUGGER.reg("esp") >>> 0;
+    need(ebp > esp && ebp - esp >= 0x2c && ebp - esp <= 0x1000, "invalid restored MSVC frame");
+    var localSize = ebp - esp - 0x1c;
+    var oep = resume - 0x47;
+    var scope = DEBUGGER.readU32(ebp - 8) >>> 0, handler = DEBUGGER.readU32(ebp - 12) >>> 0;
+    need(scope >= base && scope < base + 0x800000 && handler >= base && handler < base + 0x800000,
+         "invalid MSVC exception-frame values");
+    var getVersionSlot = 0, p;
+    for (p = resume; p + 6 <= resume + 0x100; ++p) {
+        if (DEBUGGER.readU8(p) === 0xff && DEBUGGER.readU8(p + 1) === 0x15) {
+            getVersionSlot = DEBUGGER.readU32(p + 2) + 4;
+            break;
+        }
+    }
+    need(getVersionSlot, "GetVersion import slot was not found");
+    var version = DEBUGGER.readU32(resume + 4) >>> 0;
+    need(version >= base && version < base + 0x800000, "invalid MSVC version globals");
+    var code = [
+        0x55,0x8b,0xec,0x6a,0xff,0x68,0,0,0,0,0x68,0,0,0,0,
+        0x64,0xa1,0,0,0,0,0x50,0x64,0x89,0x25,0,0,0,0,
+        0x83,0xec,localSize,0x53,0x56,0x57,0x89,0x65,0xe8,0xff,0x15,0,0,0,0,
+        0x33,0xd2,0x8a,0xd4,0x89,0x15,0,0,0,0,
+        0x8b,0xc8,0x81,0xe1,0xff,0,0,0,0x89,0x0d,0,0,0,0,0xc1,0xe1,0x08
+    ];
+    function put32(offset, value) {
+        code[offset] = value & 0xff; code[offset + 1] = (value >>> 8) & 0xff;
+        code[offset + 2] = (value >>> 16) & 0xff; code[offset + 3] = (value >>> 24) & 0xff;
+    }
+    put32(6, scope); put32(11, handler); put32(39, getVersionSlot);
+    put32(49, version + 8); put32(63, version + 4);
+    need(code.length === 0x47, "internal MSVC prologue size mismatch");
+    var i = 0;
+    for (; i < code.length; ++i) DEBUGGER.writeU8(oep + i, code[i]);
+    var dump = DEBUGGER.dumpAndRebuildAsPE(oep);
+    need(dump !== null, "cannot rebuild the restored MSVC entry");
+    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    saved = true;
+    DEBUGGER.log("PESpin: restored MSVC prologue at " + hex(oep) + ", resume=" + hex(resume) + ", frame=" + hex(localSize));
     DEBUGGER.stop();
 }
 

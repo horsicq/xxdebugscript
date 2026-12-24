@@ -22,7 +22,7 @@ function atEntry(){
   if(rva>=size||extent>size-rva)throw "Generic PE32 invalid section bounds";
   if(entry>=base+rva&&entry<base+rva+extent){
    /* Some legacy packers append their loader to the original first section. */
-   if(rva==0x1000&&entry>base+rva){target=rva;targetSize=entry-base-rva;}
+   if(rva==0x1000&&entry>base+rva){target=rva;targetSize=extent;}
    continue;
   }
   if(rva>=0x1000&&(target<0||rva<target)){target=rva;targetSize=extent;}
@@ -35,6 +35,9 @@ function atEntry(){
 function atPayload(){
  var ip=DEBUGGER.ip();
  if(ip<targetStart||ip>=targetEnd)return;
+ /* WinUpack 0.32 executes a short restoration thunk at the section start
+  * before returning to the restored program. It is not the original entry. */
+ if(ip>=targetStart&&ip<targetStart+0x30)return;
  var output=DEBUGGER.dumpAndRebuildAsPE(ip);
  if(output==null||!output.save(OUTFILE))throw "Generic PE32 cannot save rebuilt payload";
  saved=true;

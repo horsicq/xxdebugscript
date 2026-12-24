@@ -3,7 +3,7 @@
  * then the decoded instruction-reassembly loop and its real final JZ to OEP.
  * No guest writes, synthetic success or filename/hash-selected address. */
 var OUTFILE="unpacked.exe",MAX_SCAN_SIZE=0x200;
-var base=0,end=0,entry=0,state=0,stage=0,payload=0,branch=0,oep=0,sp=0,ret=0,saved=false;
+var base=0,end=0,entry=0,state=0,stage=0,payload=0,branch=0,oep=0,sp=0,ret=0,saved=false,directModern=false;
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
     return { name: "Kkrunchy (Windows i386)", version: "1.1.0" };
@@ -106,9 +106,11 @@ function decoded(){
  DEBUGGER.setHardwareBreakpoint(oep,capture,1);
 }
 function decodedModern(){
- if(DEBUGGER.ip()!=stage||u8(stage)!=0xbf||u8(stage+5)!=0x89||u8(stage+6)!=0xfb)throw "unrecognized Kkrunchy 0.23a2+ reassembler";
- payload=u32(stage+1);
- var cursor=stage,limit=stage+MAX_SCAN_SIZE,found=0;
+ var code=stage;
+ if(u8(code)==0x53&&u8(code+1)==0xad&&u8(code+2)==0x56&&u8(code+3)==0x01&&u8(code+4)==0xc6)code+=5;
+ if(DEBUGGER.ip()!=stage||u8(code)!=0xbf||u8(code+5)!=0x89||u8(code+6)!=0xfb)throw "unrecognized Kkrunchy 0.23a2+ reassembler";
+ payload=u32(code+1);
+ var cursor=code,limit=code+MAX_SCAN_SIZE,found=0;
  while(cursor<=limit-9){var p=DEBUGGER.findSignature("3B 75 00 0F 84 ?? ?? ?? ??",cursor,limit-cursor);
  if(p==null)break;
  var target=p+9+s32(u32(p+5));
@@ -118,14 +120,33 @@ function decodedModern(){
  }
  cursor=p+1;
  }
+ if(!found){
+  cursor=code;directModern=true;
+  while(cursor<=limit-6){var q=DEBUGGER.findSignature("5D E9 ?? ?? ?? ??",cursor,limit-cursor);
+   if(q==null)break;
+   var directTarget=q+6+s32(u32(q+2));
+   if(directTarget>=payload&&directTarget<end&&(directTarget<stage||directTarget>=limit)){
+    if(found)throw "ambiguous Kkrunchy 0.23a2+ final direct transfer";
+    found=q;branch=q+1;oep=directTarget;
+   }
+   cursor=q+1;
+  }
+ }
  if(!found)throw "unsupported Kkrunchy 0.23a2+ final source comparison";
  branch=found;
  DEBUGGER.log("Kkrunchy 0.23a2+ output="+hex(payload)+" final_jz="+hex(branch+3)+" OEP="+hex(oep));
  DEBUGGER.setHardwareBreakpoint(oep,captureModern,1);
 }
 function captureModern(){
- if(DEBUGGER.ip()!=oep||u8(branch+3)!=0x0f||u8(branch+4)!=0x84||branch+9+s32(u32(branch+5))!=oep)throw "Kkrunchy 0.23a2+ final transfer changed";
- if((DEBUGGER.reg("eflags")&0x40)==0)throw "Kkrunchy 0.23a2+ final source condition not satisfied";
+ if(DEBUGGER.ip()!=oep)throw "Kkrunchy 0.23a2+ final transfer changed";
+ DEBUGGER.log("Kkrunchy live OEP bytes="+hex(DEBUGGER.readU32(oep)));
+ if(directModern){
+  /* The decoded stub may be overwritten after its final transfer. The OEP
+   * was derived from its validated direct branch before execution. */
+ }else{
+  if(u8(branch+3)!=0x0f||u8(branch+4)!=0x84||branch+9+s32(u32(branch+5))!=oep)throw "Kkrunchy 0.23a2+ final transfer changed";
+  if((DEBUGGER.reg("eflags")&0x40)==0)throw "Kkrunchy 0.23a2+ final source condition not satisfied";
+ }
  var dump=DEBUGGER.dumpAndRebuildAsPE(oep);
  normalizeRebuiltBase(dump);
  if(dump==null||!dump.save(OUTFILE))throw "cannot save Kkrunchy rebuilt PE";
@@ -162,8 +183,37 @@ function capture(){
 }
 function normalizeRebuiltBase(dump){
  if(dump==null)throw "cannot save Kkrunchy rebuilt PE";
- var nt=dump.read(0x3c,4),opt=nt+24,table=opt+dump.read(nt+20,2);
- var firstRva=dump.read(table+12,4),preferred=payload-firstRva;
- if(!preferred||preferred%0x10000||oep<preferred)throw "invalid Kkrunchy rebuilt image base";
+ var nt=dump.read(0x3c,4),opt=nt+24,table=opt+dump.read(nt+20,2),count=dump.read(nt+6,2);
+ var firstRva=dump.read(table+12,4),preferred=payload-firstRva,oldBase=dump.read(opt+28,4);
+ if(!preferred||preferred%0x10000||oep<preferred||preferred<oldBase)throw "invalid Kkrunchy rebuilt image base";
+ var delta=preferred-oldBase,i,finalSize=dump.size();
+ if(delta){
+  /* dumpAndRebuildAsPE retains the synthetic source allocation at the start
+   * of the raw image. Removing that prefix must accompany the base/OEP change,
+   * otherwise the header points 0x10000 bytes before the restored code. */
+  for(i=0;i<count;i++){
+   var row=table+i*40,rawSize=dump.read(row+16,4),raw=dump.read(row+20,4),vs=dump.read(row+8,4);
+   if(raw&&rawSize){
+    if(rawSize<=delta||raw+delta>dump.size())throw "invalid Kkrunchy raw image prefix";
+    if(!dump.copyFrom(dump,raw+delta,raw,rawSize-delta))throw "cannot normalize Kkrunchy raw image";
+    rawSize-=delta;
+    if(!dump.write(row+16,rawSize,4))throw "cannot normalize Kkrunchy raw size";
+   }
+   if(vs>delta&&!dump.write(row+8,vs-delta,4))throw "cannot normalize Kkrunchy virtual size";
+  }
+  for(i=0;i<16;i++){
+   if(i===4)continue; /* certificate directory is a file offset */
+   var dir=opt+96+i*8,rva=dump.read(dir,4);
+   if(rva&&rva>=delta&&!dump.write(dir,rva-delta,4))throw "cannot normalize Kkrunchy directory";
+  }
+  var imageSize=dump.read(opt+56,4);
+  if(imageSize>delta&&!dump.write(opt+56,imageSize-delta,4))throw "cannot normalize Kkrunchy image size";
+  finalSize=table+count*40;
+  for(i=0;i<count;i++){
+   var endRow=table+i*40,end=dump.read(endRow+20,4)+dump.read(endRow+16,4);
+   if(end>finalSize)finalSize=end;
+  }
+  if(!dump.resize(finalSize))throw "cannot trim Kkrunchy synthetic image prefix";
+ }
  if(!dump.write(opt+28,preferred,4)||!dump.write(opt+16,oep-preferred,4))throw "cannot normalize Kkrunchy rebuilt image base";
 }

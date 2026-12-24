@@ -34,7 +34,8 @@
  * rebuild the application image and resolve imports.  Its OEP is taken from
  * the stage-3 transfer setup and the restored image is dumped there. */
 var OUTFILE = "unpacked.exe";
-var saved = false, oep18 = 0;
+var saved = false, oep18 = 0, originalSubsystem = 2, stage3End18 = 0;
+var copyDest18 = 0, copySize18 = 0, imageBase18 = 0, primed18 = null, importStream18 = null;
 
 function getScriptInfo() {
     return { name: "ANDpakk2 (Windows)", version: "2.1.0" };
@@ -181,7 +182,7 @@ function saveImage(decoded, oep, baseRva, copySize, baseVA) {
     out.write(opt + 48, 4, 2);
     out.write(opt + 56, imageSize, 4);    /* SizeOfImage */
     out.write(opt + 60, hdr, 4);          /* SizeOfHeaders */
-    out.write(opt + 68, 2, 2);            /* Subsystem: GUI */
+    out.write(opt + 68, originalSubsystem, 2);    /* Subsystem preserved from the packed PE */
     out.write(opt + 72, 0x100000, 4);     /* SizeOfStackReserve */
     out.write(opt + 76, 0x1000, 4);
     out.write(opt + 80, 0x100000, 4);     /* SizeOfHeapReserve */
@@ -206,12 +207,80 @@ function saveImage(decoded, oep, baseRva, copySize, baseVA) {
     DEBUGGER.log("wrote " + OUTFILE + " (" + out.size() + " bytes), entry=" + hex(oep));
 }
 
+function rebuildImports18(image, stream, baseRva, baseVA, directSize) {
+    var originalSize = image.size(), table = (directSize + 3) & ~3;
+    var cursor = table + 17 * 20, capacity = table + 0x4000;
+    var off = 0, descriptors = 0, iatMin = 0xffffffff, iatMax = 0;
+    image.resize(capacity);
+    var z = originalSize;
+    for (; z < capacity; ++z) image.write(z, 0, 1);
+    for (;;) {
+        need(off + 4 <= stream.size() && descriptors < 16, "invalid ANDpakk2 0.18 import stream");
+        var iat = stream.read(off, 4); off += 4;
+        if (iat === 0) break;
+        if (iat >= baseVA) iat -= baseVA;
+        need(iat >= baseRva && iat + 4 <= baseRva + directSize, "ANDpakk2 0.18 IAT "+hex(iat)+" is outside direct-copy size "+hex(directSize));
+        var dllRVA = baseRva + cursor, d = table + descriptors * 20;
+        image.write(d + 12, dllRVA, 4);
+        image.write(d + 16, iat, 4);
+        var ch = 0, length = 0;
+        for (;;) {
+            need(off < stream.size() && length < 64, "unterminated ANDpakk2 0.18 DLL name");
+            ch = stream.read(off++, 1);
+            image.write(cursor++, ch, 1);
+            ++length;
+            if (ch === 0) break;
+        }
+        var count = 0;
+        for (;;) {
+            need(off < stream.size() && count < 256, "unterminated ANDpakk2 0.18 import list");
+            var control = stream.read(off, 1);
+            if (control === 0) { ++off; break; }
+            var value = 0;
+            if (control & 0x80) {
+                need(off + 3 <= stream.size(), "truncated ANDpakk2 0.18 ordinal import");
+                value = 0x80000000 + stream.read(off + 1, 2);
+                off += 3;
+            } else {
+                var nameRVA = baseRva + cursor;
+                image.write(cursor, 0, 2); cursor += 2;
+                length = 0;
+                for (;;) {
+                    need(off < stream.size() && length < 256, "unterminated ANDpakk2 0.18 function name");
+                    ch = stream.read(off++, 1);
+                    image.write(cursor++, ch, 1);
+                    ++length;
+                    if (ch === 0) break;
+                }
+                if (cursor & 1) image.write(cursor++, 0, 1);
+                value = nameRVA;
+            }
+            need(iat + count * 4 + 4 <= baseRva + directSize, "ANDpakk2 0.18 IAT exceeds its allocation");
+            image.write(iat - baseRva + count * 4, value, 4);
+            ++count;
+        }
+        image.write(iat - baseRva + count * 4, 0, 4);
+        if (iat < iatMin) iatMin = iat;
+        if (iat + (count + 1) * 4 > iatMax) iatMax = iat + (count + 1) * 4;
+        ++descriptors;
+    }
+    need(descriptors > 0, "ANDpakk2 0.18 import stream has no descriptors");
+    image.resize(cursor);
+    return { size: cursor, iatRva: iatMin, iatSize: iatMax - iatMin };
+}
+
 function saveOep18() {
-    need(DEBUGGER.ip() === oep18, "ANDpakk2 0.18 OEP breakpoint mismatch");
-    var dump = DEBUGGER.dumpAndRebuildAsPE(oep18);
-    need(dump !== null, "cannot rebuild the restored ANDpakk2 0.18 PE");
-    need(dump.save(OUTFILE), "cannot save the rebuilt ANDpakk2 0.18 PE");
-    DEBUGGER.log("ANDpakk2 0.18 reached the original entry " + hex(oep18) + "; wrote " + OUTFILE + " (" + dump.size() + " bytes)");
+    need(DEBUGGER.ip() === oep18 || DEBUGGER.ip() === stage3End18, "ANDpakk2 0.18 OEP breakpoint mismatch");
+    need(copySize18 > 0x1000, "ANDpakk2 0.18 copy geometry was not initialized");
+    var restored = DEBUGGER.read(copyDest18, copySize18);
+    need(restored !== null && restored.size() === copySize18, "cannot read the restored ANDpakk2 0.18 image");
+    need(primed18 !== null, "ANDpakk2 0.18 pristine image data was not preserved");
+    /* The import resolver erases descriptors, names and hint/name thunks.
+     * Only the first page is reassembled code; the remaining direct-copy
+     * pages must come from the pristine stage image, not the erased data. */
+    restored.copyFrom(primed18, 0x1000, 0x1000, copySize18 - 0x1000);
+    var imports = rebuildImports18(restored, importStream18, copyDest18 - imageBase18, imageBase18, copySize18);
+    saveImage(restored, oep18, copyDest18 - imageBase18, imports.size, imageBase18);
     saved = true;
     DEBUGGER.stop();
 }
@@ -223,6 +292,8 @@ function init() {
     need(fileValue(nt + 4, 2) === 0x14c, "ANDpakk2 requires an x86 PE32 image");
     var optsz = fileValue(nt + 20, 2) & 0xffff, nsect = fileValue(nt + 6, 2) & 0xffff;
     var opt = nt + 24;
+    originalSubsystem = fileValue(opt + 68, 2);
+    need(originalSubsystem === 2 || originalSubsystem === 3, "unsupported Windows subsystem");
     need(optsz >= 96 && fileValue(opt, 2) === 0x10b, "invalid PE32 optional header");
     var base = fileValue(opt + 28, 4);
     var imageSize = fileValue(opt + 56, 4);
@@ -291,6 +362,50 @@ function init() {
                 var info = findStage3Oep(decoded, base, imageEnd);
                 need(info !== null, "the ANDpakk2 0.18 stage-3 transfer was not found");
                 oep18 = info.oep;
+                imageBase18 = base;
+                /* mov esi,<stage image>; mov edi,<original RVA>;
+                 * mov ecx,<contiguous image bytes>; rep movsb primes the
+                 * original image before x86 reassembly. */
+                var copyOp18 = findBytes(decoded, [0xf3, 0xa4]);
+                need(copyOp18 >= 15 && copyOp18 < 0x100 &&
+                     decoded.read(copyOp18 - 15, 1) === 0xbe && decoded.read(copyOp18 - 10, 1) === 0xbf &&
+                     decoded.read(copyOp18 - 5, 1) === 0xb9, "ANDpakk2 0.18 image-copy stub was not found");
+                var copySource18 = decoded.read(copyOp18 - 14, 4) - outputVA;
+                copyDest18 = decoded.read(copyOp18 - 9, 4);
+                var firstCopySize18 = decoded.read(copyOp18 - 4, 4);
+                copySize18 = firstCopySize18;
+                var secondCopySize18 = 0, zeroSize18 = 0;
+                /* Some GUI builds split the direct data around a zero-fill
+                 * region: xor eax,eax; mov ecx,<zero>; rep stosb;
+                 * mov ecx,<second>; rep movsb. */
+                if (decoded.read(copyOp18 + 2, 2) === 0xc033 && decoded.read(copyOp18 + 4, 1) === 0xb9 &&
+                    decoded.read(copyOp18 + 9, 2) === 0xaaf3 && decoded.read(copyOp18 + 11, 1) === 0xb9 &&
+                    decoded.read(copyOp18 + 16, 2) === 0xa4f3) {
+                    zeroSize18 = decoded.read(copyOp18 + 5, 4);
+                    secondCopySize18 = decoded.read(copyOp18 + 12, 4);
+                    copySize18 = firstCopySize18 + zeroSize18 + secondCopySize18;
+                }
+                need(copyDest18 >= base && copyDest18 < imageEnd && copySize18 > 0x1000 &&
+                     copyDest18 + copySize18 <= imageEnd && copySource18 >= 0 &&
+                     copySource18 + firstCopySize18 + secondCopySize18 <= decoded.size(), "ANDpakk2 0.18 image-copy geometry is invalid");
+                primed18 = decoded.slice(copySource18, firstCopySize18 + secondCopySize18);
+                if (secondCopySize18) {
+                    primed18.resize(copySize18);
+                    primed18.copyFrom(primed18, firstCopySize18, firstCopySize18 + zeroSize18, secondCopySize18);
+                    var zero18 = firstCopySize18;
+                    for (; zero18 < firstCopySize18 + zeroSize18; ++zero18) primed18.write(zero18, 0, 1);
+                }
+                var importPtr18 = -1, p18 = copyOp18 + 2;
+                for (; p18 < Math.min(copyOp18 + 0x100, copySource18); ++p18) {
+                    if (decoded.read(p18, 1) === 0xbe) {
+                        var candidate18 = decoded.read(p18 + 1, 4) - outputVA;
+                        if (candidate18 > 0 && candidate18 < copySource18) importPtr18 = p18;
+                    }
+                }
+                need(importPtr18 >= 0, "ANDpakk2 0.18 import stream pointer was not found");
+                var importStart18 = decoded.read(importPtr18 + 1, 4) - outputVA + 1;
+                need(importStart18 > 0 && importStart18 < copySource18, "ANDpakk2 0.18 import stream geometry is invalid");
+                importStream18 = decoded.slice(importStart18, copySource18 - importStart18);
                 var o = 0, n = decoded.size();
                 for (; o + 4 <= n; o += 4)
                     need(DEBUGGER.writeU32(outputVA + o, decoded.read(o, 4)), "cannot write ANDpakk2 0.18 stage-3 output");
@@ -298,6 +413,10 @@ function init() {
                     need(DEBUGGER.writeU8(outputVA + o, decoded.read(o, 1)), "cannot write ANDpakk2 0.18 stage-3 output");
                 DEBUGGER.log("ANDpakk2 0.18: stage-3 image " + decoded.size() + " bytes; original entry " + hex(oep18));
                 DEBUGGER.setHardwareBreakpoint(oep18, saveOep18, 1);
+                var reassemblyEnd=findBytes(decoded,[0x5b,0x5f,0x5e,0x5d,0xc2,0x80,0x04]);
+                need(reassemblyEnd>=0,"ANDpakk2 0.18 reassembler epilogue was not found");
+                stage3End18=outputVA+reassemblyEnd+1;
+                DEBUGGER.setBreakpoint(stage3End18,saveOep18);
                 /* Two 0.18 builds are known. One calls the stage-3 progress /
                  * import initializer at outputVA+0x61 while decoding; the other
                  * has no callback call and lets stage 3 resolve imports itself. */
@@ -318,15 +437,26 @@ function init() {
                     need(DEBUGGER.setReg("esp", esp + 0x18), "cannot prepare ANDpakk2 0.18 stage-3 stack");
                     need(DEBUGGER.setReg("eip", outputVA), "cannot enter ANDpakk2 0.18 stage-3 image");
                 }
+                DEBUGGER.step();
             });
             DEBUGGER.log("ANDpakk2 0.18: stage-2 blob " + blob.size() + " bytes; main at " + hex(main18VA));
             return;
         }
         var helperOff = findBytes(blob, [0x55, 0x8b, 0xec, 0x51, 0x51, 0x53, 0x56, 0x57, 0x68, 0x80, 0, 0, 0]);
         need(helperOff >= 0, "unsupported stage-2 layout: the context-mixing decoder helper was not found");
-        var oepOff = findBytes(blob, [0xf3, 0xa4, 0x61, 0x68]);
-        need(oepOff >= 0, "the stage-2 transfer to the original entry was not found");
-        var oep = blob.read(oepOff + 4, 4);
+        var oepOff = findBytes(blob, [0xf3, 0xa4]);
+        var transferOff = -1;
+        if (oepOff >= 0) {
+            var tail = oepOff + 2, tailLimit = Math.min(oepOff + 0x20, blob.size() - 7);
+            for (; tail <= tailLimit; ++tail) {
+                if (blob.read(tail, 1) === 0x61 && blob.read(tail + 1, 1) === 0x68 && blob.read(tail + 6, 1) === 0xc3) {
+                    transferOff = tail;
+                    break;
+                }
+            }
+        }
+        need(transferOff >= 0, "the stage-2 transfer to the original entry was not found");
+        var oep = blob.read(transferOff + 2, 4);
         need(oep >= base && oep < imageEnd, "implausible OEP from the stage-2 blob: " + hex(oep));
         /* rep movsb; popal; push OEP; ret is preceded by
          * mov esi,<stage>; mov edi,<image dest>; mov ecx,<size>. */
