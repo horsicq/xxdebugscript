@@ -174,7 +174,10 @@ function atAppackBlockEnd(){
  if(u32(stream))return;
  if(u32(stream+4)!=decodedBlocks[decodedBlocks.length-1].start)throw "MEW final block does not match import metadata";
  blocksComplete=true;
- recoverAppackRelocations();
+ // This block is optional metadata. An unfamiliar retained layout must not
+ // discard the otherwise restored fixed-base payload; leave its exposed PE
+ // relocation directory intact and report that no replacement was captured.
+ try{recoverAppackRelocations();}catch(e){DEBUGGER.log("MEW retained relocation block not recovered: "+e);}
 }
 function recoverAppackRelocations(){
  if(decodedBlocks.length<2)throw "incomplete MEW Appack output blocks";

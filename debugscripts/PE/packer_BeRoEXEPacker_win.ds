@@ -7,7 +7,7 @@ var OUTFILE = "unpacked.exe", MAX_BOOT_STEPS = 0x100, MAX_TAIL_STEPS = 0x100;
 var MAX_IMAGE_SIZE = 0x10000000, base = 0, imageEnd = 0, entry = 0;
 var MAX_RELOCATIONS = 0x100000, lzbrsStart = 0, lzbrsEnd = 0;
 var sections = [], initialSP = 0, watch = 0, bootSteps = 0, tailSteps = 0;
-var stubStart = 0, stubEnd = 0, rebuilt = false, savePC = 0;
+var stubStart = 0, stubEnd = 0, rebuilt = false, savePC = 0, registerSavePC = 0;
 function getScriptInfo() {
     return { name: "BeRoEXEPacker (Windows)", version: "1.1.0" };
 }
@@ -146,7 +146,10 @@ function finalTransfer() {
     var pc = DEBUGGER.ip();
     if (pc >= base && pc < stubStart && sectionAt(pc) != null) {
         DEBUGGER.onStep(null);
-        if (lzbrsStart && DEBUGGER.getOption("ADD_RELOCS")) recoverTerminalRelocations();
+        if (lzbrsStart && DEBUGGER.getOption("ADD_RELOCS")) {
+            try { recoverTerminalRelocations(); }
+            catch (e) { DEBUGGER.log("BeRoEXEPacker retained relocations not recovered: "+e); }
+        }
         var output = DEBUGGER.dumpAndRebuildAsPE(pc);
         if (output == null || !output.save(OUTFILE)) throw "cannot save the rebuilt BeRoEXEPacker PE";
         rebuilt = true;
@@ -159,15 +162,21 @@ function finalTransfer() {
     DEBUGGER.step();
 }
 function validateEntry() {
-    if (DEBUGGER.readU8(entry) != 0x60 ||
-        (DEBUGGER.readU8(entry+1) != 0x68 && DEBUGGER.readU8(entry+1) != 0xbe))
+    registerSavePC = entry;
+    if (DEBUGGER.readU8(entry) == 0x83 && DEBUGGER.readU8(entry+1) == 0x7c &&
+        DEBUGGER.readU8(entry+2) == 0x24 && DEBUGGER.readU8(entry+3) == 0x08 &&
+        DEBUGGER.readU8(entry+4) == 0x01 && DEBUGGER.readU8(entry+5) == 0x0f &&
+        DEBUGGER.readU8(entry+6) == 0x85)
+        registerSavePC = entry + 11; // DLL_PROCESS_ATTACH entry thunk
+    if (DEBUGGER.readU8(registerSavePC) != 0x60 ||
+        (DEBUGGER.readU8(registerSavePC+1) != 0x68 && DEBUGGER.readU8(registerSavePC+1) != 0xbe))
         throw "unsupported BeRoEXEPacker method loader";
     var nt = fileValue(60,4), table = nt+24+fileValue(nt+20,2);
     if (fileValue(table,4) != 0x6b636170 || fileValue(table+4,4) != 0x59427265)
         throw "missing BeRoEXEPacker payload section";
 }
 function validateRegisterSave(pc) {
-    if (pc != entry) throw "unexpected BeRoEXEPacker register-save address";
+    if (pc != registerSavePC) throw "unexpected BeRoEXEPacker register-save address";
 }
 
 // These exact decoder bytes establish the source length and destination range.

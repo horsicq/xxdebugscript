@@ -203,6 +203,18 @@ function locateX86() {
         "48 8D 5E FC 31 C0 8A 07 48 FF C7 09 C0 74 ?? 3C EF";
     var loop = findStub(pattern);
     if (loop == null) {
+        if (wordSize == 4 && !mainIsDLL) {
+            /* Fixed-base x86 EXEs can omit relocation decoding entirely. */
+            var direct = findStub("83 EC 80 E9");
+            if (direct != null && DEBUGGER.findSignature("83 EC 80 E9",direct+1,stubEnd-direct-1)==null) {
+                legacyNoRelocs = true;
+                relocationsReady = true;
+                normalizedBase = base;
+                transferAddress = direct + 3;
+                return;
+            }
+        }
+        if (wordSize == 4 && locateEarlyX86()) return;
         if (wordSize == 8 && locateX64WithoutRelocations()) return;
         if (locateLegacyX86()) return;
         if (tryUpxLock()) return;
@@ -235,9 +247,54 @@ function locateX86() {
             transferAddress = tail + (wordSize == 4 ? 3 : 4);
         }
     }
-    if (tail == null) throw "unsupported x86 UPX final jump";
+    if (tail == null) {
+        // Older and modified stubs use several equivalent register-restore and
+        // jump sequences. The relocation loop is still recognized, so capture
+        // it and accept the first execution in the virtual output section as
+        // the original entry instead of rejecting an otherwise valid stub.
+        captureAddress = loop + (wordSize == 4 ? 3 : 4);
+        if (watchX86OriginalEntry()) return;
+        throw "unsupported x86 UPX final jump";
+    }
     // Capture after LEA initializes the relocation cursor, before its first read.
     captureAddress = loop + (wordSize == 4 ? 3 : 4);
+}
+
+function locateEarlyX86() {
+    // UPX 0.60-0.84 advances EDI by four between LEA and the relocation
+    // decoder. Capture after that adjustment and use the dynamic OEP watch;
+    // these stubs finish with popad;jmp rather than the later stack cleanup.
+    var loop = findStub("8D 5E FC 83 C7 04 31 C0 8A 07 47 09 C0 74 ?? 3C EF");
+    if (loop == null) return false;
+    var branch = loop + 13;
+    var displacement = imageU8(branch);
+    if (displacement >= 128) displacement -= 256;
+    relocationTail = branch + 1 + displacement;
+    captureAddress = loop + 6;
+    return watchX86OriginalEntry();
+}
+
+function watchX86OriginalEntry() {
+    var i = 0;
+    while (i < sectionCount) {
+        var section = sectionTableAddr + i * 40;
+        var start = base + imageU32(section + 12);
+        var size = imageU32(section + 8);
+        if (imageU32(section + 16) == 0 && size > 0 && start != stubStart) {
+            DEBUGGER.log("UPX dynamic final-transfer watch on output section " + start + "-" + (start + size));
+            DEBUGGER.setHardwareBreakpoint(start, dynamicX86OriginalEntry, 0, size);
+            return true;
+        }
+        i++;
+    }
+    return false;
+}
+
+function dynamicX86OriginalEntry() {
+    if (!relocationsReady) throw "UPX reached its dynamic original entry before relocation recovery";
+    originalEntry = DEBUGGER.ip();
+    originalEntryKnown = true;
+    saveUnpacked();
 }
 
 function locateX64WithoutRelocations() {

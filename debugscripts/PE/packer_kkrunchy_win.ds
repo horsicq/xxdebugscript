@@ -59,8 +59,12 @@ function atEntry(){
       * entry+12) and a different reassembly loop. They still decode the
       * original image into written pages and jump to a page-aligned restored
       * entry; use the validated written-page/page-aligned policy. */
-     DEBUGGER.log("Kkrunchy 0.23a2+ profile at " + hex(entry) + "; using page-start written-execution watch");
-     DEBUGGER.setWrittenExecBreakpoint(onWrittenEntry);
+     var opt=nt+24;
+     var table=opt+DEBUGGER.readU16(nt+20);
+     stage=u32(entry+13);
+     need(stage,MAX_SCAN_SIZE);
+     DEBUGGER.log("Kkrunchy 0.23a2+ decoded reassembler=" + hex(stage));
+     DEBUGGER.setHardwareBreakpoint(stage,decodedModern,1);
      return;
  }
  else if(variant!=0xff||u8(entry+13)!=0x4d||u8(entry+14)!=8||u8(entry+15)!=0xc6)throw "unsupported Kkrunchy 0.23 state";
@@ -101,16 +105,43 @@ function decoded(){
  DEBUGGER.log("Kkrunchy reassembler="+hex(stage)+" output="+hex(payload)+" final_jz="+hex(branch+3)+" OEP="+hex(oep));
  DEBUGGER.setHardwareBreakpoint(oep,capture,1);
 }
+function decodedModern(){
+ if(DEBUGGER.ip()!=stage||u8(stage)!=0xbf||u8(stage+5)!=0x89||u8(stage+6)!=0xfb)throw "unrecognized Kkrunchy 0.23a2+ reassembler";
+ payload=u32(stage+1);
+ var cursor=stage,limit=stage+MAX_SCAN_SIZE,found=0;
+ while(cursor<=limit-9){var p=DEBUGGER.findSignature("3B 75 00 0F 84 ?? ?? ?? ??",cursor,limit-cursor);
+ if(p==null)break;
+ var target=p+9+s32(u32(p+5));
+ if(target>=payload&&(target<stage||target>=limit)){
+  if(found)throw "ambiguous Kkrunchy 0.23a2+ final source comparison";
+  found=p;oep=target;
+ }
+ cursor=p+1;
+ }
+ if(!found)throw "unsupported Kkrunchy 0.23a2+ final source comparison";
+ branch=found;
+ DEBUGGER.log("Kkrunchy 0.23a2+ output="+hex(payload)+" final_jz="+hex(branch+3)+" OEP="+hex(oep));
+ DEBUGGER.setHardwareBreakpoint(oep,captureModern,1);
+}
+function captureModern(){
+ if(DEBUGGER.ip()!=oep||u8(branch+3)!=0x0f||u8(branch+4)!=0x84||branch+9+s32(u32(branch+5))!=oep)throw "Kkrunchy 0.23a2+ final transfer changed";
+ if((DEBUGGER.reg("eflags")&0x40)==0)throw "Kkrunchy 0.23a2+ final source condition not satisfied";
+ var dump=DEBUGGER.dumpAndRebuildAsPE(oep);
+ normalizeRebuiltBase(dump);
+ if(dump==null||!dump.save(OUTFILE))throw "cannot save Kkrunchy rebuilt PE";
+ saved=true;
+ DEBUGGER.log("Kkrunchy wrote "+OUTFILE+" OEP="+hex(oep));
+ DEBUGGER.stop();
+}
 function onWrittenEntry(){
  if(saved)return;
  var ip=DEBUGGER.ip();
- var rva=ip-base;
- if(rva%0x1000!==0){
-     var page=ip-(rva%0x1000);
-     try{DEBUGGER.setWrittenExecSkip(page,page+0x1000);}catch(e){}
+ if(ip<payload||ip>=ret){
+     /* Ignore still-packed written stubs, but do not suppress an entire page:
+      * ordinary compiler entries such as 0x1230 are not page-aligned. */
      return;
  }
- DEBUGGER.log("Kkrunchy restored page entry=" + hex(ip));
+ DEBUGGER.log("Kkrunchy restored payload entry=" + hex(ip));
  var dump=DEBUGGER.dumpAndRebuildAsPE(ip);
  if(dump==null||!dump.save(OUTFILE))throw "cannot save Kkrunchy rebuilt PE";
  saved=true;
@@ -123,8 +154,16 @@ function capture(){
  var dest=DEBUGGER.reg("edi");
  if(dest<payload||dest>end)throw "invalid Kkrunchy output extent";
  var dump=DEBUGGER.dumpAndRebuildAsPE(oep);
+ normalizeRebuiltBase(dump);
  if(dump==null||!dump.save(OUTFILE))throw "cannot save Kkrunchy rebuilt PE";
  saved=true;
  DEBUGGER.log("Kkrunchy wrote "+OUTFILE+" OEP="+hex(oep)+" decoded_end="+hex(dest)+" stack="+hex(sp));
  DEBUGGER.stop();
+}
+function normalizeRebuiltBase(dump){
+ if(dump==null)throw "cannot save Kkrunchy rebuilt PE";
+ var nt=dump.read(0x3c,4),opt=nt+24,table=opt+dump.read(nt+20,2);
+ var firstRva=dump.read(table+12,4),preferred=payload-firstRva;
+ if(!preferred||preferred%0x10000||oep<preferred)throw "invalid Kkrunchy rebuilt image base";
+ if(!dump.write(opt+28,preferred,4)||!dump.write(opt+16,oep-preferred,4))throw "cannot normalize Kkrunchy rebuilt image base";
 }

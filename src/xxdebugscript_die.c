@@ -105,7 +105,7 @@ static const die_connection connections[] = {
     {"PE", "packer", "NsPack", {"PE/packer_NsPack_dotnet.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}, NULL, ".NET"},
     {"PE", "packer", "NsPack", {"PE/packer_NsPack_win.ds", "unpacked.exe"}},
     {"PE", "packer", "Packman", {"PE/packer_Packman_win.ds", "unpacked.exe"}},
-    {"PE", "packer", "PECompact", {"PE/packer_PECompact_win.ds", "unpacked.exe"}},
+    {"PE", "packer", "PECompact", {"PE/packer_PECompact_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 3}},
     {"PE", "packer", "Petite", {"PE/packer_Petite_win.ds", "unpacked.exe"}},
     {"PE", "packer", "PeX", {"PE/packer_PeX_win.ds", "unpacked.exe"}},
     {"PE", "packer", "RLPack", {"PE/packer_RLPack_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 2}},

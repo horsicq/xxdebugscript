@@ -52,16 +52,15 @@ function atEntry(){
   var rec={start:base+rva,end:base+rva+(vs>rs?vs:rs),vs:vs,rs:rs,name:PE.getSectionName(i)};
   sections.push(rec);
   if(entry>=rec.start&&entry<rec.end)loader=rec;
-  if(rs===0&&vs>=0x1000&&(entry<rec.start||entry>=rec.end))
+  if(entry<rec.start||entry>=rec.end)
    if(!payload||rec.vs>payload.vs)payload=rec;
   i++;}
  if(loader==null)throw "Hmimys entry outside any section";
  if(payload==null)throw "unsupported Hmimys layout (no zero-raw payload section)";
  targetStart=payload.start;
  targetEnd=payload.end;
- DEBUGGER.log("Hmimys loader="+hex(loader.start)+".."+hex(loader.end)+" payload="+hex(targetStart)+".."+hex(targetEnd));
- DEBUGGER.onStep(watchStep);
- DEBUGGER.step();
+ DEBUGGER.log("Hmimys loader="+loader.start+".."+loader.end+" payload="+targetStart+".."+targetEnd);
+ DEBUGGER.setWrittenExecBreakpoint(watchStep);
 }
 function watchStep(){
  var ip=DEBUGGER.ip();
@@ -75,6 +74,5 @@ function watchStep(){
   DEBUGGER.stop();
   return;
  }
- DEBUGGER.onStep(watchStep);
- DEBUGGER.step();
+ /* A written-execution breakpoint remains active; no per-instruction step loop. */
 }
