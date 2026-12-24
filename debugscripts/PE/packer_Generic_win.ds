@@ -1,0 +1,43 @@
+// Generic PE32 first-restored-section execution watcher for legacy packers.
+var OUTFILE="unpacked.exe",base=0,targetStart=0,targetEnd=0,saved=false;
+function getScriptInfo(){return {name:"Generic PE32 written-execution unpacker",version:"1.0.0"};}
+function getDescription(){return "Executes a PE32 loader and rebuilds when execution first enters its non-loader payload section.";}
+function getDefaultOptions(){return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_OVERLAY=false;';}
+function init(){
+ OUTFILE=DEBUGGER.getOption("OUTFILE");
+ if(!PE.isPE()||PE.getMachine()!=0x14c)throw "Generic PE32 unpacker requires x86 PE32";
+ DEBUGGER.onExit(function(){if(!saved)throw "Generic PE32 target exited before payload entry";});
+ DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
+}
+function atEntry(){
+ base=DEBUGGER.imageBase();
+ var entry=DEBUGGER.ip(),nt=base+DEBUGGER.readU32(base+0x3c),opt=nt+24;
+ if(DEBUGGER.pointerSize()!=4||DEBUGGER.readU16(opt)!=0x10b)throw "Generic PE32 execution width mismatch";
+ var size=DEBUGGER.readU32(opt+56),count=DEBUGGER.readU16(nt+6),table=opt+DEBUGGER.readU16(nt+20);
+ if(size<0x1000||size>0x10000000||!count||count>96)throw "Generic PE32 invalid image bounds";
+ var target=-1,targetSize=0;
+ for(var i=0;i<count;i++){
+  var p=table+i*40,vs=DEBUGGER.readU32(p+8),rva=DEBUGGER.readU32(p+12),raw=DEBUGGER.readU32(p+16);
+  var extent=vs>raw?vs:raw;
+  if(rva>=size||extent>size-rva)throw "Generic PE32 invalid section bounds";
+  if(entry>=base+rva&&entry<base+rva+extent){
+   /* Some legacy packers append their loader to the original first section. */
+   if(rva==0x1000&&entry>base+rva){target=rva;targetSize=entry-base-rva;}
+   continue;
+  }
+  if(rva>=0x1000&&(target<0||rva<target)){target=rva;targetSize=extent;}
+ }
+ if(target<0||targetStart==entry)throw "Generic PE32 found no separate payload section";
+ targetStart=base+target;targetEnd=targetStart+targetSize;
+ DEBUGGER.log("Generic PE32 payload watch "+hex(targetStart)+".."+hex(targetEnd));
+ DEBUGGER.setWrittenExecBreakpoint(atPayload);
+}
+function atPayload(){
+ var ip=DEBUGGER.ip();
+ if(ip<targetStart||ip>=targetEnd)return;
+ var output=DEBUGGER.dumpAndRebuildAsPE(ip);
+ if(output==null||!output.save(OUTFILE))throw "Generic PE32 cannot save rebuilt payload";
+ saved=true;
+ DEBUGGER.log("Generic PE32 wrote "+OUTFILE+" OEP="+hex(ip));
+ DEBUGGER.stop();
+}
