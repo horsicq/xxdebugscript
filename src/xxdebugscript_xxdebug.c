@@ -39,6 +39,15 @@ static xxdebugscript_mode script_mode(xxdebug_mode mode)
         case XXDEBUG_MODE_RISCV32: return XXDEBUGSCRIPT_MODE_RISCV32;
         case XXDEBUG_MODE_RISCV64: return XXDEBUGSCRIPT_MODE_RISCV64;
 #endif
+#ifdef XXDEBUG_MODE_PPC32_BE
+        case XXDEBUG_MODE_PPC32_BE: return XXDEBUGSCRIPT_MODE_PPC32_BE;
+        case XXDEBUG_MODE_PPC32_LE: return XXDEBUGSCRIPT_MODE_PPC32_LE;
+        case XXDEBUG_MODE_PPC64_BE: return XXDEBUGSCRIPT_MODE_PPC64_BE;
+        case XXDEBUG_MODE_PPC64_LE: return XXDEBUGSCRIPT_MODE_PPC64_LE;
+#endif
+#ifdef XXDEBUG_MODE_M68K
+        case XXDEBUG_MODE_M68K: return XXDEBUGSCRIPT_MODE_M68K;
+#endif
         case XXDEBUG_MODE_MIPS32: return XXDEBUGSCRIPT_MODE_MIPS32;
         case XXDEBUG_MODE_MIPS32_BE: return XXDEBUGSCRIPT_MODE_MIPS32_BE;
         case XXDEBUG_MODE_MIPS64: return XXDEBUGSCRIPT_MODE_MIPS64;
@@ -65,6 +74,21 @@ static xxdebugscript_status debugger_launch(void *context, const xxdebugscript_l
         case XXDEBUGSCRIPT_FORMAT_PE64: launch.format = XXDEBUG_FORMAT_PE64; break;
         case XXDEBUGSCRIPT_FORMAT_ELF32: launch.format = XXDEBUG_FORMAT_ELF32; break;
         case XXDEBUGSCRIPT_FORMAT_ELF64: launch.format = XXDEBUG_FORMAT_ELF64; break;
+#ifdef XXDEBUG_FORMAT_OS2_LX
+        case XXDEBUGSCRIPT_FORMAT_LX: launch.format = XXDEBUG_FORMAT_OS2_LX; break;
+#endif
+#ifdef XXDEBUG_FORMAT_WINDOWS_NE
+        case XXDEBUGSCRIPT_FORMAT_WINDOWS_NE: launch.format = XXDEBUG_FORMAT_WINDOWS_NE; break;
+#endif
+#ifdef XXDEBUG_FORMAT_DOS_EXE
+        case XXDEBUGSCRIPT_FORMAT_DOS_EXE: launch.format = XXDEBUG_FORMAT_DOS_EXE; break;
+#endif
+#ifdef XXDEBUG_FORMAT_AMIGA_HUNK
+        case XXDEBUGSCRIPT_FORMAT_AMIGA_HUNK: launch.format = XXDEBUG_FORMAT_AMIGA_HUNK; break;
+#endif
+#ifdef XXDEBUG_FORMAT_ATARI_PRG
+        case XXDEBUGSCRIPT_FORMAT_ATARI_PRG: launch.format = XXDEBUG_FORMAT_ATARI_PRG; break;
+#endif
         case XXDEBUGSCRIPT_FORMAT_MACHO32: launch.format = XXDEBUG_FORMAT_MACHO32; break;
         case XXDEBUGSCRIPT_FORMAT_MACHO64: launch.format = XXDEBUG_FORMAT_MACHO64; break;
         default: return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
@@ -171,6 +195,37 @@ static xxdebugscript_status debugger_get_registers(void *context, xxdebugscript_
     memset(registers, 0, sizeof(*registers));
     result = debugger_get_mode(context, &mode);
     if (result != XXDEBUGSCRIPT_OK) return result;
+#ifdef XXDEBUG_MODE_M68K
+    if (mode == XXDEBUGSCRIPT_MODE_M68K) {
+        xxdebug_m68k_regs source;
+        xxdebug_status status = xxdebug_get_m68k_regs((xxdebug *)context, 0, &source);
+        if (status != XXDEBUG_OK) return script_status(status);
+        registers->mode = mode;
+        for (i = 0; i < 8; ++i) {
+            registers->gpr[i] = source.d[i];
+            registers->gpr[8 + i] = source.a[i];
+        }
+        registers->pc = registers->ip = source.pc;
+        registers->sp = source.a[7];
+        registers->flags = source.sr;
+        return XXDEBUGSCRIPT_OK;
+    }
+#endif
+#ifdef XXDEBUG_MODE_PPC32_BE
+    if (xxdebugscript_mode_is_ppc(mode)) {
+        xxdebug_ppc_regs source;
+        xxdebug_status status = xxdebug_get_ppc_regs((xxdebug *)context, 0, &source);
+        if (status != XXDEBUG_OK) return script_status(status);
+        registers->mode = mode;
+        memcpy(registers->gpr, source.gpr, sizeof(source.gpr));
+        registers->pc = registers->ip = source.pc;
+        registers->sp = source.gpr[1];
+        registers->hi = source.lr;
+        registers->lo = source.ctr;
+        registers->flags = ((uint64_t)source.xer << 32) | source.cr;
+        return XXDEBUGSCRIPT_OK;
+    }
+#endif
 #ifdef XXDEBUG_MODE_RISCV32
     if (mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_RISCV64) {
         xxdebug_riscv_regs source;
@@ -247,7 +302,23 @@ static xxdebugscript_status debugger_set_registers(void *context, const xxdebugs
     if (!registers) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     result = debugger_get_mode(context, &mode);
     if (result != XXDEBUGSCRIPT_OK) return result;
+    if (xxdebugscript_mode_is_ppc(mode)) return XXDEBUGSCRIPT_E_UNSUPPORTED;
     if (registers->mode != XXDEBUGSCRIPT_MODE_UNKNOWN && registers->mode != mode) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+#ifdef XXDEBUG_MODE_M68K
+    if (mode == XXDEBUGSCRIPT_MODE_M68K) {
+        xxdebug_m68k_regs destination;
+        xxdebug_status status = xxdebug_get_m68k_regs((xxdebug *)context, 0, &destination);
+        if (status != XXDEBUG_OK) return script_status(status);
+        for (i = 0; i < 8; ++i) {
+            destination.d[i] = (uint32_t)registers->gpr[i];
+            destination.a[i] = (uint32_t)registers->gpr[8 + i];
+        }
+        destination.a[7] = (uint32_t)registers->sp;
+        destination.pc = (uint32_t)registers->pc;
+        destination.sr = (uint16_t)registers->flags;
+        return script_status(xxdebug_set_m68k_regs((xxdebug *)context, 0, &destination));
+    }
+#endif
 #ifdef XXDEBUG_MODE_RISCV32
     if (mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_RISCV64) {
         xxdebug_riscv_regs destination;

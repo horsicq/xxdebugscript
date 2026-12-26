@@ -803,37 +803,28 @@ static int arm_reg_slot(const char *name, int *gpr, int *narrow)
     return 0;
 }
 
-static int script_arm_mode(xxdebug_script *s)
-{
-    xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
-    return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK && (mode == XXDEBUGSCRIPT_MODE_ARM64 || mode == XXDEBUGSCRIPT_MODE_ARM64E);
-}
-
-static int script_arm32_mode(xxdebug_script *s)
-{
-    xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
-    return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK && (mode == XXDEBUGSCRIPT_MODE_ARM_A32 || mode == XXDEBUGSCRIPT_MODE_ARM_T32);
-}
-
-static int script_riscv_mode(xxdebug_script *s)
-{
-    xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
-    return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK &&
-           (mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_RISCV64);
-}
-
-static int riscv_reg_slot(const char *name)
+static int riscv_reg_slot(const char *name, unsigned *shift, uint64_t *mask)
 {
     static const char *const names[] = {
         "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
-        "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6", "pc", "fcsr"
+        "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6", "pc"
     };
-    char lower[5];
+    static const struct { const char *name; unsigned shift, mask; } fields[] = {
+        {"fcsr", 0, 255}, {"frm", 5, 7}, {"fflags", 0, 31}, {"nv", 4, 1},
+        {"dz", 3, 1}, {"of", 2, 1}, {"uf", 1, 1}, {"nx", 0, 1}
+    };
+    char lower[7];
     size_t i;
     for (i = 0; i < sizeof(lower) - 1 && name[i]; ++i)
         lower[i] = name[i] >= 'A' && name[i] <= 'Z' ? (char)(name[i] - 'A' + 'a') : name[i];
     if (name[i]) return -1;
     lower[i] = 0;
+    for (size_t field = 0; field < sizeof(fields) / sizeof(*fields); ++field) {
+        if (strcmp(lower, fields[field].name)) continue;
+        *shift = fields[field].shift;
+        *mask = fields[field].mask;
+        return 33;
+    }
     if (!strcmp(lower, "fp")) return 8;
     if (!strcmp(lower, "ip")) return 32;
     if (lower[0] == 'x' && (i == 2 || i == 3)) {
@@ -849,25 +840,17 @@ static int riscv_reg_slot(const char *name)
     return -1;
 }
 
-static int script_mips_mode(xxdebug_script *s)
+static int mode_big_endian(xxdebugscript_mode mode)
 {
-    xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
-    return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK &&
-           (mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_MIPS64 || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE);
-}
-
-static int script_m68k_mode(xxdebug_script *s)
-{
-    xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
-    return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK && mode == XXDEBUGSCRIPT_MODE_M68K;
+    return mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE ||
+           mode == XXDEBUGSCRIPT_MODE_PPC32_BE || mode == XXDEBUGSCRIPT_MODE_PPC64_BE ||
+           mode == XXDEBUGSCRIPT_MODE_M68K;
 }
 
 static int script_big_endian(xxdebug_script *s)
 {
     xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
-    return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK &&
-           (mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE ||
-            mode == XXDEBUGSCRIPT_MODE_M68K);
+    return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK && mode_big_endian(mode);
 }
 
 static int mips_reg_slot(const char *name, xxdebugscript_mode mode)
@@ -948,18 +931,52 @@ static int m68k_reg_slot(const char *name)
     return -1;
 }
 
+static int ppc_value(const xxdebugscript_registers *r, const char *name, uint64_t *out)
+{
+    char key[6];
+    size_t i;
+    for (i = 0; name[i] && i < sizeof(key) - 1; ++i)
+        key[i] = name[i] >= 'A' && name[i] <= 'Z' ? (char)(name[i] + 'a' - 'A') : name[i];
+    if (name[i]) return 0;
+    key[i] = 0;
+    if (!strcmp(key, "pc") || !strcmp(key, "ip")) *out = r->pc;
+    else if (!strcmp(key, "sp")) *out = r->sp;
+    else if (!strcmp(key, "toc")) *out = r->gpr[2];
+    else if (!strcmp(key, "lr")) *out = r->hi;
+    else if (!strcmp(key, "ctr")) *out = r->lo;
+    else if (!strcmp(key, "cr")) *out = (uint32_t)r->flags;
+    else if (!strcmp(key, "xer")) *out = r->flags >> 32;
+    else if (i == 3 && !strncmp(key, "cr", 2) && key[2] >= '0' && key[2] <= '7')
+        *out = (r->flags >> (4 * ('7' - key[2]))) & 15;
+    else if ((i == 2 || i == 3) && key[0] == 'r' && key[1] >= '0' && key[1] <= '9') {
+        unsigned n = key[1] - '0';
+        if (i == 3) {
+            if (!n || key[2] < '0' || key[2] > '9') return 0;
+            n = n * 10 + (key[2] - '0');
+        }
+        if (n >= 32) return 0;
+        *out = r->gpr[n];
+    } else return 0;
+    return 1;
+}
+
 static int reg_get(xxdebug_script *s, const char *name, uint64_t *out)
 {
     xxdebugscript_registers r;
     int gpr, kind;
-    if (name == NULL) return 0;
-    if (script_riscv_mode(s)) {
-        kind = riscv_reg_slot(name);
+    xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
+    if (!name || target_get_mode(s, &mode) != XXDEBUGSCRIPT_OK) return 0;
+    if (xxdebugscript_mode_is_ppc(mode)) return target_get_registers(s, &r) == XXDEBUGSCRIPT_OK && ppc_value(&r, name, out);
+    if (mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_RISCV64) {
+        unsigned shift = 0;
+        uint64_t mask = 0;
+        kind = riscv_reg_slot(name, &shift, &mask);
         if (kind < 0 || target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
-        *out = kind == 32 ? r.pc : kind == 33 ? r.flags : kind == 2 ? r.sp : r.gpr[kind];
+        if (kind == 33) *out = (r.flags >> shift) & mask;
+        else *out = kind == 32 ? r.pc : kind == 2 ? r.sp : r.gpr[kind];
         return 1;
     }
-    if (script_mips_mode(s)) {
+    if (mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_MIPS64 || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE) {
         if (target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
         kind = mips_reg_slot(name, r.mode);
         if (kind < 0) return 0;
@@ -967,13 +984,13 @@ static int reg_get(xxdebug_script *s, const char *name, uint64_t *out)
         if (r.mode == XXDEBUGSCRIPT_MODE_MIPS32 || r.mode == XXDEBUGSCRIPT_MODE_MIPS32_BE) *out = (uint32_t)*out;
         return 1;
     }
-    if (script_arm32_mode(s)) {
+    if (mode == XXDEBUGSCRIPT_MODE_ARM_A32 || mode == XXDEBUGSCRIPT_MODE_ARM_T32) {
         kind = arm32_reg_slot(name);
         if (kind < 0 || target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
         *out = (uint32_t)(kind == 16 ? r.flags : kind == 15 ? r.pc : kind == 13 ? r.sp : r.gpr[kind]);
         return 1;
     }
-    if (script_arm_mode(s)) {
+    if (mode == XXDEBUGSCRIPT_MODE_ARM64 || mode == XXDEBUGSCRIPT_MODE_ARM64E) {
         xxdebugscript_registers arm;
         int narrow;
         kind = arm_reg_slot(name, &gpr, &narrow);
@@ -990,7 +1007,7 @@ static int reg_get(xxdebug_script *s, const char *name, uint64_t *out)
         if (narrow) *out = (uint32_t)*out;
         return 1;
     }
-    if (script_m68k_mode(s)) {
+    if (mode == XXDEBUGSCRIPT_MODE_M68K) {
         if (target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
         kind = m68k_reg_slot(name);
         if (kind < 0) return 0;
@@ -1026,19 +1043,25 @@ static int reg_set(xxdebug_script *s, const char *name, uint64_t value)
 {
     xxdebugscript_registers r;
     int gpr, kind;
-    if (name == NULL) return 0;
-    if (script_riscv_mode(s)) {
-        kind = riscv_reg_slot(name);
+    xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
+    if (!name || target_get_mode(s, &mode) != XXDEBUGSCRIPT_OK) return 0;
+    if (xxdebugscript_mode_is_ppc(mode)) return 0;
+    if (mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_RISCV64) {
+        unsigned shift = 0;
+        uint64_t mask = 0;
+        kind = riscv_reg_slot(name, &shift, &mask);
         if (kind <= 0 || target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
         if (kind == 32) r.pc = r.ip = value;
-        else if (kind == 33) r.flags = value;
-        else {
+        else if (kind == 33) {
+            if (value > mask) return 0;
+            r.flags = (r.flags & ~(mask << shift)) | (value << shift);
+        } else {
             r.gpr[kind] = value;
             if (kind == 2) r.sp = value;
         }
         return target_set_registers(s, &r) == XXDEBUGSCRIPT_OK;
     }
-    if (script_mips_mode(s)) {
+    if (mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_MIPS64 || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE) {
         if (target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
         kind = mips_reg_slot(name, r.mode);
         if (kind < 0) return 0;
@@ -1052,7 +1075,7 @@ static int reg_set(xxdebug_script *s, const char *name, uint64_t value)
         }
         return target_set_registers(s, &r) == XXDEBUGSCRIPT_OK;
     }
-    if (script_arm32_mode(s)) {
+    if (mode == XXDEBUGSCRIPT_MODE_ARM_A32 || mode == XXDEBUGSCRIPT_MODE_ARM_T32) {
         kind = arm32_reg_slot(name);
         if (kind < 0 || target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
         value = (uint32_t)value;
@@ -1064,7 +1087,7 @@ static int reg_set(xxdebug_script *s, const char *name, uint64_t value)
         }
         return target_set_registers(s, &r) == XXDEBUGSCRIPT_OK;
     }
-    if (script_arm_mode(s)) {
+    if (mode == XXDEBUGSCRIPT_MODE_ARM64 || mode == XXDEBUGSCRIPT_MODE_ARM64E) {
         xxdebugscript_registers arm;
         int narrow;
         kind = arm_reg_slot(name, &gpr, &narrow);
@@ -1081,7 +1104,7 @@ static int reg_set(xxdebug_script *s, const char *name, uint64_t value)
         }
         return target_set_registers(s, &arm) == XXDEBUGSCRIPT_OK;
     }
-    if (script_m68k_mode(s)) {
+    if (mode == XXDEBUGSCRIPT_MODE_M68K) {
         if (target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
         kind = m68k_reg_slot(name);
         if (kind < 0) return 0;
@@ -3906,7 +3929,8 @@ static JSVal dbg_remove_bp(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
         int i;                                                                                                    \
         (void)self;                                                                                               \
         if (target_read(S(u), a, b, (width), &got) != XXDEBUGSCRIPT_OK || got < (width)) return js_num(0.0);      \
-        for (i = 0; i < (width); i++) v |= (uint64_t)b[script_big_endian(S(u)) ? (width) - 1 - i : i] << (i * 8); \
+        int big = script_big_endian(S(u));                                                                        \
+        for (i = 0; i < (width); i++) v |= (uint64_t)b[big ? (width) - 1 - i : i] << (i * 8); \
         return js_num((double)v);                                                                                 \
     }
 READER(dbg_ru8, 1)
@@ -3923,7 +3947,8 @@ READER(dbg_ru64, 8)
         size_t done = 0;                                                                                          \
         int i;                                                                                                    \
         (void)self;                                                                                               \
-        for (i = 0; i < (width); i++) b[script_big_endian(S(u)) ? (width) - 1 - i : i] = (uint8_t)(v >> (i * 8)); \
+        int big = script_big_endian(S(u));                                                                        \
+        for (i = 0; i < (width); i++) b[big ? (width) - 1 - i : i] = (uint8_t)(v >> (i * 8)); \
         return js_bool(target_write(S(u), a, b, (width), &done) == XXDEBUGSCRIPT_OK && done == (width));          \
     }
 WRITER(dbg_wu8, 1)
@@ -3948,6 +3973,57 @@ static JSVal dbg_read(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     }
     idx = dump_add(S(u), buf, got, 0, a);
     return make_dumper(S(u), idx, 0);
+}
+
+/* Keep all 64 bits when the script engine represents numbers as doubles. */
+static JSVal script_hex64(JSCtx *c, uint64_t value)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    char text[18] = {'0', 'x'};
+    for (size_t i = sizeof(text); i > 2; value >>= 4) text[--i] = digits[value & 15];
+    return js_strn(c, text, sizeof(text));
+}
+
+static int exact_address(JSVal arg, uint64_t *address)
+{
+    if (arg.tag == JT_NUM) return buffer_argument(1, &arg, 0, UINT64_C(9007199254740991), address);
+    if (arg.tag != JT_STR) return 0;
+    const char *text = js_str_data(arg);
+    size_t length = js_str_len(arg);
+    if (length < 3 || length > 18 || text[0] != '0' || (text[1] != 'x' && text[1] != 'X')) return 0;
+    uint64_t value = 0;
+    for (size_t i = 2; i < length; ++i) {
+        unsigned digit, mask;
+        if (!sig_nibble(text[i], &digit, &mask) || mask != 15) return 0;
+        value = (value << 4) | digit;
+    }
+    *address = value;
+    return 1;
+}
+
+static JSVal dbg_read_u64_hex(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    uint8_t bytes[8];
+    size_t got = 0;
+    uint64_t address, value = 0;
+    xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
+    (void)self;
+    if (argc != 1 || !exact_address(argv[0], &address) || address > UINT64_MAX - 7 ||
+        target_get_mode(S(u), &mode) != XXDEBUGSCRIPT_OK || mode == XXDEBUGSCRIPT_MODE_UNKNOWN ||
+        target_read(S(u), address, bytes, sizeof(bytes), &got) != XXDEBUGSCRIPT_OK || got != sizeof(bytes))
+        return js_null();
+    if (!mode_big_endian(mode)) return script_hex64(c, rd64(bytes));
+    for (size_t i = 0; i < sizeof(bytes); ++i) value = (value << 8) | bytes[i];
+    return script_hex64(c, value);
+}
+
+static JSVal dbg_reg_hex(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    uint64_t value;
+    (void)self;
+    if (argc != 1 || argv[0].tag != JT_STR || js_str_len(argv[0]) != strlen(js_str_data(argv[0])) ||
+        !reg_get(S(u), js_str_data(argv[0]), &value)) return js_null();
+    return script_hex64(c, value);
 }
 
 static JSVal dbg_reg(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
@@ -3983,6 +4059,17 @@ static JSVal dbg_ip(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     reg_get(S(u), "pc", &v);
     return js_num((double)v);
 }
+static JSVal dbg_byte_order(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
+    (void)self;
+    (void)argc;
+    (void)argv;
+    if (target_get_mode(S(u), &mode) != XXDEBUGSCRIPT_OK || mode == XXDEBUGSCRIPT_MODE_UNKNOWN)
+        return js_str(c, "unknown");
+    return js_str(c, mode_big_endian(mode) ? "big" : "little");
+}
+
 static JSVal dbg_pointer_size(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
@@ -3993,10 +4080,12 @@ static JSVal dbg_pointer_size(JSCtx *c, JSVal self, int argc, JSVal *argv, void 
     if (target_get_mode(S(u), &mode) != XXDEBUGSCRIPT_OK) return js_num(0.0);
     /* Preserve the existing script ABI for 16/32-bit x86 targets. */
     if (mode == XXDEBUGSCRIPT_MODE_X86_16 || mode == XXDEBUGSCRIPT_MODE_X86_32 || mode == XXDEBUGSCRIPT_MODE_ARM_A32 || mode == XXDEBUGSCRIPT_MODE_ARM_T32 ||
-        mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_M68K)
+        mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_M68K ||
+        mode == XXDEBUGSCRIPT_MODE_PPC32_BE || mode == XXDEBUGSCRIPT_MODE_PPC32_LE)
         return js_num(4.0);
     return js_num(mode == XXDEBUGSCRIPT_MODE_X86_64 || mode == XXDEBUGSCRIPT_MODE_ARM64 || mode == XXDEBUGSCRIPT_MODE_ARM64E || mode == XXDEBUGSCRIPT_MODE_MIPS64 ||
-                          mode == XXDEBUGSCRIPT_MODE_MIPS64_BE || mode == XXDEBUGSCRIPT_MODE_RISCV64
+                          mode == XXDEBUGSCRIPT_MODE_MIPS64_BE || mode == XXDEBUGSCRIPT_MODE_RISCV64 ||
+                          mode == XXDEBUGSCRIPT_MODE_PPC64_BE || mode == XXDEBUGSCRIPT_MODE_PPC64_LE
                       ? 8.0
                       : 0.0);
 }
@@ -4499,15 +4588,18 @@ static void install_debugger_methods(xxdebug_script *s, JSVal dbg)
     js_def_method(c, dbg, "readU8", dbg_ru8, 1, u);
     js_def_method(c, dbg, "readU16", dbg_ru16, 1, u);
     js_def_method(c, dbg, "readU32", dbg_ru32, 1, u);
+    js_def_method(c, dbg, "readU64Hex", dbg_read_u64_hex, 1, u);
     js_def_method(c, dbg, "readU64", dbg_ru64, 1, u);
     js_def_method(c, dbg, "writeU8", dbg_wu8, 2, u);
     js_def_method(c, dbg, "writeU16", dbg_wu16, 2, u);
     js_def_method(c, dbg, "writeU32", dbg_wu32, 2, u);
     js_def_method(c, dbg, "writeU64", dbg_wu64, 2, u);
+    js_def_method(c, dbg, "regHex", dbg_reg_hex, 1, u);
     js_def_method(c, dbg, "reg", dbg_reg, 1, u);
     js_def_method(c, dbg, "setReg", dbg_set_reg, 2, u);
     js_def_method(c, dbg, "ip", dbg_ip, 0, u);
     js_def_method(c, dbg, "imageBase", dbg_image_base, 0, u);
+    js_def_method(c, dbg, "byteOrder", dbg_byte_order, 0, u);
     js_def_method(c, dbg, "pointerSize", dbg_pointer_size, 0, u);
     js_def_method(c, dbg, "dump", dbg_dump, 2, u);
     js_def_method(c, dbg, "dumpAndRebuildAsPE", dbg_dump_pe, 1, u);

@@ -61,10 +61,49 @@ only when evaluating the file to read its metadata is intended.
 
 ## Scripts
 
+In the creation callback and at subsequent stops, `DEBUGGER.byteOrder()`
+returns `"little"` or `"big"` for a known target mode, and `"unknown"` if
+the mode is unavailable. Use `DEBUGGER.pointerSize()` for the pointer
+width in bytes. Typed integer reads and writes follow the target order.
+
+For Windows NE and OS/2 LX applications, both adapters accept automatic
+detection or the explicit formats `XXDEBUGSCRIPT_FORMAT_WINDOWS_NE` and
+`XXDEBUGSCRIPT_FORMAT_LX`. A standalone LX file also works without an MZ
+header. Request `XXDEBUGSCRIPT_FORMAT_DOS_EXE` to run a DOS stub in an
+extended MZ file. With automatic detection, a Borland DOS extender with
+NE target type 5 starts in the DOS stub.
+
+Both adapters support Motorola 68000 programs in Amiga Hunk and Atari
+ST PRG, TOS and TTP files. The C launch options accept
+`XXDEBUGSCRIPT_FORMAT_AMIGA_HUNK` or `XXDEBUGSCRIPT_FORMAT_ATARI_PRG`
+as well as automatic detection. Use `DEBUGGER.reg()` and `setReg()` with
+D0–D7, A0–A7, SP (A7), PC, SR (flags) and CCR. Typed reads use big-endian
+order and `pointerSize()` returns 4.
+
+For static PowerPC Linux ELF programs, both adapters expose read-only
+`DEBUGGER.reg()` values for R0–R31, SP (R1), TOC (R2), IP/PC, LR, CTR,
+CR, CR0–CR7 and XER. CR0 is the high nibble of CR. Register names are
+case insensitive. Script numbers are doubles, so a 64-bit integer can
+lose precision. Use `DEBUGGER.regHex("R4")` or `DEBUGGER.readU64Hex(address)`
+to get all 64 bits as a string such as `"0xFEDCBA9876543211"`. Smaller
+scalar values are padded to 16 hex digits. These methods return `null`
+for unavailable registers, invalid arguments or incomplete reads. The
+memory read uses the target byte order. Pass an integer address from
+0 through 2^53−1 or a string with a `0x` prefix and 1–16 hex digits.
+For example, `DEBUGGER.readU64Hex(DEBUGGER.regHex("pc"))` keeps the
+address exact even above the JavaScript safe integer range.
+
 Scripts normally define `getScriptInfo`, `getDescription`,
 `getDefaultOptions`, and `init`. `init` configures the target and starts the
 workflow. `DEBUGGER.getOption(name)` reads a typed option supplied by the
 caller. `DEBUGGER.create(callback)` resumes execution through the callback.
+
+On RISC-V, `DEBUGGER.reg("a0")` and `DEBUGGER.reg("x10")` read the same
+integer register. Names are case-insensitive. Use `DEBUGGER.reg("frm")`
+for the rounding mode and `DEBUGGER.reg("fflags")` for exception flags.
+`DEBUGGER.setReg("nx", 0)` clears the inexact flag while preserving other
+FCSR bits. The other single-bit names are `NV`, `DZ`, `OF` and `UF`.
+A value outside the field width is rejected without changing FCSR.
 
 Run a script with:
 

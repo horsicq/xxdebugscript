@@ -55,6 +55,15 @@ typedef uint32_t xxdebugscript_mode;
 #define XXDEBUGSCRIPT_MODE_MIPS64_LE XXDEBUGSCRIPT_MODE_MIPS64
 #define XXDEBUGSCRIPT_MODE_MIPS64_BE UINT32_C(0x204)
 #define XXDEBUGSCRIPT_MODE_M68K UINT32_C(0x301)
+#define XXDEBUGSCRIPT_MODE_PPC32_BE UINT32_C(0x501)
+#define XXDEBUGSCRIPT_MODE_PPC32_LE UINT32_C(0x502)
+#define XXDEBUGSCRIPT_MODE_PPC64_BE UINT32_C(0x503)
+#define XXDEBUGSCRIPT_MODE_PPC64_LE UINT32_C(0x504)
+
+static inline int xxdebugscript_mode_is_ppc(xxdebugscript_mode mode)
+{
+    return mode >= XXDEBUGSCRIPT_MODE_PPC32_BE && mode <= XXDEBUGSCRIPT_MODE_PPC64_LE;
+}
 
 typedef uint32_t xxdebugscript_format;
 #define XXDEBUGSCRIPT_FORMAT_AUTO UINT32_C(0)
@@ -68,6 +77,9 @@ typedef uint32_t xxdebugscript_format;
 #define XXDEBUGSCRIPT_FORMAT_MACHO64 UINT32_C(8)
 #define XXDEBUGSCRIPT_FORMAT_AMIGA_HUNK UINT32_C(9)
 #define XXDEBUGSCRIPT_FORMAT_LX UINT32_C(10)
+#define XXDEBUGSCRIPT_FORMAT_WINDOWS_NE UINT32_C(11)
+#define XXDEBUGSCRIPT_FORMAT_DOS_EXE UINT32_C(12)
+#define XXDEBUGSCRIPT_FORMAT_ATARI_PRG UINT32_C(13)
 
 typedef uint32_t xxdebugscript_launch_flags;
 #define XXDEBUGSCRIPT_LAUNCH_BREAK_ON_ENTRY UINT32_C(1)
@@ -95,6 +107,7 @@ typedef struct xxdebugscript_launch_options {
  * ARM64 uses pc, sp, flags (PSTATE/CPSR), fpsr and fpcr. MIPS uses all 32
  * GPRs, pc, sp (GPR29), hi and lo; mode includes its byte order. ABI 5 widens
  * HI/LO for MIPS64; ABI 4 added x86 segments. Recompile custom targets/clients. */
+/* PowerPC uses hi/lo for LR/CTR and flags for XER:CR (32 bits each). */
 typedef struct xxdebugscript_registers {
     xxdebugscript_mode mode;
     uint64_t gpr[32];

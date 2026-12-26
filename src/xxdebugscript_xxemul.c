@@ -83,6 +83,9 @@ typedef struct emul_target {
     int trace_enabled;
     char fault_text[96];
     char symbol[256];
+#if XXEMUL_ENABLE_ELF
+    char elf_symbol[1024];
+#endif
     /* Tight-loop watchdog: a protector stub that spins forever in one page
      * without progress must not burn the whole batch timeout. */
     uint64_t loop_page, loop_steps;
@@ -193,6 +196,12 @@ static xxdebugscript_mode current_mode(const xxemul *emulator)
         case XXEMUL_MODE_RISCV32: return XXDEBUGSCRIPT_MODE_RISCV32;
         case XXEMUL_MODE_RISCV64: return XXDEBUGSCRIPT_MODE_RISCV64;
 #endif
+#ifdef XXEMUL_MODE_PPC32_BE
+        case XXEMUL_MODE_PPC32_BE: return XXDEBUGSCRIPT_MODE_PPC32_BE;
+        case XXEMUL_MODE_PPC32_LE: return XXDEBUGSCRIPT_MODE_PPC32_LE;
+        case XXEMUL_MODE_PPC64_BE: return XXDEBUGSCRIPT_MODE_PPC64_BE;
+        case XXEMUL_MODE_PPC64_LE: return XXDEBUGSCRIPT_MODE_PPC64_LE;
+#endif
         case XXEMUL_MODE_MIPS32: return XXDEBUGSCRIPT_MODE_MIPS32;
         case XXEMUL_MODE_MIPS32_BE: return XXDEBUGSCRIPT_MODE_MIPS32_BE;
         case XXEMUL_MODE_MIPS64: return XXDEBUGSCRIPT_MODE_MIPS64;
@@ -218,7 +227,7 @@ static int suffix_com(const char *path)
 
 static xxdebugscript_format detect_format(const char *path)
 {
-    unsigned char header[64], optional[26];
+    unsigned char header[64], optional[64];
     size_t size;
     xxdebugscript_format format = XXDEBUGSCRIPT_FORMAT_AUTO;
     FILE *file = fopen(path, "rb");
@@ -226,33 +235,49 @@ static xxdebugscript_format detect_format(const char *path)
     size = fread(header, 1, sizeof(header), file);
     if (size >= 20 && !memcmp(header, "\177ELF", 4)) {
         uint16_t machine = header[5] == 2 ? (uint16_t)((header[18] << 8) | header[19]) : read16(header + 18);
-        if (header[4] == 1 && (machine == 3 || machine == 40 || machine == 243 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF32;
-        else if (header[4] == 2 && (machine == 62 || machine == 183 || machine == 243 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF64;
+        if (header[4] == 1 && (machine == 3 || machine == 20 || machine == 40 || machine == 243 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF32;
+        else if (header[4] == 2 && (machine == 62 || machine == 21 || machine == 183 || machine == 243 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF64;
+    } else if (size >= 2 && !memcmp(header, "LX", 2)) {
+        format = XXDEBUGSCRIPT_FORMAT_LX;
     } else if (size >= 2 && ((header[0] == 'M' && header[1] == 'Z') || (header[0] == 'Z' && header[1] == 'M'))) {
         format = XXDEBUGSCRIPT_FORMAT_MZ;
-        if (size >= sizeof(header) && read32(header + 60) <= 0x7fffffffu && fseek(file, (long)read32(header + 60), SEEK_SET) == 0 &&
-            fread(optional, 1, sizeof(optional), file) == sizeof(optional)) {
-            if (!memcmp(optional, "LX", 2)) {
+        uint32_t offset = size >= sizeof(header) ? read32(header + 60) : 0;
+        if (offset && offset <= 0x7fffffffu && fseek(file, (long)offset, SEEK_SET) == 0) {
+            size_t count = fread(optional, 1, sizeof(optional), file);
+            if (count >= 2 && !memcmp(optional, "LX", 2)) {
                 format = XXDEBUGSCRIPT_FORMAT_LX;
-            } else if (!memcmp(optional, "PE\0\0", 4)) {
-            uint16_t machine = read16(optional + 4), magic = read16(optional + 24);
-            /* Machine fallback mirrors the xxemul_pe loader: an unrecognized
-             * machine word with a sane optional-header magic is treated as
-             * x86 per the magic (e.g. GlobalPtr.exe: machine 0x0200, x64). */
-            int known_machine = machine == 0x14c || machine == 0x1c0 || machine == 0x1c2 || machine == 0x1c4 || machine == 0x8664 || machine == 0xaa64;
-            format = (machine == 0x14c || machine == 0x1c0 || machine == 0x1c2 || machine == 0x1c4) && magic == 0x10b ? XXDEBUGSCRIPT_FORMAT_PE32
-                     : (machine == 0x8664 || machine == 0xaa64) && magic == 0x20b ? XXDEBUGSCRIPT_FORMAT_PE64
-                     : !known_machine && magic == 0x10b ? XXDEBUGSCRIPT_FORMAT_PE32
-                     : !known_machine && magic == 0x20b ? XXDEBUGSCRIPT_FORMAT_PE64
-                     : XXDEBUGSCRIPT_FORMAT_AUTO;
+#ifdef XXEMUL_IMAGE_WINDOWS_NE
+            } else if (count >= 2 && !memcmp(optional, "NE", 2)) {
+                /* A Borland DOS extender starts in the DOS stub. */
+                if (count < 64 || optional[0x36] != 5) format = XXDEBUGSCRIPT_FORMAT_WINDOWS_NE;
+#endif
+            } else if (count >= 4 && !memcmp(optional, "PE\0\0", 4)) {
+                if (count < 26) {
+                    fclose(file);
+                    return XXDEBUGSCRIPT_FORMAT_AUTO;
+                }
+                uint16_t machine = read16(optional + 4), magic = read16(optional + 24);
+                /* Machine fallback mirrors the xxemul_pe loader: an unrecognized
+                 * machine word with a sane optional-header magic is treated as
+                 * x86 per the magic (e.g. GlobalPtr.exe: machine 0x0200, x64). */
+                int known_machine = machine == 0x14c || machine == 0x1c0 || machine == 0x1c2 || machine == 0x1c4 || machine == 0x8664 || machine == 0xaa64;
+                format = (machine == 0x14c || machine == 0x1c0 || machine == 0x1c2 || machine == 0x1c4) && magic == 0x10b ? XXDEBUGSCRIPT_FORMAT_PE32
+                         : (machine == 0x8664 || machine == 0xaa64) && magic == 0x20b ? XXDEBUGSCRIPT_FORMAT_PE64
+                         : !known_machine && magic == 0x10b ? XXDEBUGSCRIPT_FORMAT_PE32
+                         : !known_machine && magic == 0x20b ? XXDEBUGSCRIPT_FORMAT_PE64
+                         : XXDEBUGSCRIPT_FORMAT_AUTO;
             }
         }
     } else if (size >= 8 && read32(header) == 0xfeedfacfu) {
         format = XXDEBUGSCRIPT_FORMAT_MACHO64;
     } else if (size >= 8 && read32(header) == 0xfeedfaceu) {
         format = XXDEBUGSCRIPT_FORMAT_MACHO32;
-    } else if (size >= 4 && header[0] == 0 && header[1] == 0 && header[2] == 3 && header[3] == 0xf3) {
+    } else if (size >= 4 && (read32(header) & UINT32_C(0xffffff3f)) == UINT32_C(0xf3030000)) {
         format = XXDEBUGSCRIPT_FORMAT_AMIGA_HUNK;
+#ifdef XXEMUL_IMAGE_ATARI_PRG
+    } else if (size >= 28 && header[0] == 0x60 && header[1] == 0x1a && !suffix_com(path)) {
+        format = XXDEBUGSCRIPT_FORMAT_ATARI_PRG;
+#endif
     } else if (suffix_com(path)) {
         format = XXDEBUGSCRIPT_FORMAT_COM;
     }
@@ -271,7 +296,16 @@ static xxemul_image_format image_format(xxdebugscript_format format)
         case XXDEBUGSCRIPT_FORMAT_ELF64: return XXEMUL_IMAGE_ELF64;
         case XXDEBUGSCRIPT_FORMAT_MACHO32: return XXEMUL_IMAGE_MACHO32;
         case XXDEBUGSCRIPT_FORMAT_MACHO64: return XXEMUL_IMAGE_MACHO64;
+#ifdef XXEMUL_IMAGE_ATARI_PRG
+        case XXDEBUGSCRIPT_FORMAT_ATARI_PRG: return XXEMUL_IMAGE_ATARI_PRG;
+#endif
         case XXDEBUGSCRIPT_FORMAT_AMIGA_HUNK: return XXEMUL_IMAGE_AMIGA_HUNK;
+#ifdef XXEMUL_IMAGE_WINDOWS_NE
+        case XXDEBUGSCRIPT_FORMAT_WINDOWS_NE: return XXEMUL_IMAGE_WINDOWS_NE;
+#endif
+#ifdef XXEMUL_IMAGE_DOS_EXE
+        case XXDEBUGSCRIPT_FORMAT_DOS_EXE: return XXEMUL_IMAGE_DOS_EXE;
+#endif
         case XXDEBUGSCRIPT_FORMAT_LX: return XXEMUL_IMAGE_OS2_LX;
         default: return 0;
     }
@@ -400,6 +434,8 @@ static xxdebugscript_status emul_launch(void *context, const xxdebugscript_launc
         if (target->emulator == NULL) return map_status(status);
         target->owns_emulator = 1;
     }
+    /* The explicit DOS loader uses the MZ process ABI after loading. */
+    if (target->format == XXDEBUGSCRIPT_FORMAT_DOS_EXE) target->format = XXDEBUGSCRIPT_FORMAT_MZ;
     if (options->image_base) {
         if (target->format == XXDEBUGSCRIPT_FORMAT_COM || target->format == XXDEBUGSCRIPT_FORMAT_MZ) {
             xxemul_x86_state registers;
@@ -752,6 +788,20 @@ static xxdebugscript_status emul_get_registers(void *context, xxdebugscript_regi
     if (target->emulator == NULL) return XXDEBUGSCRIPT_E_STATE;
     memset(registers, 0, sizeof(*registers));
     registers->mode = current_mode(target->emulator);
+#if XXEMUL_ENABLE_PPC
+    if (xxdebugscript_mode_is_ppc(registers->mode)) {
+        xxemul_ppc_state source;
+        xxemul_status status = xxemul_get_ppc_state(target->emulator, &source);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        memcpy(registers->gpr, source.gpr, sizeof(source.gpr));
+        registers->pc = registers->ip = source.pc;
+        registers->sp = source.gpr[1];
+        registers->hi = source.lr;
+        registers->lo = source.ctr;
+        registers->flags = ((uint64_t)source.xer << 32) | source.cr;
+        return XXDEBUGSCRIPT_OK;
+    }
+#endif
     if (registers->mode == XXDEBUGSCRIPT_MODE_M68K) {
         xxemul_m68k_state m68k;
         xxemul_status status = xxemul_get_m68k_state(target->emulator, &m68k);
@@ -834,6 +884,7 @@ static xxdebugscript_status emul_set_registers(void *context, const xxdebugscrip
     size_t index;
     if (registers == NULL) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     if (target->emulator == NULL || xxemul_is_halted(target->emulator)) return XXDEBUGSCRIPT_E_STATE;
+    if (xxdebugscript_mode_is_ppc(current_mode(target->emulator))) return XXDEBUGSCRIPT_E_UNSUPPORTED;
     if (current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_M68K) {
         xxemul_m68k_state m68k;
         xxemul_status status = xxemul_get_m68k_state(target->emulator, &m68k);
@@ -973,6 +1024,10 @@ static const char *emul_symbol_name(void *context, uint64_t address)
     uint64_t base, rva;
     uint32_t nt, export_rva, export_size, name_count, functions, names, ordinals, index;
     if (target->emulator == NULL) return NULL;
+#if XXEMUL_ENABLE_ELF
+    name = xxemul_elf_describe_symbol(target->emulator, address, target->elf_symbol, sizeof(target->elf_symbol));
+    if (name) return name;
+#endif
     name = xxemul_symbol_qualified_name(target->emulator, address);
     if (name != NULL) return name;
     base = xxemul_get_region_address(target->emulator);
