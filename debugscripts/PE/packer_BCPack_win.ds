@@ -1,0 +1,110 @@
+// Author: hors <horsicq@gmail.com>
+/* BCPack ("Backdoor PE Compress Protector 1.0") is a modified FishPE 1.16. Its stub decompresses every section, fills
+ * the IAT, restores two data directories and then runs a fixed tail
+ * "pushad ... push eax; int3; push esp; pop edx; popad; nop; ret". That tail
+ * never reaches the original program: no handler exists for the int3, and the
+ * ret would jump into the PE header. The image is complete when the tail
+ * begins, so stop there and take the OEP from the stub's descriptor.
+ * Output is unpacked.exe in the host working directory; use external scratch. */
+var OUTFILE = "unpacked.exe", MAX_IMAGE_SIZE = 0x10000000;
+var ENTRY = "6090616090909090e8", TAIL = "60505850589090" + "50cc545a6190c3";
+/* The descriptor follows the entry code: section count, table offset, import
+ * offset, import size, OEP RVA. */
+var DESCRIPTOR = 0x13, STUB_LIMIT = 0x1000;
+var base = 0, imageEnd = 0, entry = 0, tail = 0, stubStart = 0, rebuilt = false;
+
+function getScriptInfo() {
+    return { name: "BCPack (Windows)", version: "1.0.0" };
+}
+
+function getDescription() {
+    return "Unpacks BCPack Windows PE32 files and rebuilds the restored PE image and imports.";
+}
+
+function getDefaultOptions() {
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_IMAGE_SIZE=0x10000000;';
+}
+
+function fileValue(offset, width) {
+    if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
+    var value = 0, factor = 1, i = 0;
+    while (i < width) {
+        value += Binary.readU8(offset + i) * factor;
+        factor *= 256;
+        i++;
+    }
+    return value;
+}
+
+function init() {
+    OUTFILE = DEBUGGER.getOption("OUTFILE");
+    MAX_IMAGE_SIZE = DEBUGGER.getOption("MAX_IMAGE_SIZE");
+    if (typeof OUTFILE != "string" || !OUTFILE.length) throw "OUTFILE must be a nonempty string";
+    if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
+        throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
+    if (typeof MAX_IMAGE_SIZE != "number" || MAX_IMAGE_SIZE % 1 || MAX_IMAGE_SIZE < 0x1000 || MAX_IMAGE_SIZE > 0x10000000)
+        throw "invalid MAX_IMAGE_SIZE";
+    if (Binary.size() < 64 || fileValue(0, 2) != 0x5a4d) throw "expected a Windows PE";
+    var nt = fileValue(60, 4);
+    if (nt > Binary.size() - 24 || fileValue(nt, 4) != 0x4550 || fileValue(nt + 4, 2) != 0x14c)
+        throw "BCPack requires an x86 PE32 image";
+    var opt = nt + 24, optSize = fileValue(nt + 20, 2), count = fileValue(nt + 6, 2), table = opt + optSize;
+    if (optSize < 96 || fileValue(opt, 2) != 0x10b || !count || count > 96 || table > Binary.size() - count * 40)
+        throw "invalid PE32 header";
+    base = fileValue(opt + 28, 4);
+    var size = fileValue(opt + 56, 4);
+    if (!base || size < 0x1000 || size > MAX_IMAGE_SIZE || base + size > 0x100000000) throw "invalid PE image bounds";
+    imageEnd = base + size;
+    var entryRva = fileValue(opt + 16, 4), i = 0;
+    entry = base + entryRva;
+    while (i < count) {
+        var p = table + i * 40, rva = fileValue(p + 12, 4), vs = fileValue(p + 8, 4), rs = fileValue(p + 16, 4);
+        /* The section is named ".BCPack", but the name is not required: the
+         * entry code and the tail identify the stub. */
+        if (entryRva >= rva && entryRva < rva + (vs > rs ? vs : rs)) stubStart = base + rva;
+        i++;
+    }
+    if (!stubStart) throw "entry is outside every PE section";
+    DEBUGGER.onExit(function() {
+        if (!rebuilt) throw "BCPack exited before its image was restored";
+    });
+    DEBUGGER.create(function() {
+        DEBUGGER.setEntryPointBreakpoint(atEntry);
+    });
+}
+
+function matches(address, pattern) {
+    var i = 0;
+    while (i * 2 < pattern.length) {
+        if (DEBUGGER.readU8(address + i) != parseInt(pattern.substr(i * 2, 2), 16)) return false;
+        i++;
+    }
+    return true;
+}
+
+function atEntry() {
+    if (DEBUGGER.ip() != entry || DEBUGGER.pointerSize() != 4 || DEBUGGER.imageBase() != base)
+        throw "PE execution layout differs from its headers";
+    if (!matches(entry, ENTRY)) throw "unsupported BCPack entry code";
+    var p = entry - TAIL.length / 2;
+    while (p >= stubStart && entry - p < STUB_LIMIT) {
+        if (DEBUGGER.readU8(p) == 0x60 && matches(p, TAIL)) {
+            tail = p;
+            break;
+        }
+        p--;
+    }
+    if (!tail) throw "BCPack stub tail not found";
+    DEBUGGER.setHardwareBreakpoint(tail, imageRestored, 1);
+}
+
+function imageRestored() {
+    if (DEBUGGER.ip() != tail) throw "unexpected BCPack stop address";
+    var oep = base + DEBUGGER.readU32(entry + DESCRIPTOR + 0x10);
+    if (oep <= base || oep >= imageEnd || (oep >= stubStart && oep < entry)) throw "invalid BCPack original entry point";
+    var output = DEBUGGER.dumpAndRebuildAsPE(oep);
+    if (output == null || !output.save(OUTFILE)) throw "cannot save the rebuilt BCPack PE";
+    rebuilt = true;
+    DEBUGGER.log("wrote " + OUTFILE + " (" + output.size() + " bytes), OEP=" + hex(oep));
+    DEBUGGER.stop();
+}
