@@ -116,6 +116,11 @@ if(XXDEBUGSCRIPT_WITH_XXEMUL)
     target_sources(xxdebugscript PRIVATE src/xxdebugscript_xxemul.c
         include/xxdebugscript/xxdebugscript_xxemul.h)
     target_link_libraries(xxdebugscript PUBLIC xxemul::xxemul)
+    # The adapter reads cdisasm's CPU numbers itself, and xxemul does not pass
+    # on the include path of its private decoder.
+    if(TARGET cdisasm::cdisasm)
+        target_link_libraries(xxdebugscript PRIVATE cdisasm::cdisasm)
+    endif()
     if(TARGET xxemul::cpm)
         target_compile_definitions(xxdebugscript PRIVATE XXDEBUGSCRIPT_HAVE_CPM=1)
         target_link_libraries(xxdebugscript PRIVATE xxemul::cpm)

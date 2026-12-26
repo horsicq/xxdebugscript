@@ -1339,7 +1339,9 @@ static xxdebugscript_status emul_set_poll(void *context, xxdebugscript_poll_fn p
     target->poll = poll;
     target->poll_context = poll_context;
     target->poll_steps = 0;
-    target->poll_last_ms = emul_clock_ms();
+    /* The first call comes as soon as the guest runs, so that even a short
+     * run shows progress and can be cancelled. */
+    target->poll_last_ms = emul_clock_ms() - XXDEBUGSCRIPT_POLL_MS;
     return XXDEBUGSCRIPT_OK;
 }
 
