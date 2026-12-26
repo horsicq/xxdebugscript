@@ -844,7 +844,7 @@ static int mode_big_endian(xxdebugscript_mode mode)
 {
     return mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE ||
            mode == XXDEBUGSCRIPT_MODE_PPC32_BE || mode == XXDEBUGSCRIPT_MODE_PPC64_BE ||
-           mode == XXDEBUGSCRIPT_MODE_M68K;
+           mode == XXDEBUGSCRIPT_MODE_M68K || xxdebugscript_mode_is_sparc(mode);
 }
 
 static int script_big_endian(xxdebug_script *s)
@@ -931,6 +931,49 @@ static int m68k_reg_slot(const char *name)
     return -1;
 }
 
+static int numbered_gpr_value(const xxdebugscript_registers *r, const char *key, size_t length, uint64_t *out)
+{
+    if ((length != 2 && length != 3) || key[0] != 'r' || key[1] < '0' || key[1] > '9') return 0;
+    unsigned n = key[1] - '0';
+    if (length == 3) {
+        if (!n || key[2] < '0' || key[2] > '9') return 0;
+        n = n * 10 + (key[2] - '0');
+    }
+    if (n >= 32) return 0;
+    *out = r->gpr[n];
+    return 1;
+}
+
+static int sparc_value(const xxdebugscript_registers *r, const char *name, uint64_t *out)
+{
+    static const char banks[] = "goli", bits[] = "cvzn";
+    char key[6];
+    size_t i;
+    for (i = 0; name[i] && i < sizeof(key) - 1; ++i)
+        key[i] = name[i] >= 'A' && name[i] <= 'Z' ? (char)(name[i] + 'a' - 'A') : name[i];
+    if (name[i]) return 0;
+    key[i] = 0;
+    if (!strcmp(key, "pc") || !strcmp(key, "ip")) *out = r->pc;
+    else if (!strcmp(key, "npc")) *out = r->hi;
+    else if (!strcmp(key, "sp")) *out = r->sp;
+    else if (!strcmp(key, "fp")) *out = r->gpr[30];
+    else if (!strcmp(key, "fsr")) *out = r->lo;
+    else if (!strcmp(key, "y")) *out = r->fpsr;
+    else if (!strcmp(key, "ccr") || !strcmp(key, "flags")) *out = r->flags;
+    else if (!strncmp(key, "icc", 3) || (r->mode == XXDEBUGSCRIPT_MODE_SPARC64 && !strncmp(key, "xcc", 3))) {
+        unsigned shift = key[0] == 'x' ? 4 : 0;
+        if (i == 3) *out = (r->flags >> shift) & 15u;
+        else {
+            const char *bit = i == 5 && key[3] == '_' ? strchr(bits, key[4]) : NULL;
+            if (!bit) return 0;
+            *out = (r->flags >> (shift + (unsigned)(bit - bits))) & 1u;
+        }
+    } else if (i == 2 && key[1] >= '0' && key[1] <= '7' && strchr(banks, key[0])) {
+        *out = r->gpr[8 * (strchr(banks, key[0]) - banks) + key[1] - '0'];
+    } else return numbered_gpr_value(r, key, i, out);
+    return 1;
+}
+
 static int ppc_value(const xxdebugscript_registers *r, const char *name, uint64_t *out)
 {
     char key[6];
@@ -948,15 +991,7 @@ static int ppc_value(const xxdebugscript_registers *r, const char *name, uint64_
     else if (!strcmp(key, "xer")) *out = r->flags >> 32;
     else if (i == 3 && !strncmp(key, "cr", 2) && key[2] >= '0' && key[2] <= '7')
         *out = (r->flags >> (4 * ('7' - key[2]))) & 15;
-    else if ((i == 2 || i == 3) && key[0] == 'r' && key[1] >= '0' && key[1] <= '9') {
-        unsigned n = key[1] - '0';
-        if (i == 3) {
-            if (!n || key[2] < '0' || key[2] > '9') return 0;
-            n = n * 10 + (key[2] - '0');
-        }
-        if (n >= 32) return 0;
-        *out = r->gpr[n];
-    } else return 0;
+    else return numbered_gpr_value(r, key, i, out);
     return 1;
 }
 
@@ -966,6 +1001,7 @@ static int reg_get(xxdebug_script *s, const char *name, uint64_t *out)
     int gpr, kind;
     xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
     if (!name || target_get_mode(s, &mode) != XXDEBUGSCRIPT_OK) return 0;
+    if (xxdebugscript_mode_is_sparc(mode)) return target_get_registers(s, &r) == XXDEBUGSCRIPT_OK && sparc_value(&r, name, out);
     if (xxdebugscript_mode_is_ppc(mode)) return target_get_registers(s, &r) == XXDEBUGSCRIPT_OK && ppc_value(&r, name, out);
     if (mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_RISCV64) {
         unsigned shift = 0;
@@ -1045,7 +1081,7 @@ static int reg_set(xxdebug_script *s, const char *name, uint64_t value)
     int gpr, kind;
     xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
     if (!name || target_get_mode(s, &mode) != XXDEBUGSCRIPT_OK) return 0;
-    if (xxdebugscript_mode_is_ppc(mode)) return 0;
+    if (xxdebugscript_mode_is_ppc(mode) || xxdebugscript_mode_is_sparc(mode)) return 0;
     if (mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_RISCV64) {
         unsigned shift = 0;
         uint64_t mask = 0;
@@ -4081,11 +4117,11 @@ static JSVal dbg_pointer_size(JSCtx *c, JSVal self, int argc, JSVal *argv, void 
     /* Preserve the existing script ABI for 16/32-bit x86 targets. */
     if (mode == XXDEBUGSCRIPT_MODE_X86_16 || mode == XXDEBUGSCRIPT_MODE_X86_32 || mode == XXDEBUGSCRIPT_MODE_ARM_A32 || mode == XXDEBUGSCRIPT_MODE_ARM_T32 ||
         mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_M68K ||
-        mode == XXDEBUGSCRIPT_MODE_PPC32_BE || mode == XXDEBUGSCRIPT_MODE_PPC32_LE)
+        mode == XXDEBUGSCRIPT_MODE_SPARC32 || mode == XXDEBUGSCRIPT_MODE_PPC32_BE || mode == XXDEBUGSCRIPT_MODE_PPC32_LE)
         return js_num(4.0);
     return js_num(mode == XXDEBUGSCRIPT_MODE_X86_64 || mode == XXDEBUGSCRIPT_MODE_ARM64 || mode == XXDEBUGSCRIPT_MODE_ARM64E || mode == XXDEBUGSCRIPT_MODE_MIPS64 ||
                           mode == XXDEBUGSCRIPT_MODE_MIPS64_BE || mode == XXDEBUGSCRIPT_MODE_RISCV64 ||
-                          mode == XXDEBUGSCRIPT_MODE_PPC64_BE || mode == XXDEBUGSCRIPT_MODE_PPC64_LE
+                          mode == XXDEBUGSCRIPT_MODE_SPARC64 || mode == XXDEBUGSCRIPT_MODE_PPC64_BE || mode == XXDEBUGSCRIPT_MODE_PPC64_LE
                       ? 8.0
                       : 0.0);
 }

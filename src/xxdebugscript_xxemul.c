@@ -196,6 +196,10 @@ static xxdebugscript_mode current_mode(const xxemul *emulator)
         case XXEMUL_MODE_RISCV32: return XXDEBUGSCRIPT_MODE_RISCV32;
         case XXEMUL_MODE_RISCV64: return XXDEBUGSCRIPT_MODE_RISCV64;
 #endif
+#ifdef XXEMUL_MODE_SPARC32
+        case XXEMUL_MODE_SPARC32: return XXDEBUGSCRIPT_MODE_SPARC32;
+        case XXEMUL_MODE_SPARC64: return XXDEBUGSCRIPT_MODE_SPARC64;
+#endif
 #ifdef XXEMUL_MODE_PPC32_BE
         case XXEMUL_MODE_PPC32_BE: return XXDEBUGSCRIPT_MODE_PPC32_BE;
         case XXEMUL_MODE_PPC32_LE: return XXDEBUGSCRIPT_MODE_PPC32_LE;
@@ -235,8 +239,8 @@ static xxdebugscript_format detect_format(const char *path)
     size = fread(header, 1, sizeof(header), file);
     if (size >= 20 && !memcmp(header, "\177ELF", 4)) {
         uint16_t machine = header[5] == 2 ? (uint16_t)((header[18] << 8) | header[19]) : read16(header + 18);
-        if (header[4] == 1 && (machine == 3 || machine == 20 || machine == 40 || machine == 243 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF32;
-        else if (header[4] == 2 && (machine == 62 || machine == 21 || machine == 183 || machine == 243 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF64;
+        if (header[4] == 1 && (machine == 2 || machine == 18 || machine == 3 || machine == 20 || machine == 40 || machine == 243 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF32;
+        else if (header[4] == 2 && (machine == 43 || machine == 62 || machine == 21 || machine == 183 || machine == 243 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF64;
     } else if (size >= 2 && !memcmp(header, "LX", 2)) {
         format = XXDEBUGSCRIPT_FORMAT_LX;
     } else if (size >= 2 && ((header[0] == 'M' && header[1] == 'Z') || (header[0] == 'Z' && header[1] == 'M'))) {
@@ -788,6 +792,23 @@ static xxdebugscript_status emul_get_registers(void *context, xxdebugscript_regi
     if (target->emulator == NULL) return XXDEBUGSCRIPT_E_STATE;
     memset(registers, 0, sizeof(*registers));
     registers->mode = current_mode(target->emulator);
+#if XXEMUL_ENABLE_SPARC
+    if (xxdebugscript_mode_is_sparc(registers->mode)) {
+        xxemul_sparc_state source;
+        xxemul_status status = xxemul_get_sparc_state(target->emulator, &source);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        int wide = registers->mode == XXDEBUGSCRIPT_MODE_SPARC64;
+        uint64_t mask = wide ? UINT64_MAX : UINT32_MAX;
+        for (index = 0; index < 32; ++index) registers->gpr[index] = source.r[index] & mask;
+        registers->pc = registers->ip = source.pc & mask;
+        registers->sp = registers->gpr[14] + (wide ? 2047u : 0u);
+        registers->hi = source.npc & mask;
+        registers->lo = source.fsr & mask;
+        registers->fpsr = (uint32_t)source.y;
+        registers->flags = source.ccr & (wide ? 255u : 15u);
+        return XXDEBUGSCRIPT_OK;
+    }
+#endif
 #if XXEMUL_ENABLE_PPC
     if (xxdebugscript_mode_is_ppc(registers->mode)) {
         xxemul_ppc_state source;
@@ -884,7 +905,7 @@ static xxdebugscript_status emul_set_registers(void *context, const xxdebugscrip
     size_t index;
     if (registers == NULL) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     if (target->emulator == NULL || xxemul_is_halted(target->emulator)) return XXDEBUGSCRIPT_E_STATE;
-    if (xxdebugscript_mode_is_ppc(current_mode(target->emulator))) return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    if (xxdebugscript_mode_is_ppc(current_mode(target->emulator)) || xxdebugscript_mode_is_sparc(current_mode(target->emulator))) return XXDEBUGSCRIPT_E_UNSUPPORTED;
     if (current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_M68K) {
         xxemul_m68k_state m68k;
         xxemul_status status = xxemul_get_m68k_state(target->emulator, &m68k);

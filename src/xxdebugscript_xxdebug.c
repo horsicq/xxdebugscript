@@ -39,6 +39,10 @@ static xxdebugscript_mode script_mode(xxdebug_mode mode)
         case XXDEBUG_MODE_RISCV32: return XXDEBUGSCRIPT_MODE_RISCV32;
         case XXDEBUG_MODE_RISCV64: return XXDEBUGSCRIPT_MODE_RISCV64;
 #endif
+#ifdef XXDEBUG_MODE_SPARC32
+        case XXDEBUG_MODE_SPARC32: return XXDEBUGSCRIPT_MODE_SPARC32;
+        case XXDEBUG_MODE_SPARC64: return XXDEBUGSCRIPT_MODE_SPARC64;
+#endif
 #ifdef XXDEBUG_MODE_PPC32_BE
         case XXDEBUG_MODE_PPC32_BE: return XXDEBUGSCRIPT_MODE_PPC32_BE;
         case XXDEBUG_MODE_PPC32_LE: return XXDEBUGSCRIPT_MODE_PPC32_LE;
@@ -211,6 +215,22 @@ static xxdebugscript_status debugger_get_registers(void *context, xxdebugscript_
         return XXDEBUGSCRIPT_OK;
     }
 #endif
+#ifdef XXDEBUG_MODE_SPARC32
+    if (xxdebugscript_mode_is_sparc(mode)) {
+        xxdebug_sparc_regs source;
+        xxdebug_status status = xxdebug_get_sparc_regs((xxdebug *)context, 0, &source);
+        if (status != XXDEBUG_OK) return script_status(status);
+        registers->mode = mode;
+        memcpy(registers->gpr, source.r, sizeof(source.r));
+        registers->pc = registers->ip = source.pc;
+        registers->sp = source.sp;
+        registers->hi = source.npc;
+        registers->lo = source.fsr;
+        registers->fpsr = (uint32_t)source.y;
+        registers->flags = source.ccr;
+        return XXDEBUGSCRIPT_OK;
+    }
+#endif
 #ifdef XXDEBUG_MODE_PPC32_BE
     if (xxdebugscript_mode_is_ppc(mode)) {
         xxdebug_ppc_regs source;
@@ -302,7 +322,7 @@ static xxdebugscript_status debugger_set_registers(void *context, const xxdebugs
     if (!registers) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     result = debugger_get_mode(context, &mode);
     if (result != XXDEBUGSCRIPT_OK) return result;
-    if (xxdebugscript_mode_is_ppc(mode)) return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    if (xxdebugscript_mode_is_ppc(mode) || xxdebugscript_mode_is_sparc(mode)) return XXDEBUGSCRIPT_E_UNSUPPORTED;
     if (registers->mode != XXDEBUGSCRIPT_MODE_UNKNOWN && registers->mode != mode) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
 #ifdef XXDEBUG_MODE_M68K
     if (mode == XXDEBUGSCRIPT_MODE_M68K) {

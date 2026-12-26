@@ -80,6 +80,14 @@ as well as automatic detection. Use `DEBUGGER.reg()` and `setReg()` with
 D0–D7, A0–A7, SP (A7), PC, SR (flags) and CCR. Typed reads use big-endian
 order and `pointerSize()` returns 4.
 
+For static big-endian SPARC Linux ELF files, both adapters expose read-only
+PC/IP, NPC, SP, FP, Y, FSR, CCR/FLAGS and the current register window.
+R0–R31 correspond to G0–G7, O0–O7, L0–L7 and I0–I7. FP aliases raw I6.
+SP is the effective address (O6 plus 2047 on SPARC64). Use ICC or
+individual bits such as ICC_N, ICC_Z, ICC_V and ICC_C. SPARC64 also
+provides XCC and its four bits. NPC shows the pending destination while
+PC points to the delay slot.
+
 For static PowerPC Linux ELF programs, both adapters expose read-only
 `DEBUGGER.reg()` values for R0–R31, SP (R1), TOC (R2), IP/PC, LR, CTR,
 CR, CR0–CR7 and XER. CR0 is the high nibble of CR. Register names are

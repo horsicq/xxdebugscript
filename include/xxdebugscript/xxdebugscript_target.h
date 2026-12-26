@@ -60,6 +60,14 @@ typedef uint32_t xxdebugscript_mode;
 #define XXDEBUGSCRIPT_MODE_PPC64_BE UINT32_C(0x503)
 #define XXDEBUGSCRIPT_MODE_PPC64_LE UINT32_C(0x504)
 
+#define XXDEBUGSCRIPT_MODE_SPARC32 UINT32_C(0xc01)
+#define XXDEBUGSCRIPT_MODE_SPARC64 UINT32_C(0xc02)
+
+static inline int xxdebugscript_mode_is_sparc(xxdebugscript_mode mode)
+{
+    return mode == XXDEBUGSCRIPT_MODE_SPARC32 || mode == XXDEBUGSCRIPT_MODE_SPARC64;
+}
+
 static inline int xxdebugscript_mode_is_ppc(xxdebugscript_mode mode)
 {
     return mode >= XXDEBUGSCRIPT_MODE_PPC32_BE && mode <= XXDEBUGSCRIPT_MODE_PPC64_LE;
@@ -108,6 +116,8 @@ typedef struct xxdebugscript_launch_options {
  * GPRs, pc, sp (GPR29), hi and lo; mode includes its byte order. ABI 5 widens
  * HI/LO for MIPS64; ABI 4 added x86 segments. Recompile custom targets/clients. */
 /* PowerPC uses hi/lo for LR/CTR and flags for XER:CR (32 bits each). */
+/* SPARC uses gpr for raw G/O/L/I, sp for the effective stack address,
+ * hi/lo for NPC/FSR, fpsr for Y and flags for CCR. Read-only. */
 typedef struct xxdebugscript_registers {
     xxdebugscript_mode mode;
     uint64_t gpr[32];
