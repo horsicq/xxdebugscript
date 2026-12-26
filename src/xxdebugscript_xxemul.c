@@ -5,6 +5,7 @@
 #include "xxdebugscript/xxdebugscript_xxemul.h"
 #include "xxdebugscript_pe_exports.h"
 #include <xxemul/xxemul_config.h>
+#include <xxemul/xxemul_legacy.h>
 #include <xxemul/xxemul_elf.h>
 #include <xxfclib/js/xx_js.h>
 
@@ -83,8 +84,8 @@ typedef struct emul_target {
     int trace_enabled;
     char fault_text[96];
     char symbol[256];
-#if XXEMUL_ENABLE_ELF
-    char elf_symbol[1024];
+#if XXEMUL_ENABLE_ELF || XXEMUL_ENABLE_MSDOS
+    char symbol_detail[1024];
 #endif
     /* Tight-loop watchdog: a protector stub that spins forever in one page
      * without progress must not burn the whole batch timeout. */
@@ -1046,7 +1047,11 @@ static const char *emul_symbol_name(void *context, uint64_t address)
     uint32_t nt, export_rva, export_size, name_count, functions, names, ordinals, index;
     if (target->emulator == NULL) return NULL;
 #if XXEMUL_ENABLE_ELF
-    name = xxemul_elf_describe_symbol(target->emulator, address, target->elf_symbol, sizeof(target->elf_symbol));
+    name = xxemul_elf_describe_symbol(target->emulator, address, target->symbol_detail, sizeof(target->symbol_detail));
+    if (name) return name;
+#endif
+#if XXEMUL_ENABLE_MSDOS
+    name = xxemul_dos_timer_label(target->emulator, address, target->symbol_detail, sizeof(target->symbol_detail));
     if (name) return name;
 #endif
     name = xxemul_symbol_qualified_name(target->emulator, address);

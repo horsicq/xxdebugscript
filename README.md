@@ -101,6 +101,30 @@ memory read uses the target byte order. Pass an integer address from
 For example, `DEBUGGER.readU64Hex(DEBUGGER.regHex("pc"))` keeps the
 address exact even above the JavaScript safe integer range.
 
+`DEBUGGER.readU8Hex(address)`, `readU16Hex`, `readU32Hex` and `readU64Hex`
+return a `0x` prefix followed by 2, 4, 8 or 16 uppercase hex digits in
+target byte order. A failed or partial read returns `null`.
+`DEBUGGER.readPointerHex(address)` uses `DEBUGGER.pointerSize()` bytes.
+For example, after checking that `p = DEBUGGER.readPointerHex(slot)`
+is non-null, use `DEBUGGER.readU8Hex(p)` to read the first byte at that
+address without converting it to a JavaScript number. For 16-bit x86,
+`pointerSize()` remains 4 for compatibility. Read a near offset with
+`readU16Hex`. A packed segment and offset still need conversion to a
+linear address.
+
+`DEBUGGER.symbolName(address, true)` accepts the result of `regHex` or
+`readPointerHex` directly. This preserves all 64 address bits. Decimal
+address strings also work. Numeric arguments must be nonnegative safe
+integers up to 2^53−1. Invalid addresses and missing symbols return
+`null`. Omit the second argument for the short name.
+
+The numeric reads `DEBUGGER.readU8`, `readU16`, `readU32` and `readU64`
+accept the same address forms as `symbolName`. For example,
+`DEBUGGER.readU8(DEBUGGER.regHex("pc"))` reads the first instruction
+byte even when the PC exceeds 2^53. Numeric reads return zero on failure.
+Use the corresponding Hex method to distinguish a failed read from a
+zero value or to preserve every bit of a 64-bit result.
+
 Scripts normally define `getScriptInfo`, `getDescription`,
 `getDefaultOptions`, and `init`. `init` configures the target and starts the
 workflow. `DEBUGGER.getOption(name)` reads a typed option supplied by the

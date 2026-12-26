@@ -3955,25 +3955,6 @@ static JSVal dbg_remove_bp(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     return js_bool(0);
 }
 
-#define READER(name, width)                                                                                       \
-    static JSVal name(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)                                       \
-    {                                                                                                             \
-        uint64_t a = arg_u64(c, argc, argv, 0);                                                                   \
-        uint8_t b[8];                                                                                             \
-        uint64_t v = 0;                                                                                           \
-        size_t got = 0;                                                                                           \
-        int i;                                                                                                    \
-        (void)self;                                                                                               \
-        if (target_read(S(u), a, b, (width), &got) != XXDEBUGSCRIPT_OK || got < (width)) return js_num(0.0);      \
-        int big = script_big_endian(S(u));                                                                        \
-        for (i = 0; i < (width); i++) v |= (uint64_t)b[big ? (width) - 1 - i : i] << (i * 8); \
-        return js_num((double)v);                                                                                 \
-    }
-READER(dbg_ru8, 1)
-READER(dbg_ru16, 2)
-READER(dbg_ru32, 4)
-READER(dbg_ru64, 8)
-
 #define WRITER(name, width)                                                                                       \
     static JSVal name(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)                                       \
     {                                                                                                             \
@@ -4012,12 +3993,13 @@ static JSVal dbg_read(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 }
 
 /* Keep all 64 bits when the script engine represents numbers as doubles. */
-static JSVal script_hex64(JSCtx *c, uint64_t value)
+static JSVal script_hex(JSCtx *c, uint64_t value, size_t width)
 {
     static const char digits[] = "0123456789ABCDEF";
     char text[18] = {'0', 'x'};
-    for (size_t i = sizeof(text); i > 2; value >>= 4) text[--i] = digits[value & 15];
-    return js_strn(c, text, sizeof(text));
+    size_t length = 2 + width * 2;
+    for (size_t i = length; i > 2; value >>= 4) text[--i] = digits[value & 15];
+    return js_strn(c, text, length);
 }
 
 static int exact_address(JSVal arg, uint64_t *address)
@@ -4037,20 +4019,129 @@ static int exact_address(JSVal arg, uint64_t *address)
     return 1;
 }
 
-static JSVal dbg_read_u64_hex(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+static size_t mode_pointer_size(xxdebugscript_mode mode)
+{
+    /* Preserve the existing script ABI for 16/32-bit x86 targets. */
+    if (mode == XXDEBUGSCRIPT_MODE_X86_16 || mode == XXDEBUGSCRIPT_MODE_X86_32 || mode == XXDEBUGSCRIPT_MODE_ARM_A32 || mode == XXDEBUGSCRIPT_MODE_ARM_T32 ||
+        mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_M68K ||
+        mode == XXDEBUGSCRIPT_MODE_SPARC32 || mode == XXDEBUGSCRIPT_MODE_PPC32_BE || mode == XXDEBUGSCRIPT_MODE_PPC32_LE)
+        return 4;
+    if (mode == XXDEBUGSCRIPT_MODE_X86_64 || mode == XXDEBUGSCRIPT_MODE_ARM64 || mode == XXDEBUGSCRIPT_MODE_ARM64E ||
+        mode == XXDEBUGSCRIPT_MODE_MIPS64 || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE || mode == XXDEBUGSCRIPT_MODE_RISCV64 ||
+        mode == XXDEBUGSCRIPT_MODE_SPARC64 || mode == XXDEBUGSCRIPT_MODE_PPC64_BE || mode == XXDEBUGSCRIPT_MODE_PPC64_LE)
+        return 8;
+    return 0;
+}
+
+/* Keep decimal address strings accepted by numeric reads and symbolName without passing
+ * them through a JS number. regHex and readPointerHex use the hex path. */
+static int read_address(JSVal arg, uint64_t *address)
+{
+    if (exact_address(arg, address)) return 1;
+    if (arg.tag != JT_STR || !js_str_len(arg)) return 0;
+    const char *text = js_str_data(arg);
+    uint64_t value = 0;
+    for (size_t i = 0; i < js_str_len(arg); ++i) {
+        unsigned digit = (unsigned)(text[i] - '0');
+        if (digit > 9 || value > (UINT64_MAX - digit) / 10) return 0;
+        value = value * 10 + digit;
+    }
+    *address = value;
+    return 1;
+}
+
+static int read_scalar(xxdebug_script *s, uint64_t address, size_t width, int big, uint64_t *value)
 {
     uint8_t bytes[8];
     size_t got = 0;
+    if (!width || width > sizeof(bytes) || address > UINT64_MAX - (width - 1) ||
+        target_read(s, address, bytes, width, &got) != XXDEBUGSCRIPT_OK || got != width)
+        return 0;
+    uint64_t result = 0;
+    for (size_t i = 0; i < width; ++i) result = (result << 8) | bytes[big ? i : width - 1 - i];
+    *value = result;
+    return 1;
+}
+
+static JSVal read_number(xxdebug_script *s, int argc, JSVal *argv, size_t width)
+{
+    uint64_t address, value;
+    if (!argc || !read_address(argv[0], &address) ||
+        !read_scalar(s, address, width, script_big_endian(s), &value))
+        return js_num(0.0);
+    return js_num((double)value);
+}
+
+static JSVal dbg_ru8(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    (void)c;
+    (void)self;
+    return read_number(S(u), argc, argv, 1);
+}
+
+static JSVal dbg_ru16(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    (void)c;
+    (void)self;
+    return read_number(S(u), argc, argv, 2);
+}
+
+static JSVal dbg_ru32(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    (void)c;
+    (void)self;
+    return read_number(S(u), argc, argv, 4);
+}
+
+static JSVal dbg_ru64(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    (void)c;
+    (void)self;
+    return read_number(S(u), argc, argv, 8);
+}
+
+/* A zero width requests the script ABI's pointer size. Do not round an
+ * address through double or turn an incomplete read into a valid zero. */
+static JSVal read_hex(JSCtx *c, xxdebug_script *s, int argc, JSVal *argv, size_t width)
+{
     uint64_t address, value = 0;
     xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
-    (void)self;
-    if (argc != 1 || !exact_address(argv[0], &address) || address > UINT64_MAX - 7 ||
-        target_get_mode(S(u), &mode) != XXDEBUGSCRIPT_OK || mode == XXDEBUGSCRIPT_MODE_UNKNOWN ||
-        target_read(S(u), address, bytes, sizeof(bytes), &got) != XXDEBUGSCRIPT_OK || got != sizeof(bytes))
+    if (argc != 1 || !exact_address(argv[0], &address) ||
+        target_get_mode(s, &mode) != XXDEBUGSCRIPT_OK || mode == XXDEBUGSCRIPT_MODE_UNKNOWN)
         return js_null();
-    if (!mode_big_endian(mode)) return script_hex64(c, rd64(bytes));
-    for (size_t i = 0; i < sizeof(bytes); ++i) value = (value << 8) | bytes[i];
-    return script_hex64(c, value);
+    if (!width) width = mode_pointer_size(mode);
+    if (!read_scalar(s, address, width, mode_big_endian(mode), &value)) return js_null();
+    return script_hex(c, value, width);
+}
+
+static JSVal dbg_read_u8_hex(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    (void)self;
+    return read_hex(c, S(u), argc, argv, 1);
+}
+
+static JSVal dbg_read_u16_hex(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    (void)self;
+    return read_hex(c, S(u), argc, argv, 2);
+}
+
+static JSVal dbg_read_u32_hex(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    (void)self;
+    return read_hex(c, S(u), argc, argv, 4);
+}
+
+static JSVal dbg_read_u64_hex(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    (void)self;
+    return read_hex(c, S(u), argc, argv, 8);
+}
+
+static JSVal dbg_read_pointer_hex(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    (void)self;
+    return read_hex(c, S(u), argc, argv, 0);
 }
 
 static JSVal dbg_reg_hex(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
@@ -4059,7 +4150,7 @@ static JSVal dbg_reg_hex(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     (void)self;
     if (argc != 1 || argv[0].tag != JT_STR || js_str_len(argv[0]) != strlen(js_str_data(argv[0])) ||
         !reg_get(S(u), js_str_data(argv[0]), &value)) return js_null();
-    return script_hex64(c, value);
+    return script_hex(c, value, 8);
 }
 
 static JSVal dbg_reg(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
@@ -4114,16 +4205,7 @@ static JSVal dbg_pointer_size(JSCtx *c, JSVal self, int argc, JSVal *argv, void 
     (void)argc;
     (void)argv;
     if (target_get_mode(S(u), &mode) != XXDEBUGSCRIPT_OK) return js_num(0.0);
-    /* Preserve the existing script ABI for 16/32-bit x86 targets. */
-    if (mode == XXDEBUGSCRIPT_MODE_X86_16 || mode == XXDEBUGSCRIPT_MODE_X86_32 || mode == XXDEBUGSCRIPT_MODE_ARM_A32 || mode == XXDEBUGSCRIPT_MODE_ARM_T32 ||
-        mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_M68K ||
-        mode == XXDEBUGSCRIPT_MODE_SPARC32 || mode == XXDEBUGSCRIPT_MODE_PPC32_BE || mode == XXDEBUGSCRIPT_MODE_PPC32_LE)
-        return js_num(4.0);
-    return js_num(mode == XXDEBUGSCRIPT_MODE_X86_64 || mode == XXDEBUGSCRIPT_MODE_ARM64 || mode == XXDEBUGSCRIPT_MODE_ARM64E || mode == XXDEBUGSCRIPT_MODE_MIPS64 ||
-                          mode == XXDEBUGSCRIPT_MODE_MIPS64_BE || mode == XXDEBUGSCRIPT_MODE_RISCV64 ||
-                          mode == XXDEBUGSCRIPT_MODE_SPARC64 || mode == XXDEBUGSCRIPT_MODE_PPC64_BE || mode == XXDEBUGSCRIPT_MODE_PPC64_LE
-                      ? 8.0
-                      : 0.0);
+    return js_num((double)mode_pointer_size(mode));
 }
 static JSVal dbg_image_base(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
@@ -4355,7 +4437,7 @@ static JSVal dbg_stop(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 }
 static JSVal dbg_symbol_name(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
-    uint64_t a = arg_u64(c, argc, argv, 0);
+    uint64_t a;
     const char *n, *separator;
     int qualified = 0;
     (void)self;
@@ -4363,6 +4445,7 @@ static JSVal dbg_symbol_name(JSCtx *c, JSVal self, int argc, JSVal *argv, void *
         if (argv[1].tag != JT_BOOL) return js_throw(c, "symbolName qualified flag must be a boolean");
         qualified = argv[1].u.b;
     }
+    if (argc < 1 || !read_address(argv[0], &a)) return js_null();
     n = target_symbol_name(S(u), a);
     separator = n ? strrchr(n, '!') : NULL;
     if (!qualified && separator && separator[1]) n = separator + 1;
@@ -4624,7 +4707,11 @@ static void install_debugger_methods(xxdebug_script *s, JSVal dbg)
     js_def_method(c, dbg, "readU8", dbg_ru8, 1, u);
     js_def_method(c, dbg, "readU16", dbg_ru16, 1, u);
     js_def_method(c, dbg, "readU32", dbg_ru32, 1, u);
+    js_def_method(c, dbg, "readU8Hex", dbg_read_u8_hex, 1, u);
+    js_def_method(c, dbg, "readU16Hex", dbg_read_u16_hex, 1, u);
+    js_def_method(c, dbg, "readU32Hex", dbg_read_u32_hex, 1, u);
     js_def_method(c, dbg, "readU64Hex", dbg_read_u64_hex, 1, u);
+    js_def_method(c, dbg, "readPointerHex", dbg_read_pointer_hex, 1, u);
     js_def_method(c, dbg, "readU64", dbg_ru64, 1, u);
     js_def_method(c, dbg, "writeU8", dbg_wu8, 2, u);
     js_def_method(c, dbg, "writeU16", dbg_wu16, 2, u);
