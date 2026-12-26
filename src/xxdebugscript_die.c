@@ -87,6 +87,7 @@ static const die_connection connections[] = {
     {"PE", "packer", "UPX", {"PE/packer_UPX_win.ds", "unpacked.exe"}},
     {"PE", "packer", "AHpacker", {"PE/packer_AHpacker_win.ds", "unpacked.exe"}},
     {"PE", "packer", "ASDPack", {"PE/packer_ASDPack_win.ds", "unpacked.exe"}},
+    {"PE", "protector", "Backdoor PE Compress Protector", {"PE/packer_BCPack_win.ds", "unpacked.exe"}},
     {"PE", "packer", "ASPack", {"PE/packer_ASPack_win.ds", "unpacked.exe", XXDEBUGSCRIPT_DIE_DEBUGGER, NULL, NULL, NULL, 1}},
     {"PE", "packer", "BeRoEXEPacker", {"PE/packer_BeRoEXEPacker_win.ds", "unpacked.exe"}},
     {"PE", "packer", "ExE Pack", {"PE/packer_ExE_Pack_win.ds", "unpacked.exe"}},
