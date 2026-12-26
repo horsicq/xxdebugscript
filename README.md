@@ -51,6 +51,59 @@ The generic entry points are `xxdebug_script_new_target`,
 emulator must remain alive until its script is freed. Do not use an engine
 concurrently with its script.
 
+For a standalone ELF shared library, pass `--export=NAME` as the first
+argument after the library path. The loader removes that selector from
+the guest argument list and calls the chosen function after constructors.
+Choose a function compatible with the loader's argc, argv, envp convention.
+`DEBUGGER.setEntryPointBreakpoint` waits for this call even when the
+constructor uses the same address. An explicit address breakpoint still
+observes the earlier call. If initialization exits, the entry callback
+does not run.
+
+For a universal Mach-O file, automatic selection uses the same enabled
+CPU preference as the debugger. To select a specific slice, use
+`--format macho-i386`, `macho-arm`, `macho-x64`, `macho-arm64` or
+`macho-arm64e`. A missing or disabled CPU produces a launch error.
+The i386, x86-64 and ARM32 profiles support standalone CPU stepping.
+Darwin services require ARM64 or ARM64e.
+
+Use explicit `--format cil`, `dex` or `apk` for managed scripts through the
+xxdebug emulator adapter. The creation callback observes the first frame,
+which may be a type initializer. PC, SP and METHOD are read-only.
+Dalvik exposes VCOUNT, INPUTS, V0… and incoming words P0… at the end of
+the register file. CIL exposes TOKEN, ARGS, LOCALS, DEPTH, arguments A0…,
+locals L0… and evaluation slots S0… from the bottom. A suffix such as
+`A0.I4` checks the slot type. `regHex` returns null for an unavailable
+value, a mismatched suffix, a managed reference or an uninitialized slot.
+Use `DEBUGGER.cilSlotType("A0")` to distinguish `REF` (managed reference),
+`NA` (uninitialized) and numeric slots (`I4`, `I8`, `F64`, `OBJ` or `NAT`).
+It returns null outside CIL, for absent slots and for mismatched suffixes.
+Indices refer to the current frame and can change after a step.
+
+CIL debug sessions support `System.Console.Write` and `WriteLine` and
+the `Out` and `Error` writers. Use `DEBUGGER.onOutput(function(text, stream) { ... })`
+for stdout (1) and stderr (2). The caller can receive several chunks per
+line. Supported single arguments include strings, integers, booleans and
+characters. Composite formatting and floating-point formatting are outside
+this subset. The default BCL output budget is 4 MiB per session.
+
+Managed scripts currently have no image rebasing, instruction limit,
+timeout or progress polling.
+
+For CP/M transient programs, select `--format cpm-z80` or `cpm-8080`
+when the CP/M runtime is built. Plain `com` selects DOS. Both CP/M modes
+expose PC, SP, AF, BC, DE, HL, individual bytes and flag names from the
+register view. Z80 adds IX, IY and the PV alias for P/V. Reads are
+little-endian with two-byte pointers. Registers are read-only.
+
+For 8-bit scripts, use `--format cbm-prg` (MOS 6502), `s19-6800` or
+`s19-6809`. Select the S-record CPU explicitly. The existing `prg` option
+selects Atari ST. Automatic detection treats a PRG starting with 60 1A
+as Atari ST. Select cbm-prg for a Commodore file loaded at 0x1A60.
+Registers and flags are read-only. S is the CPU stack
+register, SP points at the first stack byte. `pointerSize()` is 2. Memory
+reads use little-endian order for 6502 and big-endian order for 680x.
+
 ## Checking syntax
 
 Use `xxdebug_script_check_file(path, error, sizeof(error))` with a caller-owned
@@ -79,6 +132,19 @@ ST PRG, TOS and TTP files. The C launch options accept
 as well as automatic detection. Use `DEBUGGER.reg()` and `setReg()` with
 D0–D7, A0–A7, SP (A7), PC, SR (flags) and CCR. Typed reads use big-endian
 order and `pointerSize()` returns 4.
+
+For IA-64 PE32+, IP and PC include the instruction slot. BUNDLE returns
+the aligned address and SLOT the slot number. Both adapters read SP (R12),
+GP (R1), PR, P0 through P63, PFS, SOF, SOL, B0 through B7 and the current
+logical frame R0 through R(31+SOF). Inactive registers return null from
+regHex. Target ABI 10 adds optional get_scalar for extended banks. Targets
+with ABI 8 or 9 remain supported.
+
+For Cell SPU ELF32, both adapters expose read-only PC, SP, LR, STOP and
+V0 through V127 (aliases R0 through R127). Use V5.0 through V5.3 for
+the four big-endian 32-bit words. V5 alone returns the preferred word V5.0.
+Target ABI 9 adds the optional get_vector128 callback. The script engine
+continues to accept ABI 8 targets without this callback.
 
 For static big-endian SPARC Linux ELF files, both adapters expose read-only
 PC/IP, NPC, SP, FP, Y, FSR, CCR/FLAGS and the current register window.

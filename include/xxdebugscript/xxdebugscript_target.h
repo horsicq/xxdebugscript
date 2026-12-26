@@ -36,6 +36,7 @@ typedef int32_t xxdebugscript_status;
 #define XXDEBUGSCRIPT_E_EXISTS (-10)
 #define XXDEBUGSCRIPT_E_NO_RESOURCES (-11)
 #define XXDEBUGSCRIPT_E_BAD_IMAGE (-12)
+#define XXDEBUGSCRIPT_E_NO_COMMAND_LINE (-13)
 
 typedef uint32_t xxdebugscript_mode;
 #define XXDEBUGSCRIPT_MODE_UNKNOWN UINT32_C(0)
@@ -60,6 +61,16 @@ typedef uint32_t xxdebugscript_mode;
 #define XXDEBUGSCRIPT_MODE_PPC64_BE UINT32_C(0x503)
 #define XXDEBUGSCRIPT_MODE_PPC64_LE UINT32_C(0x504)
 
+#define XXDEBUGSCRIPT_MODE_DALVIK UINT32_C(0xa01)
+#define XXDEBUGSCRIPT_MODE_CIL32 UINT32_C(0xa02)
+#define XXDEBUGSCRIPT_MODE_CIL64 UINT32_C(0xa03)
+#define XXDEBUGSCRIPT_MODE_Z80 UINT32_C(0x401)
+#define XXDEBUGSCRIPT_MODE_8080 UINT32_C(0x402)
+#define XXDEBUGSCRIPT_MODE_MOS6502 UINT32_C(0x801)
+#define XXDEBUGSCRIPT_MODE_MC6800 UINT32_C(0x901)
+#define XXDEBUGSCRIPT_MODE_MC6809 UINT32_C(0x902)
+#define XXDEBUGSCRIPT_MODE_IA64 UINT32_C(0x601)
+#define XXDEBUGSCRIPT_MODE_SPU UINT32_C(0x701)
 #define XXDEBUGSCRIPT_MODE_SPARC32 UINT32_C(0xc01)
 #define XXDEBUGSCRIPT_MODE_SPARC64 UINT32_C(0xc02)
 
@@ -71,6 +82,27 @@ static inline int xxdebugscript_mode_is_sparc(xxdebugscript_mode mode)
 static inline int xxdebugscript_mode_is_ppc(xxdebugscript_mode mode)
 {
     return mode >= XXDEBUGSCRIPT_MODE_PPC32_BE && mode <= XXDEBUGSCRIPT_MODE_PPC64_LE;
+}
+
+static inline int xxdebugscript_mode_is_cpm(xxdebugscript_mode mode)
+{
+    return mode == XXDEBUGSCRIPT_MODE_Z80 || mode == XXDEBUGSCRIPT_MODE_8080;
+}
+
+static inline int xxdebugscript_mode_is_8bit(xxdebugscript_mode mode)
+{
+    return xxdebugscript_mode_is_cpm(mode) || mode == XXDEBUGSCRIPT_MODE_MOS6502 || mode == XXDEBUGSCRIPT_MODE_MC6800 || mode == XXDEBUGSCRIPT_MODE_MC6809;
+}
+
+static inline int xxdebugscript_mode_is_managed(xxdebugscript_mode mode)
+{
+    return mode == XXDEBUGSCRIPT_MODE_DALVIK || mode == XXDEBUGSCRIPT_MODE_CIL32 || mode == XXDEBUGSCRIPT_MODE_CIL64;
+}
+
+static inline int xxdebugscript_registers_read_only(xxdebugscript_mode mode)
+{
+    return xxdebugscript_mode_is_managed(mode) || xxdebugscript_mode_is_8bit(mode) || mode == XXDEBUGSCRIPT_MODE_IA64 || mode == XXDEBUGSCRIPT_MODE_SPU ||
+           xxdebugscript_mode_is_ppc(mode) || xxdebugscript_mode_is_sparc(mode);
 }
 
 typedef uint32_t xxdebugscript_format;
@@ -88,6 +120,24 @@ typedef uint32_t xxdebugscript_format;
 #define XXDEBUGSCRIPT_FORMAT_WINDOWS_NE UINT32_C(11)
 #define XXDEBUGSCRIPT_FORMAT_DOS_EXE UINT32_C(12)
 #define XXDEBUGSCRIPT_FORMAT_ATARI_PRG UINT32_C(13)
+#define XXDEBUGSCRIPT_FORMAT_MACHO_I386 UINT32_C(14)
+#define XXDEBUGSCRIPT_FORMAT_MACHO_ARM UINT32_C(15)
+#define XXDEBUGSCRIPT_FORMAT_MACHO_X64 UINT32_C(16)
+#define XXDEBUGSCRIPT_FORMAT_MACHO_ARM64 UINT32_C(17)
+#define XXDEBUGSCRIPT_FORMAT_MACHO_ARM64E UINT32_C(18)
+#define XXDEBUGSCRIPT_FORMAT_CBM_PRG UINT32_C(19)
+#define XXDEBUGSCRIPT_FORMAT_S19_6800 UINT32_C(20)
+#define XXDEBUGSCRIPT_FORMAT_S19_6809 UINT32_C(21)
+#define XXDEBUGSCRIPT_FORMAT_CPM_Z80 UINT32_C(22)
+#define XXDEBUGSCRIPT_FORMAT_CPM_8080 UINT32_C(23)
+#define XXDEBUGSCRIPT_FORMAT_DEX UINT32_C(24)
+#define XXDEBUGSCRIPT_FORMAT_APK UINT32_C(25)
+#define XXDEBUGSCRIPT_FORMAT_CIL UINT32_C(26)
+
+static inline int xxdebugscript_format_is_managed(xxdebugscript_format format)
+{
+    return format == XXDEBUGSCRIPT_FORMAT_DEX || format == XXDEBUGSCRIPT_FORMAT_APK || format == XXDEBUGSCRIPT_FORMAT_CIL;
+}
 
 typedef uint32_t xxdebugscript_launch_flags;
 #define XXDEBUGSCRIPT_LAUNCH_BREAK_ON_ENTRY UINT32_C(1)
@@ -118,6 +168,19 @@ typedef struct xxdebugscript_launch_options {
 /* PowerPC uses hi/lo for LR/CTR and flags for XER:CR (32 bits each). */
 /* SPARC uses gpr for raw G/O/L/I, sp for the effective stack address,
  * hi/lo for NPC/FSR, fpsr for Y and flags for CCR. Read-only. */
+/* SPU exposes PC, SP and STOP (flags). V0..V127 use get_vector128. */
+static inline uint32_t xxdebugscript_spu_word(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+/* IA-64 maps R0..R31 to gpr, encoded IP to pc/ip, PR to flags,
+ * PFS to hi and SOF/SOL to the low two bytes of lo. */
+/* 6502 and 680x use gpr[0..6] for A, X, S, Y, B, U, DP where present.
+ * sp addresses the first stack byte. flags contains P or CC. */
+/* CP/M uses gpr[0..5] for AF, BC, DE, HL, IX and IY. flags contains F. */
+/* Managed gpr[0] = method, gpr[1..4] = CIL token/args/locals/depth
+ * or gpr[1..2] = Dalvik register count/input word count. */
 typedef struct xxdebugscript_registers {
     xxdebugscript_mode mode;
     uint64_t gpr[32];
@@ -138,6 +201,8 @@ typedef uint32_t xxdebugscript_bp_type;
 #define XXDEBUGSCRIPT_BP_HW_ACCESS UINT32_C(4)
 /* Execute on any page the guest wrote since the breakpoint was armed. */
 #define XXDEBUGSCRIPT_BP_EXECUTE_WRITTEN UINT32_C(5)
+/* Like software, but ignore calls from ELF constructors before export dispatch. */
+#define XXDEBUGSCRIPT_BP_ENTRY UINT32_C(6)
 
 typedef uint32_t xxdebugscript_event_kind;
 #define XXDEBUGSCRIPT_EVENT_NONE UINT32_C(0)
@@ -167,7 +232,7 @@ typedef struct xxdebugscript_event {
     int stream;
 } xxdebugscript_event;
 
-#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(8)
+#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(10)
 
 /* Progress/cancel poll (ABI 8). A target calls it on the thread running
  * wait_event, about every XXDEBUGSCRIPT_POLL_MS of wall-clock time while it
@@ -183,8 +248,8 @@ typedef int (*xxdebugscript_poll_fn)(void *context, uint64_t instructions);
  * event after launch/resume; resume(step!=0) executes one instruction. Memory
  * counts must describe actual bytes transferred, including partial reads.
  * All operations are required except destroy, symbol_name, find_signature
- * status_string, resolve_symbol, set_execute_written_skip, reset_written_pages
- * and set_poll. A missing signature operation uses the common scanner.
+ * status_string, resolve_symbol, set_execute_written_skip, reset_written_pages,
+ * set_poll, get_vector128 and get_scalar. A missing signature operation uses the common scanner.
  * destroy releases adapter state; borrowed engines remain caller-owned. */
 typedef struct xxdebugscript_target_ops {
     uint32_t abi_version;
@@ -217,6 +282,13 @@ typedef struct xxdebugscript_target_ops {
     xxdebugscript_status (*reset_written_pages)(void *context);
     /* ABI 8 appends the optional poll; NULL poll removes it. */
     xxdebugscript_status (*set_poll)(void *context, xxdebugscript_poll_fn poll, void *poll_context);
+    /* ABI 9, optional. Architectural byte order, most significant byte first for SPU. */
+    xxdebugscript_status (*get_vector128)(void *context, unsigned index, uint8_t bytes[16]);
+    /* ABI 10, optional. Indexed registers outside the fixed snapshot.
+     * IA-64 uses 'R' for logical stacked registers and 'B' for branch registers.
+     * Dalvik uses V. CIL uses A/L/S, with lowercase a/l/s for slot kinds
+     * (0=NA, 1=I4, 2=I8, 3=F64, 4=OBJ, 5=NAT, 6=REF). */
+    xxdebugscript_status (*get_scalar)(void *context, char bank, unsigned index, uint64_t *value);
 } xxdebugscript_target_ops;
 
 /* Common abstract target: no xxdebug or xxemul types in this interface.

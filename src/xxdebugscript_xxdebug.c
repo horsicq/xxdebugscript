@@ -21,6 +21,7 @@ static xxdebugscript_status script_status(xxdebug_status status)
         case XXDEBUG_E_EXISTS: return XXDEBUGSCRIPT_E_EXISTS;
         case XXDEBUG_E_NO_RESOURCES: return XXDEBUGSCRIPT_E_NO_RESOURCES;
         case XXDEBUG_E_BAD_IMAGE: return XXDEBUGSCRIPT_E_BAD_IMAGE;
+        case XXDEBUG_E_NO_COMMAND_LINE: return XXDEBUGSCRIPT_E_NO_COMMAND_LINE;
         default: return XXDEBUGSCRIPT_E_IO;
     }
 }
@@ -38,6 +39,20 @@ static xxdebugscript_mode script_mode(xxdebug_mode mode)
 #ifdef XXDEBUG_MODE_RISCV32
         case XXDEBUG_MODE_RISCV32: return XXDEBUGSCRIPT_MODE_RISCV32;
         case XXDEBUG_MODE_RISCV64: return XXDEBUGSCRIPT_MODE_RISCV64;
+#endif
+        case XXDEBUG_MODE_DALVIK: return XXDEBUGSCRIPT_MODE_DALVIK;
+        case XXDEBUG_MODE_CIL32: return XXDEBUGSCRIPT_MODE_CIL32;
+        case XXDEBUG_MODE_CIL64: return XXDEBUGSCRIPT_MODE_CIL64;
+        case XXDEBUG_MODE_Z80: return XXDEBUGSCRIPT_MODE_Z80;
+        case XXDEBUG_MODE_8080: return XXDEBUGSCRIPT_MODE_8080;
+        case XXDEBUG_MODE_MOS6502: return XXDEBUGSCRIPT_MODE_MOS6502;
+        case XXDEBUG_MODE_MC6800: return XXDEBUGSCRIPT_MODE_MC6800;
+        case XXDEBUG_MODE_MC6809: return XXDEBUGSCRIPT_MODE_MC6809;
+#ifdef XXDEBUG_MODE_IA64
+        case XXDEBUG_MODE_IA64: return XXDEBUGSCRIPT_MODE_IA64;
+#endif
+#ifdef XXDEBUG_MODE_SPU
+        case XXDEBUG_MODE_SPU: return XXDEBUGSCRIPT_MODE_SPU;
 #endif
 #ifdef XXDEBUG_MODE_SPARC32
         case XXDEBUG_MODE_SPARC32: return XXDEBUGSCRIPT_MODE_SPARC32;
@@ -90,11 +105,24 @@ static xxdebugscript_status debugger_launch(void *context, const xxdebugscript_l
 #ifdef XXDEBUG_FORMAT_AMIGA_HUNK
         case XXDEBUGSCRIPT_FORMAT_AMIGA_HUNK: launch.format = XXDEBUG_FORMAT_AMIGA_HUNK; break;
 #endif
+        case XXDEBUGSCRIPT_FORMAT_DEX: launch.format = XXDEBUG_FORMAT_DEX; break;
+        case XXDEBUGSCRIPT_FORMAT_APK: launch.format = XXDEBUG_FORMAT_APK; break;
+        case XXDEBUGSCRIPT_FORMAT_CIL: launch.format = XXDEBUG_FORMAT_CIL; break;
+        case XXDEBUGSCRIPT_FORMAT_CPM_Z80: launch.format = XXDEBUG_FORMAT_CPM_Z80; break;
+        case XXDEBUGSCRIPT_FORMAT_CPM_8080: launch.format = XXDEBUG_FORMAT_CPM_8080; break;
+        case XXDEBUGSCRIPT_FORMAT_CBM_PRG: launch.format = XXDEBUG_FORMAT_CBM_PRG; break;
+        case XXDEBUGSCRIPT_FORMAT_S19_6800: launch.format = XXDEBUG_FORMAT_S19_6800; break;
+        case XXDEBUGSCRIPT_FORMAT_S19_6809: launch.format = XXDEBUG_FORMAT_S19_6809; break;
 #ifdef XXDEBUG_FORMAT_ATARI_PRG
         case XXDEBUGSCRIPT_FORMAT_ATARI_PRG: launch.format = XXDEBUG_FORMAT_ATARI_PRG; break;
 #endif
         case XXDEBUGSCRIPT_FORMAT_MACHO32: launch.format = XXDEBUG_FORMAT_MACHO32; break;
         case XXDEBUGSCRIPT_FORMAT_MACHO64: launch.format = XXDEBUG_FORMAT_MACHO64; break;
+        case XXDEBUGSCRIPT_FORMAT_MACHO_I386: launch.format = XXDEBUG_FORMAT_MACHO_I386; break;
+        case XXDEBUGSCRIPT_FORMAT_MACHO_ARM: launch.format = XXDEBUG_FORMAT_MACHO_ARM; break;
+        case XXDEBUGSCRIPT_FORMAT_MACHO_X64: launch.format = XXDEBUG_FORMAT_MACHO_X64; break;
+        case XXDEBUGSCRIPT_FORMAT_MACHO_ARM64: launch.format = XXDEBUG_FORMAT_MACHO_ARM64; break;
+        case XXDEBUGSCRIPT_FORMAT_MACHO_ARM64E: launch.format = XXDEBUG_FORMAT_MACHO_ARM64E; break;
         default: return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     }
     if (options->flags & ~(XXDEBUGSCRIPT_LAUNCH_BREAK_ON_ENTRY | XXDEBUGSCRIPT_LAUNCH_NEW_CONSOLE | XXDEBUGSCRIPT_LAUNCH_CAPTURE_OUTPUT))
@@ -215,6 +243,110 @@ static xxdebugscript_status debugger_get_registers(void *context, xxdebugscript_
         return XXDEBUGSCRIPT_OK;
     }
 #endif
+    if (mode == XXDEBUGSCRIPT_MODE_DALVIK) {
+        xxdebug_dex_frame frame;
+        uint16_t inputs = 0;
+        xxdebug_status status = xxdebug_get_dex_frame_ex((xxdebug *)context, 0, &frame, 0, NULL, 0, &inputs);
+        if (status != XXDEBUG_OK) return script_status(status);
+        registers->mode = mode;
+        registers->pc = registers->ip = frame.pc;
+        registers->sp = frame.sp;
+        registers->gpr[0] = frame.method_base;
+        registers->gpr[1] = frame.register_count;
+        registers->gpr[2] = inputs;
+        return XXDEBUGSCRIPT_OK;
+    }
+    if (mode == XXDEBUGSCRIPT_MODE_CIL32 || mode == XXDEBUGSCRIPT_MODE_CIL64) {
+        xxdebug_cil_frame frame;
+        xxdebug_status status = xxdebug_get_cil_frame((xxdebug *)context, 0, &frame);
+        if (status != XXDEBUG_OK) return script_status(status);
+        registers->mode = mode;
+        registers->pc = registers->ip = frame.pc;
+        registers->sp = frame.sp;
+        registers->gpr[0] = frame.method_base;
+        registers->gpr[1] = frame.token;
+        registers->gpr[2] = frame.arguments;
+        registers->gpr[3] = frame.locals;
+        registers->gpr[4] = frame.values;
+        return XXDEBUGSCRIPT_OK;
+    }
+    if (xxdebugscript_mode_is_cpm(mode)) {
+        xxdebug_z80_regs source;
+        xxdebug_status status = xxdebug_get_z80_regs((xxdebug *)context, 0, &source);
+        if (status != XXDEBUG_OK) return script_status(status);
+        registers->mode = mode;
+        registers->pc = registers->ip = (uint16_t)source.pc;
+        registers->sp = (uint16_t)source.sp;
+        registers->flags = source.f;
+        registers->gpr[0] = ((uint16_t)source.a << 8) | source.f;
+        registers->gpr[1] = (uint16_t)source.bc;
+        registers->gpr[2] = (uint16_t)source.de;
+        registers->gpr[3] = (uint16_t)source.hl;
+        if (registers->mode == XXDEBUGSCRIPT_MODE_Z80) {
+            registers->gpr[4] = (uint16_t)source.ix;
+            registers->gpr[5] = (uint16_t)source.iy;
+        }
+        return XXDEBUGSCRIPT_OK;
+    }
+    if (mode == XXDEBUGSCRIPT_MODE_MOS6502) {
+        xxdebug_mos6502_regs source;
+        xxdebug_status status = xxdebug_get_mos6502_regs((xxdebug *)context, 0, &source);
+        if (status != XXDEBUG_OK) return script_status(status);
+        registers->mode = mode;
+        registers->pc = registers->ip = (uint16_t)source.pc;
+        registers->gpr[0] = (uint8_t)source.a;
+        registers->gpr[1] = (uint8_t)source.x;
+        registers->gpr[2] = (uint8_t)source.s;
+        registers->gpr[3] = (uint8_t)source.y;
+        registers->sp = 0x100u | (uint8_t)(registers->gpr[2] + 1u);
+        registers->flags = source.p;
+        return XXDEBUGSCRIPT_OK;
+    }
+    if (mode == XXDEBUGSCRIPT_MODE_MC6800 || mode == XXDEBUGSCRIPT_MODE_MC6809) {
+        xxdebug_m680x_regs source;
+        xxdebug_status status = xxdebug_get_m680x_regs((xxdebug *)context, 0, &source);
+        if (status != XXDEBUG_OK) return script_status(status);
+        registers->mode = mode;
+        registers->pc = registers->ip = (uint16_t)source.pc;
+        registers->gpr[0] = (uint8_t)source.a;
+        registers->gpr[1] = source.x;
+        registers->gpr[2] = source.s;
+        registers->gpr[3] = source.y;
+        registers->gpr[4] = source.b;
+        registers->gpr[5] = source.u;
+        registers->gpr[6] = source.dp;
+        registers->sp = (uint16_t)(registers->gpr[2] + (registers->mode == XXDEBUGSCRIPT_MODE_MC6800));
+        registers->flags = source.cc;
+        return XXDEBUGSCRIPT_OK;
+    }
+#ifdef XXDEBUG_MODE_IA64
+    if (mode == XXDEBUGSCRIPT_MODE_IA64) {
+        xxdebug_ia64_regs source;
+        xxdebug_status status = xxdebug_get_ia64_regs((xxdebug *)context, 0, &source);
+        if (status != XXDEBUG_OK) return script_status(status);
+        if (source.sof > 96u || source.sol > source.sof) return XXDEBUGSCRIPT_E_STATE;
+        registers->mode = XXDEBUGSCRIPT_MODE_IA64;
+        memcpy(registers->gpr, source.gr, sizeof(registers->gpr));
+        registers->pc = registers->ip = source.ip;
+        registers->sp = source.gr[12];
+        registers->flags = source.predicates;
+        registers->hi = source.pfs;
+        registers->lo = source.sof | ((uint64_t)source.sol << 8);
+        return XXDEBUGSCRIPT_OK;
+    }
+#endif
+#ifdef XXDEBUG_MODE_SPU
+    if (mode == XXDEBUGSCRIPT_MODE_SPU) {
+        xxdebug_spu_regs source;
+        xxdebug_status status = xxdebug_get_spu_regs((xxdebug *)context, 0, &source);
+        if (status != XXDEBUG_OK) return script_status(status);
+        registers->mode = XXDEBUGSCRIPT_MODE_SPU;
+        registers->pc = registers->ip = source.pc;
+        registers->sp = xxdebugscript_spu_word(source.gpr[1]);
+        registers->flags = source.stop_code;
+        return XXDEBUGSCRIPT_OK;
+    }
+#endif
 #ifdef XXDEBUG_MODE_SPARC32
     if (xxdebugscript_mode_is_sparc(mode)) {
         xxdebug_sparc_regs source;
@@ -322,7 +454,7 @@ static xxdebugscript_status debugger_set_registers(void *context, const xxdebugs
     if (!registers) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     result = debugger_get_mode(context, &mode);
     if (result != XXDEBUGSCRIPT_OK) return result;
-    if (xxdebugscript_mode_is_ppc(mode) || xxdebugscript_mode_is_sparc(mode)) return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    if (xxdebugscript_registers_read_only(mode)) return XXDEBUGSCRIPT_E_UNSUPPORTED;
     if (registers->mode != XXDEBUGSCRIPT_MODE_UNKNOWN && registers->mode != mode) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
 #ifdef XXDEBUG_MODE_M68K
     if (mode == XXDEBUGSCRIPT_MODE_M68K) {
@@ -411,13 +543,14 @@ static xxdebugscript_status debugger_set_breakpoint(void *context, xxdebugscript
     if (id) *id = 0;
     if (!context) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     switch (type) {
+        case XXDEBUGSCRIPT_BP_ENTRY:
         case XXDEBUGSCRIPT_BP_SOFTWARE: translated = XXDEBUG_BP_SOFTWARE; break;
         case XXDEBUGSCRIPT_BP_HW_EXECUTE: translated = XXDEBUG_BP_HW_EXECUTE; break;
         case XXDEBUGSCRIPT_BP_HW_WRITE: translated = XXDEBUG_BP_HW_WRITE; break;
         case XXDEBUGSCRIPT_BP_HW_ACCESS: translated = XXDEBUG_BP_HW_ACCESS; break;
         default: return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     }
-    return script_status(xxdebug_set_breakpoint((xxdebug *)context, translated, address, size, 0, id));
+    return script_status(xxdebug_set_breakpoint((xxdebug *)context, translated, address, size, type == XXDEBUGSCRIPT_BP_ENTRY ? XXDEBUG_BPF_AFTER_INIT : 0, id));
 }
 
 static xxdebugscript_status debugger_remove_breakpoint(void *context, uint32_t id)
@@ -473,8 +606,58 @@ static const char *debugger_status_string(xxdebugscript_status status)
         case XXDEBUGSCRIPT_E_EXISTS: return xxdebug_status_string(XXDEBUG_E_EXISTS);
         case XXDEBUGSCRIPT_E_NO_RESOURCES: return xxdebug_status_string(XXDEBUG_E_NO_RESOURCES);
         case XXDEBUGSCRIPT_E_BAD_IMAGE: return xxdebug_status_string(XXDEBUG_E_BAD_IMAGE);
+        case XXDEBUGSCRIPT_E_NO_COMMAND_LINE: return xxdebug_status_string(XXDEBUG_E_NO_COMMAND_LINE);
         default: return "unknown debugger error";
     }
+}
+
+#ifdef XXDEBUG_MODE_SPU
+static xxdebugscript_status debugger_get_vector128(void *context, unsigned index, uint8_t bytes[16])
+{
+    if (!context || !bytes || index >= 128) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    xxdebug_spu_regs source;
+    xxdebug_status status = xxdebug_get_spu_regs((xxdebug *)context, 0, &source);
+    if (status != XXDEBUG_OK) return script_status(status);
+    memcpy(bytes, source.gpr[index], 16);
+    return XXDEBUGSCRIPT_OK;
+}
+#endif
+
+static xxdebugscript_status debugger_get_scalar(void *context, char bank, unsigned index, uint64_t *value)
+{
+    if (!context || !value) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    if (bank == 'V') {
+        xxdebug_dex_frame frame;
+        uint32_t word = 0;
+        xxdebug_status rc = xxdebug_get_dex_frame((xxdebug *)context, 0, &frame, index, &word, 1);
+        if (rc != XXDEBUG_OK) return script_status(rc);
+        if (index >= frame.register_count) return XXDEBUGSCRIPT_E_NOT_FOUND;
+        *value = word;
+        return XXDEBUGSCRIPT_OK;
+    }
+    if (bank && strchr("ALSals", bank)) {
+        xxdebug_cil_slot slot = bank == 'A' || bank == 'a' ? XXDEBUG_CIL_ARGUMENT :
+                                bank == 'L' || bank == 'l' ? XXDEBUG_CIL_LOCAL : XXDEBUG_CIL_STACK;
+        xxdebug_cil_value v;
+        xxdebug_status rc = xxdebug_read_cil_value((xxdebug *)context, 0, slot, index, &v);
+        if (rc != XXDEBUG_OK) return script_status(rc);
+        if (bank >= 'a') *value = v.kind;
+        else if (v.kind == XXDEBUG_CIL_VOID || v.kind == XXDEBUG_CIL_BYREF) return XXDEBUGSCRIPT_E_NOT_FOUND;
+        else *value = v.bits;
+        return XXDEBUGSCRIPT_OK;
+    }
+#ifdef XXDEBUG_MODE_IA64
+    xxdebug_ia64_regs source;
+    xxdebug_status status = xxdebug_get_ia64_regs((xxdebug *)context, 0, &source);
+    if (status != XXDEBUG_OK) return script_status(status);
+    if (source.sof > 96u || source.sol > source.sof) return XXDEBUGSCRIPT_E_STATE;
+    if (bank == 'B' && index < 8) *value = source.br[index];
+    else if (bank == 'R' && index >= 32 && index < 32u + source.sof) *value = source.gr[index];
+    else return XXDEBUGSCRIPT_E_NOT_FOUND;
+    return XXDEBUGSCRIPT_OK;
+#else
+    return XXDEBUGSCRIPT_E_NOT_FOUND;
+#endif
 }
 
 static const xxdebugscript_target_ops debugger_ops = {XXDEBUGSCRIPT_TARGET_ABI,
@@ -496,7 +679,14 @@ static const xxdebugscript_target_ops debugger_ops = {XXDEBUGSCRIPT_TARGET_ABI,
                                                       debugger_resolve_symbol,
                                                       NULL,
                                                       NULL,
-                                                      NULL /* no set_poll yet: waits are not sliced */};
+                                                      NULL /* no set_poll yet: waits are not sliced */,
+#ifdef XXDEBUG_MODE_SPU
+    debugger_get_vector128,
+#else
+    NULL,
+#endif
+    debugger_get_scalar
+};
 
 xxdebugscript_status xxdebugscript_target_from_xxdebug(xxdebugscript_target *target, xxdebug *debugger)
 {

@@ -22,13 +22,19 @@ static void usage(FILE *out)
           "             [--activation-context] (default EXE context; same engine/format limits)\n"
           "             [--script FILE] TARGET [args...]\n"
           "--emul uses xxemul directly; --debug-emul uses xxdebug's emulator backend.\n"
+          "Managed formats via xxdebug emulation: dex, apk, cil.\n"
+          "8-bit formats: cpm-z80, cpm-8080, cbm-prg, s19-6800, s19-6809.\n"
+          "Mach-O CPU selection: macho-i386, macho-arm, macho-x64, macho-arm64, macho-arm64e.\n"
           "--native uses the host xxdebug backend.\n", out);
 }
 
 static int parse_format(const char *text, xxdebugscript_format *format)
 {
-    static const char *const names[] = {"auto", "com", "mz", "pe32", "pe64", "elf32", "elf64", "macho32", "macho64", "amiga", "lx"};
+    static const char *const names[] = {"auto", "com", "mz", "pe32", "pe64", "elf32", "elf64", "macho32", "macho64",
+                                       "hunk", "lx", "ne", "dos-exe", "prg", "macho-i386", "macho-arm", "macho-x64",
+                                       "macho-arm64", "macho-arm64e", "cbm-prg", "s19-6800", "s19-6809", "cpm-z80", "cpm-8080", "dex", "apk", "cil"};
     size_t i;
+    if (!strcmp(text, "amiga")) text = "hunk";
     for (i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         if (!strcmp(text, names[i])) { *format = (xxdebugscript_format)i; return 1; }
     }
@@ -147,6 +153,13 @@ int main(int argc, char **argv)
         fputs("--activation-context requires explicit --format pe32 or pe64\n",stderr);return 2;
     }
     if (options_text && !script_path) { fputs("--options requires --script\n", stderr); return 2; }
+    if (xxdebugscript_format_is_managed(format)) {
+        if (use_native || image_base || !XXDEBUGSCRIPT_WITH_XXDEBUG) {
+            fputs("Managed formats require xxdebug emulation without image rebasing.\n", stderr);
+            return 2;
+        }
+        use_debug_emul = 1;
+    }
 #if XXDEBUGSCRIPT_WITH_XXDEBUG
     if (use_debug_emul) backend = xxdebug_backend_emul();
     else if (!use_emul) backend = xxdebug_backend_native();
