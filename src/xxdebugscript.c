@@ -815,6 +815,40 @@ static int script_arm32_mode(xxdebug_script *s)
     return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK && (mode == XXDEBUGSCRIPT_MODE_ARM_A32 || mode == XXDEBUGSCRIPT_MODE_ARM_T32);
 }
 
+static int script_riscv_mode(xxdebug_script *s)
+{
+    xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
+    return target_get_mode(s, &mode) == XXDEBUGSCRIPT_OK &&
+           (mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_RISCV64);
+}
+
+static int riscv_reg_slot(const char *name)
+{
+    static const char *const names[] = {
+        "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
+        "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6", "pc", "fcsr"
+    };
+    char lower[5];
+    size_t i;
+    for (i = 0; i < sizeof(lower) - 1 && name[i]; ++i)
+        lower[i] = name[i] >= 'A' && name[i] <= 'Z' ? (char)(name[i] - 'A' + 'a') : name[i];
+    if (name[i]) return -1;
+    lower[i] = 0;
+    if (!strcmp(lower, "fp")) return 8;
+    if (!strcmp(lower, "ip")) return 32;
+    if (lower[0] == 'x' && (i == 2 || i == 3)) {
+        int n = 0;
+        for (size_t j = 1; j < i; ++j) {
+            if (lower[j] < '0' || lower[j] > '9') return -1;
+            n = n * 10 + lower[j] - '0';
+        }
+        return n < 32 ? n : -1;
+    }
+    for (i = 0; i < sizeof(names) / sizeof(*names); ++i)
+        if (!strcmp(names[i], lower)) return (int)i;
+    return -1;
+}
+
 static int script_mips_mode(xxdebug_script *s)
 {
     xxdebugscript_mode mode = XXDEBUGSCRIPT_MODE_UNKNOWN;
@@ -919,6 +953,12 @@ static int reg_get(xxdebug_script *s, const char *name, uint64_t *out)
     xxdebugscript_registers r;
     int gpr, kind;
     if (name == NULL) return 0;
+    if (script_riscv_mode(s)) {
+        kind = riscv_reg_slot(name);
+        if (kind < 0 || target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
+        *out = kind == 32 ? r.pc : kind == 33 ? r.flags : kind == 2 ? r.sp : r.gpr[kind];
+        return 1;
+    }
     if (script_mips_mode(s)) {
         if (target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
         kind = mips_reg_slot(name, r.mode);
@@ -987,6 +1027,17 @@ static int reg_set(xxdebug_script *s, const char *name, uint64_t value)
     xxdebugscript_registers r;
     int gpr, kind;
     if (name == NULL) return 0;
+    if (script_riscv_mode(s)) {
+        kind = riscv_reg_slot(name);
+        if (kind <= 0 || target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
+        if (kind == 32) r.pc = r.ip = value;
+        else if (kind == 33) r.flags = value;
+        else {
+            r.gpr[kind] = value;
+            if (kind == 2) r.sp = value;
+        }
+        return target_set_registers(s, &r) == XXDEBUGSCRIPT_OK;
+    }
     if (script_mips_mode(s)) {
         if (target_get_registers(s, &r) != XXDEBUGSCRIPT_OK) return 0;
         kind = mips_reg_slot(name, r.mode);
@@ -3942,10 +3993,10 @@ static JSVal dbg_pointer_size(JSCtx *c, JSVal self, int argc, JSVal *argv, void 
     if (target_get_mode(S(u), &mode) != XXDEBUGSCRIPT_OK) return js_num(0.0);
     /* Preserve the existing script ABI for 16/32-bit x86 targets. */
     if (mode == XXDEBUGSCRIPT_MODE_X86_16 || mode == XXDEBUGSCRIPT_MODE_X86_32 || mode == XXDEBUGSCRIPT_MODE_ARM_A32 || mode == XXDEBUGSCRIPT_MODE_ARM_T32 ||
-        mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_M68K)
+        mode == XXDEBUGSCRIPT_MODE_MIPS32 || mode == XXDEBUGSCRIPT_MODE_MIPS32_BE || mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_M68K)
         return js_num(4.0);
     return js_num(mode == XXDEBUGSCRIPT_MODE_X86_64 || mode == XXDEBUGSCRIPT_MODE_ARM64 || mode == XXDEBUGSCRIPT_MODE_ARM64E || mode == XXDEBUGSCRIPT_MODE_MIPS64 ||
-                          mode == XXDEBUGSCRIPT_MODE_MIPS64_BE
+                          mode == XXDEBUGSCRIPT_MODE_MIPS64_BE || mode == XXDEBUGSCRIPT_MODE_RISCV64
                       ? 8.0
                       : 0.0);
 }

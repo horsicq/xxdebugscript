@@ -189,6 +189,10 @@ static xxdebugscript_mode current_mode(const xxemul *emulator)
         case XXEMUL_MODE_ARM_A32: return XXDEBUGSCRIPT_MODE_ARM_A32;
         case XXEMUL_MODE_ARM_T32: return XXDEBUGSCRIPT_MODE_ARM_T32;
         case XXEMUL_MODE_ARM_A64: return XXDEBUGSCRIPT_MODE_ARM64;
+#if XXEMUL_ENABLE_RISCV
+        case XXEMUL_MODE_RISCV32: return XXDEBUGSCRIPT_MODE_RISCV32;
+        case XXEMUL_MODE_RISCV64: return XXDEBUGSCRIPT_MODE_RISCV64;
+#endif
         case XXEMUL_MODE_MIPS32: return XXDEBUGSCRIPT_MODE_MIPS32;
         case XXEMUL_MODE_MIPS32_BE: return XXDEBUGSCRIPT_MODE_MIPS32_BE;
         case XXEMUL_MODE_MIPS64: return XXDEBUGSCRIPT_MODE_MIPS64;
@@ -222,8 +226,8 @@ static xxdebugscript_format detect_format(const char *path)
     size = fread(header, 1, sizeof(header), file);
     if (size >= 20 && !memcmp(header, "\177ELF", 4)) {
         uint16_t machine = header[5] == 2 ? (uint16_t)((header[18] << 8) | header[19]) : read16(header + 18);
-        if (header[4] == 1 && (machine == 3 || machine == 40 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF32;
-        else if (header[4] == 2 && (machine == 62 || machine == 183 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF64;
+        if (header[4] == 1 && (machine == 3 || machine == 40 || machine == 243 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF32;
+        else if (header[4] == 2 && (machine == 62 || machine == 183 || machine == 243 || machine == 8)) format = XXDEBUGSCRIPT_FORMAT_ELF64;
     } else if (size >= 2 && ((header[0] == 'M' && header[1] == 'Z') || (header[0] == 'Z' && header[1] == 'M'))) {
         format = XXDEBUGSCRIPT_FORMAT_MZ;
         if (size >= sizeof(header) && read32(header + 60) <= 0x7fffffffu && fseek(file, (long)read32(header + 60), SEEK_SET) == 0 &&
@@ -759,6 +763,19 @@ static xxdebugscript_status emul_get_registers(void *context, xxdebugscript_regi
         registers->flags = m68k.sr;
         return XXDEBUGSCRIPT_OK;
     }
+#if XXEMUL_ENABLE_RISCV
+    if (registers->mode == XXDEBUGSCRIPT_MODE_RISCV32 || registers->mode == XXDEBUGSCRIPT_MODE_RISCV64) {
+        xxemul_riscv_state rv;
+        uint64_t mask = registers->mode == XXDEBUGSCRIPT_MODE_RISCV32 ? UINT32_MAX : UINT64_MAX;
+        xxemul_status status = xxemul_get_riscv_state(target->emulator, &rv);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        for (index = 0; index < 32; ++index) registers->gpr[index] = rv.x[index] & mask;
+        registers->pc = registers->ip = rv.pc & mask;
+        registers->sp = registers->gpr[2];
+        registers->flags = rv.fcsr;
+        return XXDEBUGSCRIPT_OK;
+    }
+#endif
     if (registers->mode == XXDEBUGSCRIPT_MODE_MIPS64 || registers->mode == XXDEBUGSCRIPT_MODE_MIPS64_BE) {
         xxemul_mips64_state mips;
         xxemul_status status = xxemul_get_mips64_state(target->emulator, &mips);
@@ -829,6 +846,25 @@ static xxdebugscript_status emul_set_registers(void *context, const xxdebugscrip
         m68k.a[7] = (uint32_t)registers->sp;
         return map_status(xxemul_set_m68k_state(target->emulator, &m68k));
     }
+#if XXEMUL_ENABLE_RISCV
+    xxdebugscript_mode mode = current_mode(target->emulator);
+    if (mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_RISCV64) {
+        xxemul_riscv_state rv;
+        uint64_t mask = mode == XXDEBUGSCRIPT_MODE_RISCV32 ? UINT32_MAX : UINT64_MAX;
+        if ((registers->mode && registers->mode != mode) || registers->gpr[0] || registers->pc > mask ||
+            (registers->pc & 1u) || registers->flags > 255u) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+        xxemul_status status = xxemul_get_riscv_state(target->emulator, &rv);
+        if (status != XXEMUL_STATUS_OK) return map_status(status);
+        for (index = 1; index < 32; ++index) {
+            uint64_t value = index == 2 ? registers->sp : registers->gpr[index];
+            if (value > mask) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+            rv.x[index] = mode == XXDEBUGSCRIPT_MODE_RISCV32 ? (uint64_t)(int64_t)(int32_t)value : value;
+        }
+        rv.pc = registers->pc;
+        rv.fcsr = (uint32_t)registers->flags;
+        return map_status(xxemul_set_riscv_state(target->emulator, &rv));
+    }
+#endif
     if (current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_MIPS64 || current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_MIPS64_BE) {
         xxemul_mips64_state mips;
         if (registers->mode && registers->mode != current_mode(target->emulator)) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;

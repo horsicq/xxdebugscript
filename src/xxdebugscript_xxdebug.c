@@ -35,6 +35,10 @@ static xxdebugscript_mode script_mode(xxdebug_mode mode)
         case XXDEBUG_MODE_ARM_T32: return XXDEBUGSCRIPT_MODE_ARM_T32;
         case XXDEBUG_MODE_ARM64: return XXDEBUGSCRIPT_MODE_ARM64;
         case XXDEBUG_MODE_ARM64E: return XXDEBUGSCRIPT_MODE_ARM64E;
+#ifdef XXDEBUG_MODE_RISCV32
+        case XXDEBUG_MODE_RISCV32: return XXDEBUGSCRIPT_MODE_RISCV32;
+        case XXDEBUG_MODE_RISCV64: return XXDEBUGSCRIPT_MODE_RISCV64;
+#endif
         case XXDEBUG_MODE_MIPS32: return XXDEBUGSCRIPT_MODE_MIPS32;
         case XXDEBUG_MODE_MIPS32_BE: return XXDEBUGSCRIPT_MODE_MIPS32_BE;
         case XXDEBUG_MODE_MIPS64: return XXDEBUGSCRIPT_MODE_MIPS64;
@@ -167,6 +171,19 @@ static xxdebugscript_status debugger_get_registers(void *context, xxdebugscript_
     memset(registers, 0, sizeof(*registers));
     result = debugger_get_mode(context, &mode);
     if (result != XXDEBUGSCRIPT_OK) return result;
+#ifdef XXDEBUG_MODE_RISCV32
+    if (mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_RISCV64) {
+        xxdebug_riscv_regs source;
+        xxdebug_status status = xxdebug_get_riscv_regs((xxdebug *)context, 0, &source);
+        if (status != XXDEBUG_OK) return script_status(status);
+        registers->mode = mode;
+        memcpy(registers->gpr, source.x, sizeof(source.x));
+        registers->pc = registers->ip = source.pc;
+        registers->sp = source.x[2];
+        registers->flags = source.fcsr;
+        return XXDEBUGSCRIPT_OK;
+    }
+#endif
     if (mode == XXDEBUGSCRIPT_MODE_MIPS64 || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE) {
         xxdebug_mips64_regs source;
         xxdebug_status status = xxdebug_get_mips64_regs((xxdebug *)context, 0, &source);
@@ -231,6 +248,19 @@ static xxdebugscript_status debugger_set_registers(void *context, const xxdebugs
     result = debugger_get_mode(context, &mode);
     if (result != XXDEBUGSCRIPT_OK) return result;
     if (registers->mode != XXDEBUGSCRIPT_MODE_UNKNOWN && registers->mode != mode) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+#ifdef XXDEBUG_MODE_RISCV32
+    if (mode == XXDEBUGSCRIPT_MODE_RISCV32 || mode == XXDEBUGSCRIPT_MODE_RISCV64) {
+        xxdebug_riscv_regs destination;
+        if (registers->flags > 255u) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+        xxdebug_status status = xxdebug_get_riscv_regs((xxdebug *)context, 0, &destination);
+        if (status != XXDEBUG_OK) return script_status(status);
+        memcpy(destination.x, registers->gpr, sizeof(destination.x));
+        destination.x[2] = registers->sp;
+        destination.pc = registers->pc;
+        destination.fcsr = (uint32_t)registers->flags;
+        return script_status(xxdebug_set_riscv_regs((xxdebug *)context, 0, &destination));
+    }
+#endif
     if (mode == XXDEBUGSCRIPT_MODE_MIPS64 || mode == XXDEBUGSCRIPT_MODE_MIPS64_BE) {
         xxdebug_mips64_regs destination;
         memset(&destination, 0, sizeof(destination));
