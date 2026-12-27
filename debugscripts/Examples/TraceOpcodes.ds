@@ -1,0 +1,54 @@
+// Run with CXDebugger --script TraceOpcodes.ds --xxdebug -- PROGRAM
+var d = DEBUGGER;
+var counts = {};
+var names = [];
+var total = 0;
+var loader = 0;
+var limit = 0;
+var lines = true;
+function getDefaultOptions() {
+    return "LIMIT=0;LINES=true;";
+}
+function init() {
+    limit = d.getOption("LIMIT");
+    lines = d.getOption("LINES");
+    if (typeof limit != "number" || limit < 0 || limit % 1 != 0) throw "LIMIT must be a nonnegative integer";
+    if (typeof lines != "boolean") throw "LINES must be true or false";
+    d.onStep(trace);
+    d.onExit(report);
+    d.create(trace);
+}
+function trace() {
+    if (limit && total + loader >= limit) {
+        d.log("PARTIAL instruction limit");
+        report();
+        d.stop();
+        return;
+    }
+    var ins = d.instruction();
+    if (!ins) throw "Cannot decode current instruction";
+    if (ins.synthetic) {
+        loader = loader + 1;
+        if (lines) d.log("LOADER " + ins.pc + " " + ins.text);
+        d.step();
+        return;
+    }
+    var op = ins.mnemonic;
+    var key = "_" + op;
+    if (!counts[key]) {
+        counts[key] = 0;
+        names.push(op);
+    }
+    counts[key] = counts[key] + 1;
+    total = total + 1;
+    if (lines) d.log("TRACE " + total + " " + ins.pc + " " + ins.size + " " + ins.text);
+    d.step();
+}
+function report() {
+    d.log("TOTAL " + total);
+    if (loader) d.log("LOADER_STEPS " + loader);
+    for (var i = 0; i < names.length; i++) {
+        var op = names[i];
+        d.log("OPCODE " + op + " " + counts["_" + op]);
+    }
+}

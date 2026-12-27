@@ -1,0 +1,33 @@
+// Display ELF metadata directly from the file, without launching it.
+var little = true;
+function byte(p) {
+    if (p < 0 || p >= Binary.size()) throw "Incomplete ELF header";
+    return Binary.readU8(p);
+}
+function word(p) {
+    return little ? byte(p) + byte(p + 1) * 256 : byte(p) * 256 + byte(p + 1);
+}
+// Keep full 64-bit addresses out of floating point.
+function address(pos, width) {
+    var h = "0123456789ABCDEF";
+    var s = "0x";
+    for (var i = 0; i < width; i++) {
+        var b = byte(pos + (little ? width - 1 - i : i));
+        s = s + h.charAt(Math.floor(b / 16)) + h.charAt(b % 16);
+    }
+    return s;
+}
+function init() {
+    if (byte(0) != 127 || byte(1) != 69 || byte(2) != 76 || byte(3) != 70) throw "Expected an ELF file";
+    var wide = byte(4) == 2;
+    if (!wide && byte(4) != 1) throw "Invalid ELF class";
+    little = byte(5) == 1;
+    if (!little && byte(5) != 2) throw "Invalid ELF byte order";
+    if (byte(6) != 1 || Binary.size() < (wide ? 64 : 52)) throw "Invalid ELF header";
+    var width = wide ? 8 : 4;
+    DEBUGGER.log((wide ? "ELF64" : "ELF32") + (little ? " little-endian" : " big-endian"));
+    DEBUGGER.log("Machine=" + word(18) + " type=" + word(16) + " OSABI=" + byte(7));
+    DEBUGGER.log("Entry=" + address(24, width));
+    DEBUGGER.log("Program header offset=" + address(24 + width, width));
+    DEBUGGER.log("Section header offset=" + address(24 + 2 * width, width));
+}

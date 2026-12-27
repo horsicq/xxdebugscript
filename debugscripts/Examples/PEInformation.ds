@@ -1,0 +1,60 @@
+// Read-only port of the header report from fly's Get eXe PE Information
+// (OllyScript, 2005). Uses the file on disk. No process is created.
+var b = Binary;
+function u16(p) {
+    if (p < 0 || p + 2 > b.size()) throw "Truncated PE header";
+    return b.readU8(p) + 256 * b.readU8(p + 1);
+}
+function u32(p) {
+    return u16(p) + 65536 * u16(p + 2);
+}
+function hex(n, width) {
+    var digits = "0123456789ABCDEF";
+    var s = "";
+    while (width > 0) {
+        s = digits.charAt(n % 16) + s;
+        n = Math.floor(n / 16);
+        width = width - 1;
+    }
+    return s;
+}
+// Section names are eight raw bytes, not necessarily UTF-8.
+function sectionName(row, index) {
+    var raw = "";
+    var plain = true;
+    for (var k = 0; k < 8; k++) {
+        var c = b.readU8(row + k);
+        if (!c) break;
+        if (c < 32 || c > 126) plain = false;
+        raw = raw + hex(c, 2);
+    }
+    return plain ? PE.getSectionName(index) : "0x" + raw;
+}
+function init() {
+    if (!PE.isPE()) throw "Expected a PE executable or library";
+    var header = u32(60);
+    if (u32(header) != 17744) throw "Invalid PE signature";
+    var count = u16(header + 6);
+    var size = u16(header + 20);
+    var opt = header + 24;
+    var magic = u16(opt);
+    if (magic != 267 && magic != 523) throw "Unsupported PE optional header";
+    var wide = magic == 523;
+    var dirs = wide ? 112 : 96;
+    if (size < dirs || opt + size + count * 40 > b.size()) throw "Incomplete PE tables";
+    var base = hex(u32(opt + 28), 8);
+    if (wide) base = base + hex(u32(opt + 24), 8);
+    DEBUGGER.log((wide ? "PE32+" : "PE32") + " machine=0x" + hex(u16(header + 4), 4));
+    DEBUGGER.log("Image base=0x" + base + " entry RVA=0x" + hex(u32(opt + 16), 8));
+    DEBUGGER.log("Sections=" + count + " optional header bytes=" + size);
+    var labels = ["Export", "Import", "Resource", "", "", "Relocation", "", "", "", "TLS"];
+    var n = u32(opt + dirs - 4);
+    for (var i = 0; i < labels.length && i < n && dirs + 8 * (i + 1) <= size; i++) {
+        var p = opt + dirs + 8 * i;
+        if (labels[i]) DEBUGGER.log(labels[i] + " RVA=0x" + hex(u32(p), 8) + " bytes=" + u32(p + 4));
+    }
+    for (var j = 0; j < count; j++) {
+        var row = opt + size + 40 * j;
+        DEBUGGER.log("Section " + (j + 1) + " " + sectionName(row, j) + " RVA=0x" + hex(u32(row + 12), 8) + " virtual bytes=" + u32(row + 8));
+    }
+}
