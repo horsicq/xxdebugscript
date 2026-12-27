@@ -164,6 +164,7 @@ struct xxdebug_script {
 
     int pending_resume; /* 0 continue, 1 step, 2 stop */
     int stop;
+    int stopped_by_script;
     int exited;
     int exit_code;
 
@@ -5270,6 +5271,7 @@ static int drive(xxdebug_script *s, const char **error)
             if (st != XXDEBUGSCRIPT_OK) goto failed;
             while ((st = ops->wait_event(context, &ev)) == XXDEBUGSCRIPT_OK) {
                 if (ev.kind == XXDEBUGSCRIPT_EVENT_EXITED) {
+                    s->stopped_by_script = 1;
                     s->exited = 1;
                     s->exit_code = (int)ev.exit_code;
                     break;
@@ -5503,6 +5505,8 @@ static int run_buffer(xxdebug_script *s, const char *source, size_t size, const 
         return 0;
     }
     s->running = 1;
+    s->stop = s->stopped_by_script = s->exited = s->pending_resume = 0;
+    s->exit_code = -1;
     js_clear_error(s->js);
     xxdebugscript_dotnet_bind(s->dotnet, s->file, s->file_size);
     options_free(s, &s->defaults);
@@ -5705,6 +5709,11 @@ int xxdebug_script_set_poll(xxdebug_script *s, xxdebug_script_poll_fn poll, void
     s->cancelled = 0;
     if (!ops || !ops->set_poll) return poll == NULL;
     return ops->set_poll(s->target.context, poll ? script_poll : NULL, s) == XXDEBUGSCRIPT_OK;
+}
+
+int xxdebug_script_stopped(const xxdebug_script *s)
+{
+    return s && s->stopped_by_script;
 }
 
 int xxdebug_script_exit_code(const xxdebug_script *s)

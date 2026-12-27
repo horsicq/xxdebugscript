@@ -433,11 +433,20 @@ static void watch_memory(void *context, uint64_t address, size_t size, int is_wr
     }
 }
 
+static int emul_x86_elf(const emul_target *target)
+{
+    if (target->format != XXDEBUGSCRIPT_FORMAT_ELF32 && target->format != XXDEBUGSCRIPT_FORMAT_ELF64) return 0;
+    xxdebugscript_mode mode = current_mode(target->emulator);
+    return mode == XXDEBUGSCRIPT_MODE_X86_32 || mode == XXDEBUGSCRIPT_MODE_X86_64;
+}
+
 static void install_hooks(emul_target *target)
 {
     xxemul_set_output_callback(target->emulator, capture_output, target);
     xxemul_set_memory_hook(target->emulator, watch_memory, target);
-    /* Breakpoints in this adapter are address-compared on every step, so the
+    /* In x86 ELF, INT3 is a debugger stop, not the program's exit. */
+    if (emul_x86_elf(target)) xxemul_set_debug_traps(target->emulator, 1);
+    /* Windows breakpoints in this adapter are address-compared on every step, so the
      * engine's debug-trap mode is not needed. Worse, debug_traps makes the
      * engine skip Windows exception dispatch for int3 (xxemul_step), which
      * protectors detect as an attached debugger (VMProtect "max protection"
@@ -784,6 +793,10 @@ static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *
                 if (target->watch_hit) {
                     event->kind = XXDEBUGSCRIPT_EVENT_WATCHPOINT;
                     event->breakpoint_id = target->watch_id;
+                    stop = 1;
+                } else if (status == XXEMUL_STATUS_BREAKPOINT && target->step_mode && emul_x86_elf(target)) {
+                    /* Deliver the completed instruction before executing the next one. */
+                    event->kind = XXDEBUGSCRIPT_EVENT_STEP;
                     stop = 1;
                 } else if (status == XXEMUL_STATUS_BREAKPOINT) {
                     /* A guest int3 that reaches here had no guest SEH handler

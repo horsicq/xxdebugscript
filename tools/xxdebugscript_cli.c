@@ -222,7 +222,9 @@ int main(int argc, char **argv)
         if (options_text && !xxdebug_script_set_options(script, options_text, &error)) {
             fprintf(stderr, "script options error: %s\n", error ? error : "unknown");
         } else if (xxdebug_script_run_file(script, script_path, &error)) {
-            printf("[script done] exit code %d\n", xxdebug_script_exit_code(script));
+            if (xxdebug_script_stopped(script)) puts("[script done] Target stopped by script.");
+            else if (xxdebug_script_exit_code(script) == -1) puts("[script done] No guest exit code.");
+            else printf("[script done] exit code %d\n", xxdebug_script_exit_code(script));
             result = 0;
         } else fprintf(stderr, "script error: %s\n", error ? error : "unknown");
         xxdebug_script_free(script);

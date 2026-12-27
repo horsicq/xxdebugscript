@@ -168,7 +168,11 @@ XXDEBUGSCRIPT_API int xxdebug_script_set_poll(xxdebug_script *script, xxdebug_sc
 typedef uint32_t (*xxdebug_script_decode_fn)(void *context, uint64_t pc, char *text, size_t capacity);
 XXDEBUGSCRIPT_API void xxdebug_script_set_decoder(xxdebug_script *script, xxdebug_script_decode_fn decoder, void *context);
 
-/* The target's exit code, or -1 if it did not run to exit. */
+/* True if DEBUGGER.stop() terminated the target before its normal exit. */
+XXDEBUGSCRIPT_API int xxdebug_script_stopped(const xxdebug_script *script);
+
+/* Raw backend exit status, or -1 without an exit event. After a script stop
+ * this is the termination status, not a program return value. */
 XXDEBUGSCRIPT_API int xxdebug_script_exit_code(const xxdebug_script *script);
 
 /*
