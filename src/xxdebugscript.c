@@ -5184,7 +5184,32 @@ static int drive(xxdebug_script *s, const char **error)
         opt.argv = self_argv;
     }
     st = ops->launch(context, &opt);
-    if (st != XXDEBUGSCRIPT_OK) goto failed;
+    if (st != XXDEBUGSCRIPT_OK) {
+        /* Only annotate launch failures for an ELF shared object. A regular
+         * program may accept an unrelated argument named --export. */
+        if (opt.argc > 1 && opt.argv[1] && !strncmp(opt.argv[1], "--export=", 9) &&
+            s->file_size >= 18 && !memcmp(s->file, "\177ELF", 4) &&
+            ((s->file[5] == 1 && s->file[16] == 3 && !s->file[17]) ||
+             (s->file[5] == 2 && !s->file[16] && s->file[17] == 3))) {
+            const char *name = opt.argv[1] + 9;
+            if (st == XXDEBUGSCRIPT_E_INVALID_ARGUMENT && !*name) {
+                set_error(s, "ELF library: expected a function name after --export= (use --export=NAME)");
+            } else if (st == XXDEBUGSCRIPT_E_NOT_FOUND && *name) {
+                char message[256], label[129];
+                size_t n = 0;
+                while (name[n] && n < sizeof(label) - 1) {
+                    unsigned char ch = (unsigned char)name[n];
+                    label[n++] = ch >= 32 && ch <= 126 ? (char)ch : '?';
+                }
+                label[n] = 0;
+                snprintf(message, sizeof(message), "ELF launch with --export=%s%s: %s", label, name[n] ? "..." : "", target_status_string(s, st));
+                set_error(s, message);
+            } else goto failed;
+            if (error) *error = s->error;
+            return 0;
+        }
+        goto failed;
+    }
 
     for (;;) {
         xxdebugscript_event ev;
