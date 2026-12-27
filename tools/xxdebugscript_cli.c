@@ -207,7 +207,12 @@ int main(int argc, char **argv)
     printf("engine: %s\n", engine_name);
     if (script_path) {
         const char *error = NULL;
-        xxdebug_script *script = xxdebug_script_new_target(&target, argv[i]);
+        xxdebug_script *script;
+#if XXDEBUGSCRIPT_WITH_XXDEBUG
+        if (debugger) script = xxdebug_script_new(debugger, argv[i]);
+        else
+#endif
+            script = xxdebug_script_new_target(&target, argv[i]);
         if (!script) { fputs("cannot create scripting environment\n", stderr); goto done; }
         /* The script owns the adapter context after successful binding. */
         target.ops = NULL;

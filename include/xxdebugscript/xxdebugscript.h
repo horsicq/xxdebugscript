@@ -162,6 +162,12 @@ XXDEBUGSCRIPT_API int xxdebug_script_run_file(xxdebug_script *script, const char
 typedef int (*xxdebug_script_poll_fn)(void *context, uint64_t instructions);
 XXDEBUGSCRIPT_API int xxdebug_script_set_poll(xxdebug_script *script, xxdebug_script_poll_fn poll, void *context);
 
+/* Optional stopped-instruction decoder. Return the number of bytes and
+ * NUL-terminated disassembly, or zero when no instruction is available.
+ * The context is borrowed. The xxdebug adapter installs its own decoder. */
+typedef uint32_t (*xxdebug_script_decode_fn)(void *context, uint64_t pc, char *text, size_t capacity);
+XXDEBUGSCRIPT_API void xxdebug_script_set_decoder(xxdebug_script *script, xxdebug_script_decode_fn decoder, void *context);
+
 /* The target's exit code, or -1 if it did not run to exit. */
 XXDEBUGSCRIPT_API int xxdebug_script_exit_code(const xxdebug_script *script);
 

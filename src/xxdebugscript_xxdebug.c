@@ -698,9 +698,18 @@ xxdebugscript_status xxdebugscript_target_from_xxdebug(xxdebugscript_target *tar
     return XXDEBUGSCRIPT_OK;
 }
 
+static uint32_t decode_instruction(void *context, uint64_t pc, char *text, size_t capacity)
+{
+    uint32_t size = 0;
+    if (xxdebug_disassemble((xxdebug *)context, pc, XXDEBUG_MODE_UNKNOWN, text, capacity, &size) != XXDEBUG_OK) return 0;
+    return size;
+}
+
 xxdebug_script *xxdebug_script_new(xxdebug *debugger, const char *target_path)
 {
     xxdebugscript_target target;
     if (xxdebugscript_target_from_xxdebug(&target, debugger) != XXDEBUGSCRIPT_OK) return NULL;
-    return xxdebug_script_new_target(&target, target_path);
+    xxdebug_script *script = xxdebug_script_new_target(&target, target_path);
+    if (script) xxdebug_script_set_decoder(script, decode_instruction, debugger);
+    return script;
 }

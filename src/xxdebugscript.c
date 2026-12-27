@@ -116,6 +116,8 @@ typedef struct {
 } OptionList;
 
 struct xxdebug_script {
+    xxdebug_script_decode_fn decoder;
+    void *decoder_context;
     xxdebugscript_target target;
     int owns_target;
     JSCtx *js;
@@ -4397,6 +4399,36 @@ static JSVal dbg_set_reg(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     free(name);
     return js_bool(ok);
 }
+void xxdebug_script_set_decoder(xxdebug_script *script, xxdebug_script_decode_fn decoder, void *context)
+{
+    if (!script) return;
+    script->decoder = decoder;
+    script->decoder_context = context;
+}
+
+static JSVal dbg_instruction(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebug_script *s = S(u);
+    xxdebugscript_registers regs;
+    char text[512] = {0};
+    (void)self;
+    (void)argc;
+    (void)argv;
+    if (!s->decoder) return js_throw(c, "instruction() requires a decoder (CXDebugger --script FILE --xxdebug)");
+    if (s->exited || target_get_registers(s, &regs) != XXDEBUGSCRIPT_OK) return js_null();
+    uint32_t size = s->decoder(s->decoder_context, regs.pc, text, sizeof(text));
+    text[sizeof(text) - 1] = 0;
+    const char *start = text + strspn(text, " \t");
+    if (!size || !*start) return js_null();
+    JSVal result = js_new_object(c);
+    js_set(c, result, "pc", script_hex(c, regs.pc, 8));
+    js_set(c, result, "size", js_num((double)size));
+    js_set(c, result, "text", js_str(c, start));
+    js_set(c, result, "synthetic", js_bool(start[0] == '<'));
+    js_set(c, result, "mnemonic", js_strn(c, start, strcspn(start, " \t\r\n")));
+    return result;
+}
+
 static JSVal dbg_ip(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     uint64_t v = 0;
@@ -4943,6 +4975,7 @@ static void install_debugger_methods(xxdebug_script *s, JSVal dbg)
     js_def_method(c, dbg, "reg", dbg_reg, 1, u);
     js_def_method(c, dbg, "setReg", dbg_set_reg, 2, u);
     js_def_method(c, dbg, "ip", dbg_ip, 0, u);
+    js_def_method(c, dbg, "instruction", dbg_instruction, 0, u);
     js_def_method(c, dbg, "imageBase", dbg_image_base, 0, u);
     js_def_method(c, dbg, "byteOrder", dbg_byte_order, 0, u);
     js_def_method(c, dbg, "pointerSize", dbg_pointer_size, 0, u);
@@ -5156,7 +5189,9 @@ static int drive(xxdebug_script *s, const char **error)
         xxdebugscript_event ev;
         st = ops->wait_event(context, &ev);
         if (st != XXDEBUGSCRIPT_OK) goto failed;
-        s->pending_resume = 0;
+        /* Output can arrive before the stop for the requested instruction. */
+        int stepping = s->pending_resume == 1;
+        s->pending_resume = ev.kind == XXDEBUGSCRIPT_EVENT_OUTPUT && stepping;
         switch (ev.kind) {
             case XXDEBUGSCRIPT_EVENT_CREATED:
                 s->image_base = ev.image_base;
@@ -5165,7 +5200,10 @@ static int drive(xxdebug_script *s, const char **error)
                 if (!js_is_undefined(s->create_cb)) dispatch(s, s->create_cb);
                 break;
             case XXDEBUGSCRIPT_EVENT_BREAKPOINT:
-                dispatch_bp(s, ev.breakpoint_id);
+                /* A guest trap (id zero) can replace a single-step stop. */
+                if (stepping && !ev.breakpoint_id && !bp_find(s, 0) && !js_is_undefined(s->step_cb))
+                    dispatch(s, s->step_cb);
+                else dispatch_bp(s, ev.breakpoint_id);
                 break;
             case XXDEBUGSCRIPT_EVENT_WATCHPOINT:
                 dispatch_bp(s, ev.breakpoint_id);
