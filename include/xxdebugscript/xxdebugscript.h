@@ -57,12 +57,18 @@
  * executable permissions separately before native execution.
  * DEBUGGER.onExit(callback) observes a natural guest exit (no arguments);
  * exceptions from it fail the script. Explicit DEBUGGER.stop does not call it.
+ * By default stop terminates the target. Native hosts can opt into detach on
+ * successful stop with xxdebug_script_set_detach_on_success(); script errors,
+ * cancellation and detach failure always terminate instead. Direct xxemul keeps
+ * its terminate-only behavior and rejects the native detach policy before launch.
  * DEBUGGER.onOutput(callback) observes captured output before exit. The callback
  * receives a text chunk and its stream number (1 for stdout, 2 for stderr).
- * Windows x86/x64: resolveApi("module!Export"), setApiBreakpoint(name,cb[,shots])
- * and hookApi(name,argumentCount,cb[,"winapi"|"cdecl"]) resolve loaded guest
- * exports. A hook callback receives {name,address,returnAddress,args}; undefined
- * executes the original function and a numeric return explicitly skips it.
+ * Windows x86/x64 and emulated ARM32/AArch64: resolveApi("module!Export"),
+ * setApiBreakpoint(name,cb[,shots]) and hookApi(name,argumentCount,cb[,abi])
+ * resolve loaded guest exports. x86 accepts "winapi" or "cdecl"; ARM uses
+ * AAPCS without an ABI selector. A hook callback receives
+ * {name,address,returnAddress,args}; undefined executes the original function
+ * and a numeric return explicitly skips it through the native return policy.
  * removeApiHook/removeApiBreakpoint/removeBreakpoint accept the returned ID.
  * See samples/README_API_HOOKS.md for ABI, integer and module-loading limits.
  */
@@ -127,11 +133,28 @@ XXDEBUGSCRIPT_API void xxdebug_script_set_image_base(xxdebug_script *script, uin
  * Scripts call DEBUGGER.getOption(name); an absent option is undefined.
  * Defaults are evaluated after top-level code and before init(). A script
  * without getDefaultOptions() has no defaults, preserving older scripts.
+ * PE rebuilding preserves an intentional all-zero OptionalHeader.CheckSum.
+ * A nonzero packed checksum is not retained as authoritative: the rebuilt
+ * value is recomputed after all header, section and optional overlay writes.
+ * Retained debug records have their payload file offsets repaired after
+ * section serialization. A directory with malformed or unserialized payloads
+ * is stripped rather than exposing stale offsets; CodeView bytes are preserved.
+ * Fresh ordinary imports invalidate packed BOUND_IMPORT and standalone IAT
+ * directories rather than retaining bindings for the packed import layout.
+ * DUMPER.save(path) stages and flushes a temporary file in the destination
+ * directory before atomically publishing it. Existing outputs, symbolic links
+ * and the packed input are never overwritten by default. OVERWRITE=true enables
+ * explicit replacement while retaining existing POSIX permissions; Windows
+ * replacement uses ReplaceFile and no cross-device copy fallback is attempted.
+ * Temporary files are removed after write, flush, close or publication failure.
+ *
  * PE rebuilding accepts RESTORE_SECTION_TABLE (boolean, default false).
  * True restores cached original section rows into the private dump snapshot
- * only when every live row is erased and input/snapshot geometry matches.
+ * only for uniformly zero/0xFF-erased live rows with matching input/snapshot
+ * geometry and OEP coverage. An intact live table must match the input exactly.
  * This explicit path requires the original input at its declared base;
- * rebasing/cross-image restoration and partially erased tables are rejected.
+ * rebasing/cross-image restoration and mixed or plausible corrupt tables are
+ * rejected. Set XXDEBUGSCRIPT_DUMP_TRACE for the selected-table provenance.
  * Guest memory and original section permissions are never modified. */
 XXDEBUGSCRIPT_API int xxdebug_script_set_options(xxdebug_script *script, const char *options, const char **error);
 
@@ -157,10 +180,37 @@ XXDEBUGSCRIPT_API int xxdebug_script_run_file(xxdebug_script *script, const char
  * while the guest runs, with the guest instructions executed so far. Return
  * nonzero to cancel: the run then fails with the error XXDEBUGSCRIPT_CANCELLED
  * ("cancelled") and the target is terminated. Set it before running; NULL
- * removes it. Returns 1, or 0 when the script's target cannot poll (only the
- * xxemul target can at present; xxdebug targets cannot). */
+ * removes it. Direct xxemul reports executed guest instructions; xxdebug
+ * routes report zero because their generic wait interface has no instruction
+ * count. Returns 1, or 0 when a custom script target cannot poll. */
 typedef int (*xxdebug_script_poll_fn)(void *context, uint64_t instructions);
 XXDEBUGSCRIPT_API int xxdebug_script_set_poll(xxdebug_script *script, xxdebug_script_poll_fn poll, void *context);
+
+/* Optional target operations, queryable before init() or launch. Presence of
+ * an operation does not guarantee support in every current target mode; the
+ * operation still returns its specific status when invoked. */
+#define XXDEBUGSCRIPT_CAP_SYMBOL_NAME (UINT64_C(1) << 0)
+#define XXDEBUGSCRIPT_CAP_RESOLVE_SYMBOL (UINT64_C(1) << 1)
+#define XXDEBUGSCRIPT_CAP_EXECUTE_WRITTEN_SKIP (UINT64_C(1) << 2)
+#define XXDEBUGSCRIPT_CAP_RESET_WRITTEN_PAGES (UINT64_C(1) << 3)
+#define XXDEBUGSCRIPT_CAP_POLL (UINT64_C(1) << 4)
+#define XXDEBUGSCRIPT_CAP_GET_VECTOR128 (UINT64_C(1) << 5)
+#define XXDEBUGSCRIPT_CAP_GET_SCALAR (UINT64_C(1) << 6)
+#define XXDEBUGSCRIPT_CAP_STATUS_STRING (UINT64_C(1) << 7)
+XXDEBUGSCRIPT_API uint64_t xxdebug_script_capabilities(const xxdebug_script *script);
+XXDEBUGSCRIPT_API const char *xxdebug_script_adapter_name(const xxdebug_script *script);
+XXDEBUGSCRIPT_API xxdebugscript_status xxdebug_script_require_capabilities(xxdebug_script *script, uint64_t required, const char **error);
+/* DEBUGGER.capabilities() returns adapter, abi, mask and named booleans.
+ * DEBUGGER.requireCapabilities("poll,reset_written_pages") throws on the first
+ * missing name. getDefaultOptions may return REQUIRE_CAPABILITIES with the same
+ * comma-separated names; validation runs before init() and target mutation.
+ * Matrix: direct xxemul provides symbol, resolution, written-page, polling
+ * and status operations, plus mode-specific vector/scalar access as compiled;
+ * xxdebug provides symbol_name, resolve_symbol, status_string and get_scalar,
+ * with get_vector128 on SPU. The built-in xxdebug emulator also provides
+ * written-page skip/reset operations; native xxdebug reports them absent.
+ * Both xxdebug routes provide bounded polling with zero instruction counts.
+ * Custom targets report their non-NULL ops. */
 
 /* Optional stopped-instruction decoder. Return the number of bytes and
  * NUL-terminated disassembly, or zero when no instruction is available.
@@ -168,11 +218,23 @@ XXDEBUGSCRIPT_API int xxdebug_script_set_poll(xxdebug_script *script, xxdebug_sc
 typedef uint32_t (*xxdebug_script_decode_fn)(void *context, uint64_t pc, char *text, size_t capacity);
 XXDEBUGSCRIPT_API void xxdebug_script_set_decoder(xxdebug_script *script, xxdebug_script_decode_fn decoder, void *context);
 
+/* Select what a successful explicit DEBUGGER.stop() does. The default (0)
+ * terminates the target. Enabled (nonzero) detaches a stopped native target,
+ * restoring debugger-owned breakpoints and leaving its threads running.
+ * Natural exit needs no detach. Script failure, cancellation and detach failure
+ * always terminate. Unsupported targets return XXDEBUGSCRIPT_E_UNSUPPORTED;
+ * changing policy during a run returns XXDEBUGSCRIPT_E_STATE. */
+XXDEBUGSCRIPT_API xxdebugscript_status xxdebug_script_set_detach_on_success(xxdebug_script *script, int enabled);
+
 /* True if DEBUGGER.stop() terminated the target before its normal exit. */
 XXDEBUGSCRIPT_API int xxdebug_script_stopped(const xxdebug_script *script);
 
-/* Raw backend exit status, or -1 without an exit event. After a script stop
- * this is the termination status, not a program return value. */
+/* True if the last explicit stop successfully detached the native target.
+ * Detached targets have no exit event and xxdebug_script_exit_code() returns -1. */
+XXDEBUGSCRIPT_API int xxdebug_script_detached(const xxdebug_script *script);
+
+/* Raw backend exit status, or -1 without an exit event. After a terminating
+ * script stop this is the termination status, not a program return value. */
 XXDEBUGSCRIPT_API int xxdebug_script_exit_code(const xxdebug_script *script);
 
 /*

@@ -31,11 +31,21 @@
 
 #include <stdint.h>
 #include <ctype.h>
+#include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
 
 /* MSVC reserves "cdecl" as a keyword (even in C17 mode), so the hookApi
  * calling-convention flag is named is_cdecl below. */
@@ -87,6 +97,17 @@ typedef struct {
     int api_hook;
     int api_cdecl;
 } BpEntry;
+
+typedef struct {
+    unsigned width;
+    unsigned register_count;
+    unsigned return_gpr;
+    unsigned stack_arg_offset;
+    int return_on_stack;
+    int selectable_convention;
+    int callee_pops_args;
+    uint8_t argument_gprs[8];
+} ApiHookAbi;
 
 typedef struct {
     uint32_t rva;
@@ -165,6 +186,8 @@ struct xxdebug_script {
     int pending_resume; /* 0 continue, 1 step, 2 stop */
     int stop;
     int stopped_by_script;
+    int detach_on_success;
+    int detached;
     int exited;
     int exit_code;
 
@@ -1712,8 +1735,10 @@ static int restore_pe_section_table(xxdebug_script *s, uint8_t *img, size_t img_
     uint16_t optional_size;
     uint64_t cached_base, live_base;
     int entry_covered = 0;
-    int live_erased = 1;
+    int live_erased = 1, live_filled = 1;
     const char *error = "RESTORE_SECTION_TABLE input/snapshot geometry mismatch";
+    (void)live_table;
+    (void)live_capacity;
     *live_size = 0;
     if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
         fprintf(stderr, "[xxdebugscript] restore input: file=%p size=%llu pe=%d\n", (void *)s->file, (unsigned long long)s->file_size, s->pe.is_pe);
@@ -1755,31 +1780,21 @@ static int restore_pe_section_table(xxdebug_script *s, uint8_t *img, size_t img_
     }
     {
         for (i = 0u; i < bytes; ++i) {
-            if (img[sections + i]) {
-                live_erased = 0;
-                break;
-            }
+            if (img[sections + i] != 0u) live_erased = 0;
+            if (img[sections + i] != 0xffu) live_filled = 0;
         }
-        if (!live_erased) {
-            /* Anti-dump packers may overwrite the live table with garbage
-             * instead of zeroes (PESpin 1.33 writes random/0xFF rows). Accept
-             * the restore when no live row can describe a mapped section. */
-            int live_usable = 1;
-            for (i = 0u; i < nsec; ++i) {
-                const uint8_t *row = img + sections + i * 40u;
-                uint32_t va = rd32(row + 12u), vs = rd32(row + 8u), raw = rd32(row + 16u);
-                uint32_t amount = vs > raw ? vs : raw;
-                if (va == 0u || va >= img_size || amount > img_size - va) {
-                    live_usable = 0;
-                    break;
-                }
+        if (!live_erased && !live_filled) {
+            /* A nonzero table is not evidence of erasure. In particular, do
+             * not reinterpret plausible corrupt rows or mixed thunk bytes as
+             * permission to borrow the packed file's layout. */
+            if (memcmp(img + sections, s->file + disk_sections, bytes) != 0) {
+                error = "RESTORE_SECTION_TABLE live table is neither erased nor identical to the input";
+                goto invalid;
             }
-            if (live_usable) {
-                /* The live table is intact: leave it alone instead of
-                 * replacing it with the on-disk copy. */
-                *live_size = 0;
-                return 1;
-            }
+            if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+                fprintf(stderr, "[xxdebugscript] section-table provenance: retained identical live table; nt=%llu sections=%u base=%llx oep=%llx\n",
+                        (unsigned long long)nt, nsec, (unsigned long long)base, (unsigned long long)oep);
+            return 1;
         }
     }
     for (i = 0u; i < nsec; ++i) {
@@ -1802,19 +1817,86 @@ static int restore_pe_section_table(xxdebug_script *s, uint8_t *img, size_t img_
             fprintf(stderr, "[xxdebugscript] restore entry %llx not covered\n", (unsigned long long)oep);
         goto invalid;
     }
-    /* Anti-dump packers such as PESpin 1.33 put live thunks over the section
-     * table. Keep those bytes so rebuild_pe can relocate them and retarget
-     * the relative calls that use them. */
-    if (!live_erased && live_table != NULL && bytes <= live_capacity) {
-        memcpy(live_table, img + sections, bytes);
-        *live_size = bytes;
-    }
+    /* Erased or uniformly 0xFF-filled rows have no independently provable
+     * thunk ownership. Do not carry those bytes into a synthetic code block. */
+    if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+        fprintf(stderr, "[xxdebugscript] section-table provenance: restored %s table; nt=%llu sections=%u base=%llx oep=%llx image=%llx headers=%x\n",
+                live_erased ? "zero-erased" : "0xFF-erased", (unsigned long long)nt, nsec, (unsigned long long)base, (unsigned long long)oep,
+                (unsigned long long)img_size, soh);
     memcpy(img + sections, s->file + disk_sections, bytes);
     return 1;
 invalid:
     if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL) fprintf(stderr, "[xxdebugscript] restore_pe_section_table rejected: %s\n", error);
     js_throw(s->js, "%s", error);
     return 0;
+}
+
+/* Resolve an RVA only to bytes that were actually serialized in the final
+ * file. A payload may not straddle the header or a section's virtual extent. */
+static int reb_pe_file_offset(const uint8_t *file, size_t file_size, uint32_t soh, uint32_t sections, uint32_t section_count, uint32_t rva, uint32_t size,
+                              uint32_t *offset)
+{
+    uint32_t i;
+    if (rva < soh && size <= soh - rva && rva <= file_size && size <= file_size - rva) {
+        *offset = rva;
+        return 1;
+    }
+    for (i = 0; i < section_count; ++i) {
+        const uint8_t *row = file + sections + (size_t)i * 40u;
+        uint32_t virtual_size = rd32(row + 8u), virtual_address = rd32(row + 12u), raw = rd32(row + 20u);
+        uint32_t delta;
+        if (rva < virtual_address) continue;
+        delta = rva - virtual_address;
+        if (delta > virtual_size || size > virtual_size - delta) continue;
+        if (raw <= file_size && delta <= file_size - raw && size <= file_size - raw - delta && raw <= UINT32_MAX - delta) {
+            *offset = raw + delta;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Debug records survive reconstruction only when their complete payload is
+ * present in the emitted file. Invalid records make the whole directory
+ * unavailable instead of advertising a mixture of repaired and stale links. */
+static void reb_pe_debug_directory(uint8_t *file, size_t file_size, uint32_t soh, uint32_t dirbase, uint32_t sections, uint32_t section_count,
+                                   size_t input_overlay, size_t output_overlay, size_t overlay_size)
+{
+    uint32_t debug_rva = rd32(file + dirbase + 48u), debug_size = rd32(file + dirbase + 52u);
+    uint32_t directory_offset = 0, count, i;
+    if (!debug_rva && !debug_size) return;
+    if (!debug_rva || !debug_size || debug_size % 28u || (count = debug_size / 28u) > 4096u ||
+        !reb_pe_file_offset(file, file_size, soh, sections, section_count, debug_rva, debug_size, &directory_offset))
+        goto invalid;
+    for (i = 0; i < count; ++i) {
+        uint8_t *record = file + directory_offset + (size_t)i * 28u;
+        uint32_t type = rd32(record + 12u), size = rd32(record + 16u), address = rd32(record + 20u), old_pointer = rd32(record + 24u);
+        uint32_t payload_offset = 0;
+        if (!size) {
+            put32(record + 24u, 0);
+            continue;
+        }
+        if (!address || !reb_pe_file_offset(file, file_size, soh, sections, section_count, address, size, &payload_offset)) {
+            /* A file-only payload can be retained when its original range is
+             * wholly inside an overlay that was appended to this output. */
+            if (!address && overlay_size && (size_t)old_pointer >= input_overlay) {
+                size_t delta = (size_t)old_pointer - input_overlay;
+                if (delta <= overlay_size && size <= overlay_size - delta && output_overlay <= UINT32_MAX && delta <= UINT32_MAX - output_overlay &&
+                    output_overlay + delta <= file_size && size <= file_size - output_overlay - delta)
+                    payload_offset = (uint32_t)(output_overlay + delta);
+            }
+            if (!payload_offset) goto invalid;
+        }
+        /* CodeView is the payload consumed by the PDB association. Other debug
+         * types remain opaque, but their serialized ranges are still checked. */
+        if (type == 2u && (size < 4u || (memcmp(file + payload_offset, "RSDS", 4u) && memcmp(file + payload_offset, "NB10", 4u)))) goto invalid;
+        put32(record + 24u, payload_offset);
+    }
+    return;
+invalid:
+    if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL) fprintf(stderr, "[xxdebugscript] stripped invalid or unserialized PE debug directory\n");
+    put32(file + dirbase + 48u, 0);
+    put32(file + dirbase + 52u, 0);
 }
 
 static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_base, uint64_t output_base, size_t *out)
@@ -2028,6 +2110,13 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
      * original certificate. Overlay bytes may still be preserved verbatim. */
     put32(img + dirbase + 32, 0);
     put32(img + dirbase + 36, 0);
+
+    /* Fresh ordinary imports cannot inherit the packed image's bound-import
+     * descriptors, forwarded binding chains or standalone IAT extent. */
+    put32(img + dirbase + 88, 0);
+    put32(img + dirbase + 92, 0);
+    put32(img + dirbase + 96, 0);
+    put32(img + dirbase + 100, 0);
 
     REB_STAGE("relocations");
     if (add_relocs && s->explicit_relocations) {
@@ -2527,6 +2616,13 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
         }
         if (overlay_size) memcpy(file + cap, s->file + overlay_offset, overlay_size);
         *out = (size_t)cap + overlay_size;
+        reb_pe_debug_directory(file, *out, soh, dirbase, sects, nsec, overlay_offset, cap, overlay_size);
+
+        /* A packed checksum cannot remain authoritative after the headers and
+         * sections have been rewritten. Preserve an intentional all-zero
+         * checksum profile; otherwise normalize the field only after every
+         * output byte, including an optional overlay, is final. */
+        if (rd32(file + opt + 64u) != 0u) put32(file + opt + 64u, xx_pe_checksum(file, *out, (size_t)opt + 64u));
     }
     free(img);
     free(relbuf);
@@ -3240,19 +3336,122 @@ static JSVal dumper_pe_checksum(JSCtx *c, JSVal self, int argc, JSVal *argv, voi
     offset = nt + 88u;
     return js_num((double)xx_pe_checksum(e->data, e->size, offset));
 }
+/* Stage in the destination directory so publication never needs a cross-device
+ * copy. New destinations use no-replace publication; replacement is explicit. */
+static int dumper_save_file(const xxdebug_script *s, const char *path, const uint8_t *data, size_t size, int overwrite)
+{
+    char *temporary = NULL;
+    size_t path_size;
+    int ok = 0;
+    if (!path || !*path) return 0;
+    path_size = strlen(path);
+    if (path_size > SIZE_MAX - 64u) return 0;
+    temporary = (char *)malloc(path_size + 64u);
+    if (!temporary) return 0;
+    temporary[0] = 0;
+#ifdef _WIN32
+    {
+        static volatile LONG sequence;
+        HANDLE output = INVALID_HANDLE_VALUE;
+        DWORD attributes = GetFileAttributesA(path), old_attributes = INVALID_FILE_ATTRIBUTES;
+        int existed = attributes != INVALID_FILE_ATTRIBUTES;
+        unsigned attempt;
+        if (existed) {
+            HANDLE input_handle, output_handle;
+            BY_HANDLE_FILE_INFORMATION input_info, output_info;
+            int same_input = 0;
+            old_attributes = attributes;
+            if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) || (attributes & FILE_ATTRIBUTE_DIRECTORY) || !overwrite) goto done;
+            input_handle = CreateFileA(s->target_path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            output_handle = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (input_handle != INVALID_HANDLE_VALUE && output_handle != INVALID_HANDLE_VALUE && GetFileInformationByHandle(input_handle, &input_info) &&
+                GetFileInformationByHandle(output_handle, &output_info))
+                same_input = input_info.dwVolumeSerialNumber == output_info.dwVolumeSerialNumber && input_info.nFileIndexHigh == output_info.nFileIndexHigh &&
+                             input_info.nFileIndexLow == output_info.nFileIndexLow;
+            if (input_handle != INVALID_HANDLE_VALUE) CloseHandle(input_handle);
+            if (output_handle != INVALID_HANDLE_VALUE) CloseHandle(output_handle);
+            if (same_input) goto done;
+        }
+        for (attempt = 0; attempt < 128u; ++attempt) {
+            snprintf(temporary, path_size + 64u, "%s.tmp.%08lx.%08lx", path, (unsigned long)GetCurrentProcessId(),
+                     (unsigned long)InterlockedIncrement(&sequence));
+            output = CreateFileA(temporary, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (output != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS) break;
+        }
+        if (output == INVALID_HANDLE_VALUE) goto done;
+        {
+            size_t offset = 0;
+            while (offset < size) {
+                DWORD chunk = size - offset > 1024u * 1024u ? 1024u * 1024u : (DWORD)(size - offset), written = 0;
+                if (!WriteFile(output, data + offset, chunk, &written, NULL) || !written) goto done;
+                offset += written;
+            }
+        }
+        if (existed && old_attributes != INVALID_FILE_ATTRIBUTES && !SetFileAttributesA(temporary, old_attributes & ~FILE_ATTRIBUTE_REPARSE_POINT)) goto done;
+        if (!FlushFileBuffers(output)) goto done;
+        if (!CloseHandle(output)) {
+            output = INVALID_HANDLE_VALUE;
+            goto done;
+        }
+        output = INVALID_HANDLE_VALUE;
+        if (overwrite && existed)
+            ok = ReplaceFileA(path, temporary, NULL, REPLACEFILE_WRITE_THROUGH, NULL, NULL) != 0;
+        else
+            ok = MoveFileExA(temporary, path, MOVEFILE_WRITE_THROUGH) != 0;
+    done:
+        if (output != INVALID_HANDLE_VALUE) CloseHandle(output);
+        if (!ok && *temporary) DeleteFileA(temporary);
+    }
+#else
+    {
+        struct stat input_stat, output_stat;
+        int output_exists = lstat(path, &output_stat) == 0, descriptor = -1;
+        mode_t old_mode = 0;
+        size_t offset = 0;
+        if (output_exists) {
+            if (S_ISLNK(output_stat.st_mode) || !S_ISREG(output_stat.st_mode) || !overwrite) goto done;
+            if (s->target_path && stat(s->target_path, &input_stat) == 0 && input_stat.st_dev == output_stat.st_dev && input_stat.st_ino == output_stat.st_ino) goto done;
+            old_mode = output_stat.st_mode & 07777;
+        }
+        snprintf(temporary, path_size + 64u, "%s.tmp.XXXXXX", path);
+        descriptor = mkstemp(temporary);
+        if (descriptor < 0) goto done;
+        while (offset < size) {
+            ssize_t written = write(descriptor, data + offset, size - offset);
+            if (written < 0 && errno == EINTR) continue;
+            if (written <= 0) goto done;
+            offset += (size_t)written;
+        }
+        if ((output_exists && fchmod(descriptor, old_mode) != 0) || fsync(descriptor) != 0) goto done;
+        if (close(descriptor) != 0) {
+            descriptor = -1;
+            goto done;
+        }
+        descriptor = -1;
+        if (overwrite && output_exists) {
+            ok = rename(temporary, path) == 0;
+        } else if (link(temporary, path) == 0) {
+            ok = 1;
+            unlink(temporary);
+        }
+    done:
+        if (descriptor >= 0) close(descriptor);
+        if (!ok && *temporary) unlink(temporary);
+    }
+#endif
+    free(temporary);
+    return ok;
+}
+
 static JSVal dumper_save(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
-    DumpEntry *e = dump_of((xxdebug_script *)u, c, self);
+    xxdebug_script *s = (xxdebug_script *)u;
+    DumpEntry *e = dump_of(s, c, self);
     char *path;
-    xx_io_device *f;
-    int ok = 0;
-    if (!e || argc < 1) return js_bool(0);
+    int overwrite = 0, ok = 0;
+    if (!e || argc != 1) return js_bool(0);
     path = js_to_cstr(c, argv[0]);
-    f = path ? xx_io_file_open(path, "wb") : NULL;
-    if (f) {
-        ok = !e->size || xx_io_write(f, e->data, e->size) == (ssize_t)e->size;
-        if (xx_io_close(f) != 0) ok = 0;
-    }
+    if (path && option_boolean(s, "OVERWRITE", 0, &overwrite)) ok = dumper_save_file(s, path, e->data, e->size, overwrite);
     free(path);
     return js_bool(ok);
 }
@@ -3783,7 +3982,7 @@ static JSVal set_bp(xxdebug_script *s, xxdebugscript_bp_type type, uint64_t addr
     if (selected && (status == XXDEBUGSCRIPT_E_UNSUPPORTED || status == XXDEBUGSCRIPT_E_INVALID_ARGUMENT))
         status = s->target.ops->set_breakpoint(s->target.context, type, addr, size, &id);
     if (status != XXDEBUGSCRIPT_OK)
-        return js_throw(s->js, "could not set breakpoint at %llx", (unsigned long long)addr);
+        return js_throw(s->js, "could not set breakpoint at %llx: %s", (unsigned long long)addr, target_status_string(s, status));
     if (!(entry = bp_add(s, id, cb, shots))) {
         target_remove_breakpoint(s, id);
         return js_throw(s->js, "out of memory registering breakpoint");
@@ -4011,8 +4210,10 @@ static JSVal dbg_set_written_skip(JSCtx *c, JSVal self, int argc, JSVal *argv, v
     (void)self;
     start = arg_u64(c, argc, argv, 0);
     size = arg_u64(c, argc, argv, 1);
-    if (s->target.ops->set_execute_written_skip != NULL)
-        (void)s->target.ops->set_execute_written_skip(s->target.context, start, size > start ? size : start);
+    xxdebugscript_status status;
+    if (!s->target.ops->set_execute_written_skip) return js_throw(c, "setWrittenExecSkip: unsupported operation");
+    status = s->target.ops->set_execute_written_skip(s->target.context, start, size > start ? size : start);
+    if (status != XXDEBUGSCRIPT_OK) return js_throw(c, "setWrittenExecSkip: %s", target_status_string(s, status));
     return js_undefined();
 }
 
@@ -4023,8 +4224,10 @@ static JSVal dbg_reset_written_pages(JSCtx *c, JSVal self, int argc, JSVal *argv
     (void)self;
     (void)argc;
     (void)argv;
-    if (s->target.ops->reset_written_pages != NULL)
-        (void)s->target.ops->reset_written_pages(s->target.context);
+    xxdebugscript_status status;
+    if (!s->target.ops->reset_written_pages) return js_throw(c, "resetWrittenPages: unsupported operation");
+    status = s->target.ops->reset_written_pages(s->target.context);
+    if (status != XXDEBUGSCRIPT_OK) return js_throw(c, "resetWrittenPages: %s", target_status_string(s, status));
     return js_undefined();
 }
 
@@ -4054,6 +4257,53 @@ static xxdebugscript_status resolve_api(xxdebug_script *s, JSVal name, uint64_t 
     if (!s->target.ops->resolve_symbol) return XXDEBUGSCRIPT_E_UNSUPPORTED;
     return s->target.ops->resolve_symbol(s->target.context, module, bang + 1, address);
 }
+/* Entry arguments and callback-return resume rules for each supported guest
+ * ABI. Keeping this separate from breakpoint dispatch preserves nested-call
+ * and breakpoint-lifetime behavior across architectures. */
+static int api_hook_abi_for_mode(xxdebugscript_mode mode, ApiHookAbi *abi)
+{
+    ApiHookAbi value;
+    unsigned i;
+    memset(&value, 0, sizeof(value));
+    value.return_gpr = UINT32_MAX;
+    switch (mode) {
+        case XXDEBUGSCRIPT_MODE_X86_32:
+            value.width = 4;
+            value.return_on_stack = 1;
+            value.selectable_convention = 1;
+            value.callee_pops_args = 1;
+            value.stack_arg_offset = 4;
+            break;
+        case XXDEBUGSCRIPT_MODE_X86_64:
+            value.width = 8;
+            value.register_count = 4;
+            value.return_on_stack = 1;
+            value.selectable_convention = 1;
+            value.stack_arg_offset = 0x28;
+            value.argument_gprs[0] = 1;
+            value.argument_gprs[1] = 2;
+            value.argument_gprs[2] = 8;
+            value.argument_gprs[3] = 9;
+            break;
+        case XXDEBUGSCRIPT_MODE_ARM_A32:
+        case XXDEBUGSCRIPT_MODE_ARM_T32:
+            value.width = 4;
+            value.register_count = 4;
+            value.return_gpr = 14;
+            break;
+        case XXDEBUGSCRIPT_MODE_ARM64:
+            value.width = 8;
+            value.register_count = 8;
+            value.return_gpr = 30;
+            break;
+        default: return 0;
+    }
+    if (mode == XXDEBUGSCRIPT_MODE_ARM_A32 || mode == XXDEBUGSCRIPT_MODE_ARM_T32 || mode == XXDEBUGSCRIPT_MODE_ARM64)
+        for (i = 0; i < value.register_count; ++i) value.argument_gprs[i] = (uint8_t)i;
+    *abi = value;
+    return 1;
+}
+
 static JSVal dbg_resolve_api(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     uint64_t address;
@@ -4093,6 +4343,7 @@ static JSVal dbg_hook_api(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     xxdebugscript_status status;
     JSVal result;
     BpEntry *entry;
+    ApiHookAbi abi;
     int is_cdecl = 0;
     char *name;
     (void)self;
@@ -4103,8 +4354,10 @@ static JSVal dbg_hook_api(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
         if (!strcmp(js_str_data(argv[3]), "cdecl")) is_cdecl = 1;
         else if (strcmp(js_str_data(argv[3]), "winapi")) return js_throw(c, "hookApi calling convention must be winapi or cdecl");
     }
-    if (target_get_mode(s, &mode) != XXDEBUGSCRIPT_OK || (mode != XXDEBUGSCRIPT_MODE_X86_32 && mode != XXDEBUGSCRIPT_MODE_X86_64))
-        return js_throw(c, "hookApi supports Windows x86 and x64 calling conventions");
+    if (target_get_mode(s, &mode) != XXDEBUGSCRIPT_OK || !api_hook_abi_for_mode(mode, &abi))
+        return js_throw(c, "hookApi supports Windows x86/x64 and ARM32/AArch64 AAPCS calling conventions");
+    if (argc == 4 && !abi.selectable_convention)
+        return js_throw(c, "hookApi ARM32/AArch64 use AAPCS; winapi/cdecl selectors are x86-only");
     status = resolve_api(s, argv[0], &address);
     if (status != XXDEBUGSCRIPT_OK) return js_throw(c, "hookApi: %s", target_status_string(s, status));
     if (api_address_in_use(s, address)) return js_throw(c, "API address already has a breakpoint; remove it before replacing it");
@@ -4932,6 +5185,165 @@ static JSVal fn_hex(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 
 /* ------------------------------------------------------------ binding  */
 
+typedef struct {
+    uint64_t bit;
+    const char *name;
+} TargetCapability;
+
+static const TargetCapability TARGET_CAPABILITIES[] = {
+    {XXDEBUGSCRIPT_CAP_SYMBOL_NAME, "symbol_name"},
+    {XXDEBUGSCRIPT_CAP_RESOLVE_SYMBOL, "resolve_symbol"},
+    {XXDEBUGSCRIPT_CAP_EXECUTE_WRITTEN_SKIP, "execute_written_skip"},
+    {XXDEBUGSCRIPT_CAP_RESET_WRITTEN_PAGES, "reset_written_pages"},
+    {XXDEBUGSCRIPT_CAP_POLL, "poll"},
+    {XXDEBUGSCRIPT_CAP_GET_VECTOR128, "get_vector128"},
+    {XXDEBUGSCRIPT_CAP_GET_SCALAR, "get_scalar"},
+    {XXDEBUGSCRIPT_CAP_STATUS_STRING, "status_string"},
+};
+
+uint64_t xxdebug_script_capabilities(const xxdebug_script *s)
+{
+    const xxdebugscript_target_ops *ops = s ? s->target.ops : NULL;
+    uint64_t result = 0;
+    if (!ops) return 0;
+    if (ops->symbol_name) result |= XXDEBUGSCRIPT_CAP_SYMBOL_NAME;
+    if (ops->resolve_symbol) result |= XXDEBUGSCRIPT_CAP_RESOLVE_SYMBOL;
+    if (ops->set_execute_written_skip) result |= XXDEBUGSCRIPT_CAP_EXECUTE_WRITTEN_SKIP;
+    if (ops->reset_written_pages) result |= XXDEBUGSCRIPT_CAP_RESET_WRITTEN_PAGES;
+    if (ops->set_poll) result |= XXDEBUGSCRIPT_CAP_POLL;
+    if (ops->get_vector128) result |= XXDEBUGSCRIPT_CAP_GET_VECTOR128;
+    if (ops->get_scalar) result |= XXDEBUGSCRIPT_CAP_GET_SCALAR;
+    if (ops->status_string) result |= XXDEBUGSCRIPT_CAP_STATUS_STRING;
+    return result;
+}
+
+const char *xxdebug_script_adapter_name(const xxdebug_script *s)
+{
+    return s && s->target.adapter_name ? s->target.adapter_name : "custom target";
+}
+
+xxdebugscript_status xxdebug_script_require_capabilities(xxdebug_script *s, uint64_t required, const char **error)
+{
+    uint64_t available = xxdebug_script_capabilities(s), known = 0, missing;
+    char message[256];
+    size_t i;
+    if (error) *error = NULL;
+    if (!s) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    for (i = 0; i < sizeof(TARGET_CAPABILITIES) / sizeof(TARGET_CAPABILITIES[0]); ++i) known |= TARGET_CAPABILITIES[i].bit;
+    if (required & ~known) {
+        snprintf(message, sizeof(message), "%s: unknown capability mask 0x%llx", xxdebug_script_adapter_name(s), (unsigned long long)(required & ~known));
+        set_error(s, message);
+        if (error) *error = s->error;
+        return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    }
+    missing = required & ~available;
+    for (i = 0; i < sizeof(TARGET_CAPABILITIES) / sizeof(TARGET_CAPABILITIES[0]); ++i) {
+        if (missing & TARGET_CAPABILITIES[i].bit) {
+            snprintf(message, sizeof(message), "%s target lacks required capability: %s", xxdebug_script_adapter_name(s), TARGET_CAPABILITIES[i].name);
+            set_error(s, message);
+            if (error) *error = s->error;
+            return XXDEBUGSCRIPT_E_UNSUPPORTED;
+        }
+    }
+    return XXDEBUGSCRIPT_OK;
+}
+
+static int capability_names(xxdebug_script *s, const char *text, uint64_t *required)
+{
+    const char *cursor = text;
+    *required = 0;
+    while (*cursor) {
+        const char *start, *end;
+        size_t i, length;
+        int found = 0;
+        while (*cursor == ' ' || *cursor == '\t' || *cursor == ',') ++cursor;
+        if (!*cursor) break;
+        start = cursor;
+        while (*cursor && *cursor != ',') ++cursor;
+        end = cursor;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) --end;
+        length = (size_t)(end - start);
+        for (i = 0; i < sizeof(TARGET_CAPABILITIES) / sizeof(TARGET_CAPABILITIES[0]); ++i) {
+            if (strlen(TARGET_CAPABILITIES[i].name) == length && memcmp(start, TARGET_CAPABILITIES[i].name, length) == 0) {
+                *required |= TARGET_CAPABILITIES[i].bit;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            char message[256];
+            snprintf(message, sizeof(message), "%s: unknown required capability: %.*s", xxdebug_script_adapter_name(s), (int)length, start);
+            set_error(s, message);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int validate_required_capabilities(xxdebug_script *s)
+{
+    JSVal value = option_get(s, "REQUIRE_CAPABILITIES");
+    uint64_t required;
+    int ok = 1;
+    const char *error = NULL;
+    if (js_is_undefined(value)) goto done;
+    if (value.tag != JT_STR || js_str_len(value) != strlen(js_str_data(value))) {
+        js_throw(s->js, "option REQUIRE_CAPABILITIES must be a comma-separated string");
+        ok = 0;
+        goto done;
+    }
+    if (!capability_names(s, js_str_data(value), &required)) {
+        js_throw(s->js, "%s", s->error);
+        ok = 0;
+        goto done;
+    }
+    if (xxdebug_script_require_capabilities(s, required, &error) != XXDEBUGSCRIPT_OK) {
+        js_throw(s->js, "%s", error ? error : "unsupported required capability");
+        ok = 0;
+    }
+done:
+    js_release(s->js, value);
+    return ok;
+}
+
+static JSVal debugger_capabilities(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebug_script *s = (xxdebug_script *)u;
+    uint64_t available = xxdebug_script_capabilities(s);
+    JSVal result;
+    size_t i;
+    (void)self;
+    if (argc) return js_throw(c, "capabilities expects no arguments");
+    (void)argv;
+    result = js_new_object(c);
+    js_set(c, result, "adapter", js_str(c, xxdebug_script_adapter_name(s)));
+    js_set(c, result, "abi", js_num(s->target.ops ? s->target.ops->abi_version : 0));
+    js_set(c, result, "mask", js_num((double)available));
+    for (i = 0; i < sizeof(TARGET_CAPABILITIES) / sizeof(TARGET_CAPABILITIES[0]); ++i)
+        js_set(c, result, TARGET_CAPABILITIES[i].name, js_bool((available & TARGET_CAPABILITIES[i].bit) != 0));
+    return result;
+}
+
+static JSVal debugger_require_capabilities(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebug_script *s = (xxdebug_script *)u;
+    char *names;
+    uint64_t required;
+    const char *error = NULL;
+    xxdebugscript_status status;
+    (void)self;
+    if (argc != 1) return js_throw(c, "requireCapabilities expects a comma-separated string");
+    names = js_to_cstr(c, argv[0]);
+    if (!names) return js_throw(c, "requireCapabilities expects a comma-separated string");
+    if (!capability_names(s, names, &required)) {
+        free(names);
+        return js_throw(c, "%s", s->error);
+    }
+    free(names);
+    status = xxdebug_script_require_capabilities(s, required, &error);
+    return status == XXDEBUGSCRIPT_OK ? js_bool(1) : js_throw(c, "%s", error ? error : "unsupported required capability");
+}
+
 static void install_debugger_methods(xxdebug_script *s, JSVal dbg)
 {
     JSCtx *c = s->js;
@@ -5011,6 +5423,8 @@ static void install(xxdebug_script *s)
 
     js_def_method(c, dbg, "create", dbg_create, 1, u);
     js_def_method(c, dbg, "getOption", dbg_get_option, 1, u);
+    js_def_method(c, dbg, "capabilities", debugger_capabilities, 0, u);
+    js_def_method(c, dbg, "requireCapabilities", debugger_require_capabilities, 1, u);
     if (s->target.ops) install_debugger_methods(s, dbg);
     js_set(c, g, "DEBUGGER", dbg);
 
@@ -5077,21 +5491,23 @@ static JSVal api_value(JSCtx *c, uint64_t value)
 static void dispatch_api_hook(xxdebug_script *s, BpEntry *entry)
 {
     xxdebugscript_registers before, after;
+    ApiHookAbi abi;
     uint64_t ret, argument, sp, mask, cleanup;
     unsigned i, width, count = entry->api_argc;
     int is_cdecl = entry->api_cdecl;
     JSVal cb = js_dup(entry->cb), call, args, global, result;
     JSCtx *c = s->js;
-    if (target_get_registers(s, &before) != XXDEBUGSCRIPT_OK || (before.mode != XXDEBUGSCRIPT_MODE_X86_32 && before.mode != XXDEBUGSCRIPT_MODE_X86_64)) {
+    if (target_get_registers(s, &before) != XXDEBUGSCRIPT_OK || !api_hook_abi_for_mode(before.mode, &abi)) {
         js_release(c, cb);
-        (void)js_throw(c, "cannot read API hook registers");
+        (void)js_throw(c, "cannot read API hook registers for a supported ABI");
         return;
     }
-    width = before.mode == XXDEBUGSCRIPT_MODE_X86_32 ? 4u : 8u;
+    width = abi.width;
     mask = width == 4u ? UINT32_MAX : UINT64_MAX;
     sp = before.sp & mask;
-    cleanup = width + ((width == 4u && !is_cdecl) ? count * 4u : 0u);
-    if (sp > mask - cleanup || !api_word(s, sp, width, &ret)) {
+    cleanup = abi.return_on_stack ? width + ((abi.callee_pops_args && !is_cdecl) ? count * width : 0u) : 0u;
+    ret = abi.return_on_stack ? 0u : before.gpr[abi.return_gpr];
+    if (sp > mask - cleanup || (abi.return_on_stack && !api_word(s, sp, width, &ret))) {
         js_release(c, cb);
         (void)js_throw(c, "invalid API return frame");
         return;
@@ -5102,11 +5518,10 @@ static void dispatch_api_hook(xxdebug_script *s, BpEntry *entry)
     js_set(c, call, "address", api_value(c, before.pc));
     js_set(c, call, "returnAddress", api_value(c, ret));
     for (i = 0; i < count; ++i) {
-        if (width == 8u && i < 4u) {
-            static const unsigned reg[4] = {1u, 2u, 8u, 9u};
-            argument = before.gpr[reg[i]];
+        if (i < abi.register_count) {
+            argument = before.gpr[abi.argument_gprs[i]];
         } else {
-            uint64_t offset = width == 4u ? 4u + i * 4u : 0x28u + (i - 4u) * 8u;
+            uint64_t offset = abi.stack_arg_offset + (i - abi.register_count) * (uint64_t)width;
             if (offset > mask - sp || !api_word(s, sp + offset, width, &argument)) {
                 js_release(c, cb);
                 js_release(c, args);
@@ -5131,10 +5546,19 @@ static void dispatch_api_hook(xxdebug_script *s, BpEntry *entry)
             (void)js_throw(c, "cannot read API return registers");
         } else {
             after.gpr[0] = (uint64_t)(int64_t)value & mask;
-            after.sp = sp + cleanup;
-            after.gpr[4] = after.sp;
-            after.pc = ret;
-            after.ip = ret;
+            if (abi.return_on_stack) {
+                after.sp = sp + cleanup;
+                after.gpr[4] = after.sp;
+                after.pc = ret;
+            } else if (before.mode == XXDEBUGSCRIPT_MODE_ARM_A32 || before.mode == XXDEBUGSCRIPT_MODE_ARM_T32) {
+                /* A callback return is equivalent to BX LR: bit zero selects
+                 * the ARM/Thumb state and is not part of the instruction address. */
+                after.pc = ret & ~UINT64_C(1);
+                after.flags = (after.flags & ~UINT64_C(0x20)) | (ret & 1u ? UINT64_C(0x20) : 0u);
+            } else {
+                after.pc = ret;
+            }
+            after.ip = after.pc;
             if (target_set_registers(s, &after) != XXDEBUGSCRIPT_OK) (void)js_throw(c, "cannot apply API hook return");
         }
     }
@@ -5214,7 +5638,16 @@ static int drive(xxdebug_script *s, const char **error)
     for (;;) {
         xxdebugscript_event ev;
         st = ops->wait_event(context, &ev);
-        if (st != XXDEBUGSCRIPT_OK) goto failed;
+        if (st != XXDEBUGSCRIPT_OK) {
+            if (s->cancelled) {
+                set_error(s, XXDEBUGSCRIPT_CANCELLED);
+                if (error) *error = s->error;
+                /* A cancelled run never resumes or waits for another event. */
+                ops->terminate(context, 1);
+                return 0;
+            }
+            goto failed;
+        }
         /* Output can arrive before the stop for the requested instruction. */
         int stepping = s->pending_resume == 1;
         s->pending_resume = ev.kind == XXDEBUGSCRIPT_EVENT_OUTPUT && stepping;
@@ -5292,6 +5725,21 @@ static int drive(xxdebug_script *s, const char **error)
         }
         if (s->exited) break;
         if (s->stop || s->pending_resume == 2) {
+            if (s->detach_on_success) {
+                char message[256];
+                st = ops->detach(context);
+                if (st == XXDEBUGSCRIPT_OK) {
+                    s->detached = 1;
+                    break;
+                }
+                snprintf(message, sizeof(message), "detach failed: %s", target_status_string(s, st));
+                set_error(s, message);
+                if (error) *error = s->error;
+                /* A failed detach must never leave a launched target stopped.
+                 * Do not resume or wait after this final termination request. */
+                ops->terminate(context, 1);
+                return 0;
+            }
             st = ops->terminate(context, 0);
             if (st != XXDEBUGSCRIPT_OK) goto failed;
             while ((st = ops->wait_event(context, &ev)) == XXDEBUGSCRIPT_OK) {
@@ -5488,6 +5936,14 @@ static int run_script(xxdebug_script *s, const char *source, size_t size, const 
         js_clear_error(s->js);
         return 0;
     }
+    /* Capability requirements are route preconditions: no init(), launch,
+     * breakpoint, register or memory operation may precede this check. */
+    if (!validate_required_capabilities(s)) {
+        set_error(s, js_error(s->js));
+        if (error) *error = s->error;
+        js_clear_error(s->js);
+        return 0;
+    }
 
     g = js_global(s->js);
     init = js_get(s->js, g, "init");
@@ -5530,7 +5986,9 @@ static int run_buffer(xxdebug_script *s, const char *source, size_t size, const 
         return 0;
     }
     s->running = 1;
+    s->cancelled = 0;
     s->stop = s->stopped_by_script = s->exited = s->pending_resume = 0;
+    s->detached = 0;
     s->exit_code = -1;
     js_clear_error(s->js);
     xxdebugscript_dotnet_bind(s->dotnet, s->file, s->file_size);
@@ -5736,9 +6194,25 @@ int xxdebug_script_set_poll(xxdebug_script *s, xxdebug_script_poll_fn poll, void
     return ops->set_poll(s->target.context, poll ? script_poll : NULL, s) == XXDEBUGSCRIPT_OK;
 }
 
+xxdebugscript_status xxdebug_script_set_detach_on_success(xxdebug_script *s, int enabled)
+{
+    const xxdebugscript_target_ops *ops;
+    if (!s) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    if (s->running) return XXDEBUGSCRIPT_E_STATE;
+    ops = s->target.ops;
+    if (enabled && (!ops || ops->abi_version < 11 || !ops->detach)) return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    s->detach_on_success = enabled != 0;
+    return XXDEBUGSCRIPT_OK;
+}
+
 int xxdebug_script_stopped(const xxdebug_script *s)
 {
     return s && s->stopped_by_script;
+}
+
+int xxdebug_script_detached(const xxdebug_script *s)
+{
+    return s && s->detached;
 }
 
 int xxdebug_script_exit_code(const xxdebug_script *s)
@@ -5750,6 +6224,10 @@ void xxdebug_script_free(xxdebug_script *s)
 {
     int i;
     if (!s) return;
+    /* Borrowed xxdebug targets outlive their script. Do not leave a poll
+     * callback pointing at the freed script context. */
+    if (s->poll && s->target.ops && s->target.ops->set_poll)
+        (void)s->target.ops->set_poll(s->target.context, NULL, NULL);
     if (s->js) {
         options_free(s, &s->defaults);
         options_free(s, &s->overrides);

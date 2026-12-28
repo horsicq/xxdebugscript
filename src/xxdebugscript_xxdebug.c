@@ -193,6 +193,12 @@ static xxdebugscript_status debugger_terminate(void *context, int exit_code)
     return script_status(xxdebug_terminate((xxdebug *)context, exit_code));
 }
 
+static xxdebugscript_status debugger_detach(void *context)
+{
+    if (!context) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    return script_status(xxdebug_detach((xxdebug *)context));
+}
+
 static xxdebugscript_status debugger_read(void *context, uint64_t address, void *buffer, size_t size, size_t *read)
 {
     if (read) *read = 0;
@@ -548,6 +554,7 @@ static xxdebugscript_status debugger_set_breakpoint(void *context, xxdebugscript
         case XXDEBUGSCRIPT_BP_HW_EXECUTE: translated = XXDEBUG_BP_HW_EXECUTE; break;
         case XXDEBUGSCRIPT_BP_HW_WRITE: translated = XXDEBUG_BP_HW_WRITE; break;
         case XXDEBUGSCRIPT_BP_HW_ACCESS: translated = XXDEBUG_BP_HW_ACCESS; break;
+        case XXDEBUGSCRIPT_BP_EXECUTE_WRITTEN: translated = XXDEBUG_BP_EXECUTE_WRITTEN; break;
         default: return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     }
     return script_status(xxdebug_set_breakpoint((xxdebug *)context, translated, address, size, type == XXDEBUGSCRIPT_BP_ENTRY ? XXDEBUG_BPF_AFTER_INIT : 0, id));
@@ -567,20 +574,26 @@ static const char *debugger_symbol_name(void *context, uint64_t address)
 static xxdebugscript_status debugger_resolve_symbol(void *context, const char *module, const char *name, uint64_t *address)
 {
     xxdebug_x86_regs registers;
+    xxdebug_mode mode = XXDEBUG_MODE_UNKNOWN;
     xxdebug_status status;
+    uint64_t teb;
     unsigned width, segment;
     if (address) *address = 0u;
     if (!context || !address) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
-    status = xxdebug_get_regs((xxdebug *)context, 0u, &registers);
+    status = xxdebug_get_mode((xxdebug *)context, 0u, &mode);
     if (status != XXDEBUG_OK) return script_status(status);
-    if (registers.mode == XXDEBUG_MODE_X86_32) {
-        width = 4u;
-        segment = XXDEBUG_X86_FS;
-    } else if (registers.mode == XXDEBUG_MODE_X86_64) {
-        width = 8u;
-        segment = XXDEBUG_X86_GS;
+    if (mode == XXDEBUG_MODE_X86_32 || mode == XXDEBUG_MODE_X86_64) {
+        status = xxdebug_get_regs((xxdebug *)context, 0u, &registers);
+        if (status != XXDEBUG_OK) return script_status(status);
+        width = mode == XXDEBUG_MODE_X86_32 ? 4u : 8u;
+        segment = mode == XXDEBUG_MODE_X86_32 ? XXDEBUG_X86_FS : XXDEBUG_X86_GS;
+        teb = registers.seg_base[segment];
+    } else if (mode == XXDEBUG_MODE_ARM_A32 || mode == XXDEBUG_MODE_ARM_T32 || mode == XXDEBUG_MODE_ARM64) {
+        width = mode == XXDEBUG_MODE_ARM64 ? 8u : 4u;
+        status = xxdebug_get_windows_teb((xxdebug *)context, &teb);
+        if (status != XXDEBUG_OK) return script_status(status);
     } else return XXDEBUGSCRIPT_E_UNSUPPORTED;
-    return xxdebugscript_pe_resolve(debugger_read, context, registers.seg_base[segment], width, module, name, address);
+    return xxdebugscript_pe_resolve(debugger_read, context, teb, width, module, name, address);
 }
 
 static xxdebugscript_status debugger_find_signature(void *context, uint64_t start, uint64_t size, const char *signature, uint64_t *found)
@@ -660,32 +673,49 @@ static xxdebugscript_status debugger_get_scalar(void *context, char bank, unsign
 #endif
 }
 
-static const xxdebugscript_target_ops debugger_ops = {XXDEBUGSCRIPT_TARGET_ABI,
-                                                      NULL,
-                                                      debugger_launch,
-                                                      debugger_wait,
-                                                      debugger_resume,
-                                                      debugger_terminate,
-                                                      debugger_read,
-                                                      debugger_write,
-                                                      debugger_get_registers,
-                                                      debugger_set_registers,
-                                                      debugger_get_mode,
-                                                      debugger_set_breakpoint,
-                                                      debugger_remove_breakpoint,
-                                                      debugger_symbol_name,
-                                                      debugger_find_signature,
-                                                      debugger_status_string,
-                                                      debugger_resolve_symbol,
-                                                      NULL,
-                                                      NULL,
-                                                      NULL /* no set_poll yet: waits are not sliced */,
+static xxdebugscript_status debugger_set_poll(void *context, xxdebugscript_poll_fn poll, void *poll_context)
+{
+    if (!context) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    return script_status(xxdebug_set_poll((xxdebug *)context, (xxdebug_poll_fn)poll, poll_context));
+}
+
+static xxdebugscript_status debugger_set_written_skip(void *context, uint64_t start, uint64_t end)
+{
+    if (!context) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    return script_status(xxdebug_set_written_skip((xxdebug *)context, start, end));
+}
+
+static xxdebugscript_status debugger_reset_written_pages(void *context)
+{
+    if (!context) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    return script_status(xxdebug_reset_written_pages((xxdebug *)context));
+}
+
+#define DEBUGGER_OPS_FIELDS                                                                             \
+    .abi_version = XXDEBUGSCRIPT_TARGET_ABI, .launch = debugger_launch, .wait_event = debugger_wait,     \
+    .resume = debugger_resume, .terminate = debugger_terminate, .read_memory = debugger_read,           \
+    .write_memory = debugger_write, .get_registers = debugger_get_registers,                            \
+    .set_registers = debugger_set_registers, .get_mode = debugger_get_mode,                             \
+    .set_breakpoint = debugger_set_breakpoint, .remove_breakpoint = debugger_remove_breakpoint,         \
+    .symbol_name = debugger_symbol_name, .find_signature = debugger_find_signature,                     \
+    .status_string = debugger_status_string, .resolve_symbol = debugger_resolve_symbol,                 \
+    .set_poll = debugger_set_poll, .get_scalar = debugger_get_scalar,
+
+static const xxdebugscript_target_ops debugger_ops = {
+    DEBUGGER_OPS_FIELDS
+    .detach = debugger_detach,
 #ifdef XXDEBUG_MODE_SPU
-    debugger_get_vector128,
-#else
-    NULL,
+    .get_vector128 = debugger_get_vector128,
 #endif
-    debugger_get_scalar
+};
+
+static const xxdebugscript_target_ops debugger_emul_ops = {
+    DEBUGGER_OPS_FIELDS
+    .set_execute_written_skip = debugger_set_written_skip,
+    .reset_written_pages = debugger_reset_written_pages,
+#ifdef XXDEBUG_MODE_SPU
+    .get_vector128 = debugger_get_vector128,
+#endif
 };
 
 xxdebugscript_status xxdebugscript_target_from_xxdebug(xxdebugscript_target *target, xxdebug *debugger)
@@ -693,7 +723,13 @@ xxdebugscript_status xxdebugscript_target_from_xxdebug(xxdebugscript_target *tar
     if (!target) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     memset(target, 0, sizeof(*target));
     if (!debugger) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
-    target->ops = &debugger_ops;
+    if (xxdebug_get_backend(debugger) == xxdebug_backend_emul()) {
+        target->ops = &debugger_emul_ops;
+        target->adapter_name = "xxdebug-emulated";
+    } else {
+        target->ops = &debugger_ops;
+        target->adapter_name = "xxdebug";
+    }
     target->context = debugger;
     return XXDEBUGSCRIPT_OK;
 }

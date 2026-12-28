@@ -1316,11 +1316,18 @@ static xxdebugscript_status emul_resolve_symbol(void *context, const char *modul
     if (xxemul_get_mode(target->emulator) == XXEMUL_MODE_X86_32) {
         width = 4u;
         segment = XXEMUL_X86_FS;
+        status = xxemul_x86_get_segment_base(target->emulator, segment, &teb);
     } else if (xxemul_get_mode(target->emulator) == XXEMUL_MODE_X86_64) {
         width = 8u;
         segment = XXEMUL_X86_GS;
+        status = xxemul_x86_get_segment_base(target->emulator, segment, &teb);
+    } else if (xxemul_get_mode(target->emulator) == XXEMUL_MODE_ARM_A32 || xxemul_get_mode(target->emulator) == XXEMUL_MODE_ARM_T32) {
+        width = 4u;
+        status = xxemul_get_windows_teb(target->emulator, &teb);
+    } else if (xxemul_get_mode(target->emulator) == XXEMUL_MODE_ARM_A64) {
+        width = 8u;
+        status = xxemul_get_windows_teb(target->emulator, &teb);
     } else return XXDEBUGSCRIPT_E_UNSUPPORTED;
-    status = xxemul_x86_get_segment_base(target->emulator, segment, &teb);
     if (status != XXEMUL_STATUS_OK) return map_status(status);
     return xxdebugscript_pe_resolve(emul_read, context, teb, width, module, name, address);
 }
@@ -1428,6 +1435,7 @@ xxdebugscript_status xxdebugscript_target_from_xxemul(xxdebugscript_target *targ
     context->emulator = emulator;
     target->ops = &emul_ops;
     target->context = context;
+    target->adapter_name = "direct xxemul";
     return XXDEBUGSCRIPT_OK;
 }
 

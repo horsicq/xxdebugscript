@@ -232,7 +232,7 @@ typedef struct xxdebugscript_event {
     int stream;
 } xxdebugscript_event;
 
-#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(10)
+#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(11)
 
 /* Progress/cancel poll (ABI 8). A target calls it on the thread running
  * wait_event, about every XXDEBUGSCRIPT_POLL_MS of wall-clock time while it
@@ -249,7 +249,7 @@ typedef int (*xxdebugscript_poll_fn)(void *context, uint64_t instructions);
  * counts must describe actual bytes transferred, including partial reads.
  * All operations are required except destroy, symbol_name, find_signature
  * status_string, resolve_symbol, set_execute_written_skip, reset_written_pages,
- * set_poll, get_vector128 and get_scalar. A missing signature operation uses the common scanner.
+ * set_poll, get_vector128, get_scalar and detach. A missing signature operation uses the common scanner.
  * destroy releases adapter state; borrowed engines remain caller-owned. */
 typedef struct xxdebugscript_target_ops {
     uint32_t abi_version;
@@ -289,6 +289,10 @@ typedef struct xxdebugscript_target_ops {
      * Dalvik uses V. CIL uses A/L/S, with lowercase a/l/s for slot kinds
      * (0=NA, 1=I4, 2=I8, 3=F64, 4=OBJ, 5=NAT, 6=REF). */
     xxdebugscript_status (*get_scalar)(void *context, char bank, unsigned index, uint64_t *value);
+    /* ABI 11, optional. Detach a stopped native target, restoring debugger-owned
+     * breakpoints and leaving every target thread runnable. Success transfers
+     * execution back to the target; failure leaves termination safe and required. */
+    xxdebugscript_status (*detach)(void *context);
 } xxdebugscript_target_ops;
 
 /* Common abstract target: no xxdebug or xxemul types in this interface.
@@ -299,6 +303,9 @@ typedef struct xxdebugscript_target_ops {
 typedef struct xxdebugscript_target {
     const xxdebugscript_target_ops *ops;
     void *context;
+    /* Optional static diagnostic name, for example "direct xxemul" or
+     * "xxdebug". NULL reports "custom target". Does not affect the ops ABI. */
+    const char *adapter_name;
 } xxdebugscript_target;
 
 /* Release an initialized target before binding it, or after binding fails. */
