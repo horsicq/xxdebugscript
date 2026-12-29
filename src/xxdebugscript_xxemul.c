@@ -1456,6 +1456,103 @@ static JSVal emul_script_key(JSCtx *js, JSVal self, int argc, JSVal *argv, void 
     return js_bool(xxemul_dos_push_key(target->emulator, (uint8_t)ascii, (uint8_t)scan) == XXEMUL_STATUS_OK);
 }
 
+static JSVal emul_script_scratch_enable(JSCtx *js, JSVal self, int argc, JSVal *argv, void *user)
+{
+    emul_target *target = user;
+    xxemul_windows_scratch_config config;
+    xxemul_status status;
+    (void)self;
+    memset(&config, 0, sizeof(config));
+    if (!target->emulator || argc < 0 || argc > 4 || (argc >= 1 && argv[0].tag != JT_STR && argv[0].tag != JT_NULL))
+        return js_throw(js, "scratchEnable expects optional parent, byte, file and operation limits");
+    if (argc >= 1 && argv[0].tag == JT_STR) {
+        if (!js_str_len(argv[0]) || js_str_len(argv[0]) != strlen(js_str_data(argv[0]))) return js_bool(0);
+        config.parent_directory = js_str_data(argv[0]);
+    }
+    for (int i = 1; i < argc; ++i) {
+        double value;
+        if (argv[i].tag != JT_NUM) return js_throw(js, "scratchEnable limits must be nonnegative integers");
+        value = js_to_number(js, argv[i]);
+        if (!(value >= 0.0 && value <= 9007199254740991.0) || value != (uint64_t)value)
+            return js_throw(js, "scratchEnable limits must be nonnegative integers");
+        if (i == 1) config.max_bytes = (uint64_t)value;
+        else if (i == 2) config.max_files = (uint64_t)value;
+        else config.max_operations = (uint64_t)value;
+    }
+    status = xxemul_windows_scratch_enable(target->emulator, &config);
+    return js_bool(status == XXEMUL_STATUS_OK);
+}
+
+static JSVal emul_script_scratch_commit(JSCtx *js, JSVal self, int argc, JSVal *argv, void *user)
+{
+    emul_target *target = user;
+    (void)self;
+    if (!target->emulator || argc != 1 || argv[0].tag != JT_STR || !js_str_len(argv[0]) || js_str_len(argv[0]) != strlen(js_str_data(argv[0])))
+        return js_throw(js, "scratchCommit expects a fresh destination path");
+    return js_bool(xxemul_windows_scratch_commit(target->emulator, js_str_data(argv[0])) == XXEMUL_STATUS_OK);
+}
+
+static JSVal emul_script_scratch_discard(JSCtx *js, JSVal self, int argc, JSVal *argv, void *user)
+{
+    emul_target *target = user;
+    (void)self;
+    (void)argv;
+    if (!target->emulator || argc != 0) return js_throw(js, "scratchDiscard expects no arguments");
+    return js_bool(xxemul_windows_scratch_discard(target->emulator) == XXEMUL_STATUS_OK);
+}
+
+static JSVal emul_script_hex(JSCtx *js, const uint8_t bytes[32])
+{
+    static const char digits[] = "0123456789abcdef";
+    char text[64];
+    for (size_t i = 0; i < 32u; ++i) {
+        text[i * 2u] = digits[bytes[i] >> 4u];
+        text[i * 2u + 1u] = digits[bytes[i] & 15u];
+    }
+    return js_strn(js, text, sizeof(text));
+}
+
+static int emul_script_scratch_entry(void *user, const xxemul_windows_scratch_entry *entry)
+{
+    JSCtx *js = ((void **)user)[0];
+    JSVal list = *(JSVal *)((void **)user)[1];
+    JSVal item = js_new_object(js);
+    static const char *const names[] = {"", "create", "write", "delete", "rename", "metadata", "mkdir", "rmdir"};
+    unsigned operation = (unsigned)entry->operation;
+    js_set(js, item, "path", js_str(js, entry->path));
+    js_set(js, item, "relatedPath", entry->related_path ? js_str(js, entry->related_path) : js_null());
+    js_set(js, item, "operation", js_num(operation));
+    js_set(js, item, "operationName", js_str(js, operation < sizeof(names) / sizeof(names[0]) ? names[operation] : "unknown"));
+    js_set(js, item, "originalSha256", emul_script_hex(js, entry->original_sha256));
+    js_set(js, item, "newSha256", emul_script_hex(js, entry->new_sha256));
+    js_set(js, item, "originalSize", js_num((double)entry->original_size));
+    js_set(js, item, "newSize", js_num((double)entry->new_size));
+    js_set(js, item, "originalMetadata", js_num(entry->original_metadata));
+    js_set(js, item, "newMetadata", js_num(entry->new_metadata));
+    js_set(js, item, "originalExists", js_bool(entry->original_exists));
+    js_set(js, item, "newExists", js_bool(entry->new_exists));
+    js_array_push(js, list, item);
+    return 0;
+}
+
+static JSVal emul_script_scratch_manifest(JSCtx *js, JSVal self, int argc, JSVal *argv, void *user)
+{
+    emul_target *target = user;
+    JSVal list;
+    void *context[2];
+    (void)self;
+    (void)argv;
+    if (!target->emulator || argc != 0) return js_throw(js, "scratchManifest expects no arguments");
+    list = js_new_array(js);
+    context[0] = js;
+    context[1] = &list;
+    if (xxemul_windows_scratch_visit(target->emulator, emul_script_scratch_entry, context) != XXEMUL_STATUS_OK) {
+        js_release(js, list);
+        return js_null();
+    }
+    return list;
+}
+
 static xxdebug_script *new_script_for_emulator(xxdebugscript_target *target, const char *target_path)
 {
     xxdebug_script *script = xxdebug_script_new_target(target, target_path);
@@ -1467,6 +1564,10 @@ static xxdebug_script *new_script_for_emulator(xxdebugscript_target *target, con
     JSVal global = js_global(js);
     JSVal debugger = js_get(js, global, "DEBUGGER");
     js_def_method(js, debugger, "key", emul_script_key, 1, target->context);
+    js_def_method(js, debugger, "scratchEnable", emul_script_scratch_enable, 0, target->context);
+    js_def_method(js, debugger, "scratchManifest", emul_script_scratch_manifest, 0, target->context);
+    js_def_method(js, debugger, "scratchCommit", emul_script_scratch_commit, 1, target->context);
+    js_def_method(js, debugger, "scratchDiscard", emul_script_scratch_discard, 0, target->context);
     js_release(js, debugger);
     js_release(js, global);
     return script;
