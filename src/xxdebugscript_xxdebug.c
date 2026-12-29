@@ -206,6 +206,22 @@ static xxdebugscript_status debugger_read(void *context, uint64_t address, void 
     return script_status(xxdebug_read_memory((xxdebug *)context, address, buffer, size, read));
 }
 
+static xxdebugscript_status debugger_query_memory(void *context, uint64_t address, xxdebugscript_memory_info *info)
+{
+    xxdebug_memory_info source;
+    xxdebug_status status;
+    if (info != NULL) memset(info, 0, sizeof(*info));
+    if (!context || !info) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    status = xxdebug_query_memory((xxdebug *)context, address, &source);
+    if (status == XXDEBUG_OK) {
+        info->base = source.base;
+        info->size = source.size;
+        info->state = source.state;
+        info->protection = source.protection;
+    }
+    return script_status(status);
+}
+
 static xxdebugscript_status debugger_write(void *context, uint64_t address, const void *buffer, size_t size, size_t *written)
 {
     if (written) *written = 0;
@@ -704,6 +720,7 @@ static xxdebugscript_status debugger_reset_written_pages(void *context)
 static const xxdebugscript_target_ops debugger_ops = {
     DEBUGGER_OPS_FIELDS
     .detach = debugger_detach,
+    .query_memory = debugger_query_memory,
 #ifdef XXDEBUG_MODE_SPU
     .get_vector128 = debugger_get_vector128,
 #endif

@@ -232,7 +232,26 @@ typedef struct xxdebugscript_event {
     int stream;
 } xxdebugscript_event;
 
-#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(11)
+#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(12)
+
+/* Optional region query for sparse native-image capture. Values match the
+ * corresponding Windows VirtualQuery constants. */
+#define XXDEBUGSCRIPT_MEMORY_COMMIT UINT32_C(0x1000)
+#define XXDEBUGSCRIPT_MEMORY_RESERVE UINT32_C(0x2000)
+#define XXDEBUGSCRIPT_MEMORY_FREE UINT32_C(0x10000)
+#define XXDEBUGSCRIPT_MEMORY_PAGE_NOACCESS UINT32_C(0x01)
+#define XXDEBUGSCRIPT_MEMORY_PAGE_READONLY UINT32_C(0x02)
+#define XXDEBUGSCRIPT_MEMORY_PAGE_READWRITE UINT32_C(0x04)
+#define XXDEBUGSCRIPT_MEMORY_PAGE_WRITECOPY UINT32_C(0x08)
+#define XXDEBUGSCRIPT_MEMORY_PAGE_EXECUTE UINT32_C(0x10)
+#define XXDEBUGSCRIPT_MEMORY_PAGE_EXECUTE_READ UINT32_C(0x20)
+#define XXDEBUGSCRIPT_MEMORY_PAGE_EXECUTE_READWRITE UINT32_C(0x40)
+#define XXDEBUGSCRIPT_MEMORY_PAGE_EXECUTE_WRITECOPY UINT32_C(0x80)
+#define XXDEBUGSCRIPT_MEMORY_PAGE_GUARD UINT32_C(0x100)
+typedef struct xxdebugscript_memory_info {
+    uint64_t base, size;
+    uint32_t state, protection;
+} xxdebugscript_memory_info;
 
 /* Progress/cancel poll (ABI 8). A target calls it on the thread running
  * wait_event, about every XXDEBUGSCRIPT_POLL_MS of wall-clock time while it
@@ -293,6 +312,8 @@ typedef struct xxdebugscript_target_ops {
      * breakpoints and leaving every target thread runnable. Success transfers
      * execution back to the target; failure leaves termination safe and required. */
     xxdebugscript_status (*detach)(void *context);
+    /* ABI 12, optional. Describe the mapped region containing address. */
+    xxdebugscript_status (*query_memory)(void *context, uint64_t address, xxdebugscript_memory_info *info);
 } xxdebugscript_target_ops;
 
 /* Common abstract target: no xxdebug or xxemul types in this interface.

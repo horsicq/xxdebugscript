@@ -1899,12 +1899,166 @@ invalid:
     put32(file + dirbase + 52u, 0);
 }
 
+static const char *pe_capture_reason(const xxdebugscript_memory_info *info)
+{
+    if (info->state == XXDEBUGSCRIPT_MEMORY_FREE) return "free";
+    if (info->state == XXDEBUGSCRIPT_MEMORY_RESERVE) return "reserved";
+    if (info->state != XXDEBUGSCRIPT_MEMORY_COMMIT) return "uncommitted";
+    if (info->protection & XXDEBUGSCRIPT_MEMORY_PAGE_GUARD) return "guard";
+    if ((info->protection & 0xffu) == XXDEBUGSCRIPT_MEMORY_PAGE_NOACCESS) return "no-access";
+    return "unreadable";
+}
+
+static int pe_capture_readable(const xxdebugscript_memory_info *info)
+{
+    uint32_t protection;
+    if (info->state != XXDEBUGSCRIPT_MEMORY_COMMIT || (info->protection & XXDEBUGSCRIPT_MEMORY_PAGE_GUARD)) return 0;
+    protection = info->protection & 0xffu;
+    return protection == XXDEBUGSCRIPT_MEMORY_PAGE_READONLY || protection == XXDEBUGSCRIPT_MEMORY_PAGE_READWRITE ||
+           protection == XXDEBUGSCRIPT_MEMORY_PAGE_WRITECOPY || protection == XXDEBUGSCRIPT_MEMORY_PAGE_EXECUTE_READ ||
+           protection == XXDEBUGSCRIPT_MEMORY_PAGE_EXECUTE_READWRITE || protection == XXDEBUGSCRIPT_MEMORY_PAGE_EXECUTE_WRITECOPY;
+}
+
+/* Return the first required intersection, not merely the containing VM region.
+ * PE zero-fill is inferred only outside headers and every declared section;
+ * imports and other metadata are covered by their owning section. */
+static int pe_capture_required_range(const uint8_t *hdr, size_t hr, uint32_t nt, uint32_t opt, uint32_t nsec, uint32_t soh, size_t img_size,
+                                     uint32_t imp_rva, uint32_t imp_size, int header_replaced, size_t start, size_t end, size_t *required_start, size_t *required_end)
+{
+    uint64_t sections = (uint64_t)opt + rd16(hdr + nt + 20u), table_end = sections + (uint64_t)nsec * 40u;
+    uint32_t i;
+    if (table_end > hr || table_end > soh) {
+        *required_start = start;
+        *required_end = end;
+        return 1;
+    }
+    if (!header_replaced && start < soh && end > 0u) {
+        *required_start = start;
+        *required_end = end < soh ? end : soh;
+        return 1;
+    }
+    if (imp_rva < img_size && imp_size != 0u) {
+        uint64_t import_end = (uint64_t)imp_rva + imp_size;
+        size_t rs = start > imp_rva ? start : imp_rva;
+        size_t re;
+        if (import_end > img_size) import_end = img_size;
+        re = (uint64_t)end < import_end ? end : (size_t)import_end;
+        if (rs < re) {
+            *required_start = rs;
+            *required_end = re;
+            return 1;
+        }
+    }
+    for (i = 0; i < nsec; ++i) {
+        const uint8_t *row = hdr + sections + (size_t)i * 40u;
+        uint32_t va = rd32(row + 12u), amount = rd32(row + 8u), raw = rd32(row + 16u);
+        uint64_t section_end;
+        size_t rs, re;
+        if (raw > amount) amount = raw;
+        if (va >= img_size || amount == 0u) continue;
+        if (amount > img_size - va) amount = (uint32_t)(img_size - va);
+        section_end = (uint64_t)va + amount;
+        rs = start > va ? start : va;
+        re = (uint64_t)end < section_end ? end : (size_t)section_end;
+        if (rs < re) {
+            *required_start = rs;
+            *required_end = re;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int pe_capture_error(xxdebug_script *s, size_t start, size_t end, const char *reason)
+{
+    js_throw(s->js, "PE capture: required RVA 0x%llx-0x%llx: %s", (unsigned long long)start, (unsigned long long)end, reason);
+    return 0;
+}
+
+static void pe_capture_header_error(xxdebug_script *s, uint64_t base, size_t got, xxdebugscript_status status)
+{
+    size_t end = got < 0x40u ? 0x40u : got + 1u;
+    if (s->target.ops->abi_version >= 12 && s->target.ops->query_memory != NULL) {
+        xxdebugscript_memory_info info;
+        memset(&info, 0, sizeof(info));
+        if (s->target.ops->query_memory(s->target.context, base + got, &info) == XXDEBUGSCRIPT_OK && !pe_capture_readable(&info)) {
+            pe_capture_error(s, got, end, pe_capture_reason(&info));
+            return;
+        }
+    }
+    js_throw(s->js, "PE capture: required header RVA 0x%llx-0x%llx: read failed with status %d", (unsigned long long)got,
+             (unsigned long long)end, (int)status);
+}
+
+static int pe_capture_dense(xxdebug_script *s, uint64_t base, uint8_t *img, size_t img_size)
+{
+    size_t got = 0;
+    xxdebugscript_status status = target_read(s, base, img, img_size, &got);
+    if (status == XXDEBUGSCRIPT_OK && got == img_size) return 1;
+    if (got > img_size) got = 0;
+    js_throw(s->js, "PE capture: strict whole-image read failed at RVA 0x%llx-0x%llx (status %d, 0x%llx bytes read)",
+             (unsigned long long)got, (unsigned long long)img_size, (int)status, (unsigned long long)got);
+    return 0;
+}
+
+static int pe_capture_image(xxdebug_script *s, uint64_t base, uint8_t *img, size_t img_size, const uint8_t *hdr, size_t hr, uint32_t nt,
+                            uint32_t opt, uint32_t nsec, uint32_t soh, uint32_t imp_rva, uint32_t imp_size, int header_replaced)
+{
+    size_t cursor = 0;
+    if (s->target.ops->abi_version < 12 || s->target.ops->query_memory == NULL) return pe_capture_dense(s, base, img, img_size);
+    while (cursor < img_size) {
+        xxdebugscript_memory_info info;
+        xxdebugscript_status status;
+        uint64_t address = base + cursor, region_end;
+        size_t end;
+        memset(&info, 0, sizeof(info));
+        status = s->target.ops->query_memory(s->target.context, address, &info);
+        if (status == XXDEBUGSCRIPT_E_UNSUPPORTED && cursor == 0u) return pe_capture_dense(s, base, img, img_size);
+        if (status != XXDEBUGSCRIPT_OK) return pe_capture_error(s, cursor, img_size, "memory-map query failed");
+        if (info.base > address || info.size == 0u || info.base > UINT64_MAX - info.size || info.base + info.size <= address)
+            return pe_capture_error(s, cursor, cursor + 1u, "invalid memory-map response");
+        region_end = info.base + info.size - base;
+        end = region_end > img_size ? img_size : (size_t)region_end;
+        if (end <= cursor) return pe_capture_error(s, cursor, cursor + 1u, "empty memory-map intersection");
+        if (!pe_capture_readable(&info)) {
+            size_t required_start, required_end;
+            const char *reason = pe_capture_reason(&info);
+            if (pe_capture_required_range(hdr, hr, nt, opt, nsec, soh, img_size, imp_rva, imp_size, header_replaced, cursor, end, &required_start, &required_end))
+                return pe_capture_error(s, required_start, required_end, reason);
+            if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+                fprintf(stderr, "[xxdebugscript] PE capture RVA 0x%llx-0x%llx: %s; zero-filled outside headers/sections\n",
+                        (unsigned long long)cursor, (unsigned long long)end, reason);
+            cursor = end;
+            continue;
+        }
+        while (cursor < end) {
+            size_t amount = 0x1000u - (size_t)((base + cursor) & 0xfffu), got = 0;
+            size_t required_start, required_end;
+            if (amount > end - cursor) amount = end - cursor;
+            status = target_read(s, base + cursor, img + cursor, amount, &got);
+            if (got > amount) return pe_capture_error(s, cursor, cursor + amount, "adapter returned an oversized read");
+            if (got != 0u) {
+                cursor += got;
+                continue;
+            }
+            if (pe_capture_required_range(hdr, hr, nt, opt, nsec, soh, img_size, imp_rva, imp_size, header_replaced, cursor, cursor + amount, &required_start,
+                                          &required_end))
+                return pe_capture_error(s, required_start, required_end, status == XXDEBUGSCRIPT_OK ? "partial read" : "read access failed");
+            if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
+                fprintf(stderr, "[xxdebugscript] PE capture RVA 0x%llx-0x%llx: read failed; zero-filled outside headers/sections\n",
+                        (unsigned long long)cursor, (unsigned long long)(cursor + amount));
+            cursor += amount;
+        }
+    }
+    return 1;
+}
+
 static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_base, uint64_t output_base, size_t *out)
 {
     uint64_t base = requested_base ? requested_base : s->image_base ? s->image_base : s->pe.image_base;
     uint64_t declared_base = output_base ? output_base : base;
     uint8_t *img = NULL, *file = NULL;
-    size_t img_size, got = 0, overlay_offset = 0, overlay_size = 0;
+    size_t img_size, overlay_offset = 0, overlay_size = 0;
     uint32_t nt, opt, soh, falign, salign, soi, dirbase, imp_rva, imp_size;
     uint32_t nsec, i, entry_rva, pstride;
     int is64, is_wince, add_relocs, add_overlay, no_entry, restore_sections, allow_header_change, header_from_file;
@@ -1924,6 +2078,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     int last_sec = -1;
     uint32_t reloc_rva = 0, reloc_size = 0, reloc_dest = 0;
     uint8_t *relbuf = NULL; /* the base-relocation blob, if available */
+    xxdebugscript_status header_status;
 
     static const char *reb_stage = "start";
     *out = 0;
@@ -1982,13 +2137,19 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
 
     REB_STAGE("headers");
     /* headers */
-    if (target_read(s, base, hdr, sizeof(hdr), &hr) != XXDEBUGSCRIPT_OK || hr < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z' ||
+    header_status = target_read(s, base, hdr, sizeof(hdr), &hr);
+    if (header_status != XXDEBUGSCRIPT_OK || hr < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z' ||
         rd32(hdr + 0x3c) > hr || hr - rd32(hdr + 0x3c) < 24u || memcmp(hdr + rd32(hdr + 0x3c), "PE\0\0", 4)) {
         /* Anti-dump packers can erase the live DOS/NT header entirely. With
          * HEADER_FROM_FILE the input file's header supplies the geometry and
          * the section table; the live code/data sections remain the dump. */
         size_t file_header = s->file_size < sizeof(hdr) ? s->file_size : sizeof(hdr);
         uint32_t file_nt;
+        if ((header_status != XXDEBUGSCRIPT_OK || hr < 0x40u) &&
+            (!header_from_file || !s->file || file_header < 0x40u || s->file[0] != 'M' || s->file[1] != 'Z')) {
+            pe_capture_header_error(s, base, hr, header_status);
+            goto failure;
+        }
         if (!header_from_file || !s->file || file_header < 0x40u || s->file[0] != 'M' || s->file[1] != 'Z') goto failure;
         file_nt = rd32(s->file + 0x3c);
         if (file_nt > file_header || file_header - file_nt < 24u || memcmp(s->file + file_nt, "PE\0\0", 4)) goto failure;
@@ -2082,9 +2243,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     img = (uint8_t *)malloc(img_size);
     if (!img) goto failure;
     memset(img, 0, img_size);
-    if (target_read(s, base, img, img_size, &got) != XXDEBUGSCRIPT_OK || got != img_size) {
-        goto failure;
-    }
+    if (!pe_capture_image(s, base, img, img_size, hdr, hr, nt, opt, nsec, soh, imp_rva, imp_size, header_replaced)) goto failure;
     REB_STAGE("image");
     if (header_replaced) {
         size_t header_copy = hr < img_size ? hr : img_size;

@@ -169,6 +169,14 @@ function base64(value) {
     need(bits < 8 && (accumulator & ((1 << bits) - 1)) === 0, "noncanonical dependency base64 tail");
     return result;
 }
+function dependencyBudget(maximum, total, encryptedSize) {
+    need(Math.floor(total) === total && total >= 0 && total < maximum, "no output budget remains for dependency");
+    need(
+        Math.floor(encryptedSize) === encryptedSize && encryptedSize > 0 && encryptedSize <= maximum - total,
+        "encrypted dependency exceeds remaining MAX_OUTPUT"
+    );
+    return maximum - total;
+}
 function decrypt(buffer, seed, method, end, maximum) {
     need(
         buffer != null && buffer.size() > 0 && buffer.size() <= maximum && buffer.size() % 4 === 0,
@@ -194,7 +202,7 @@ function decrypt(buffer, seed, method, end, maximum) {
         var compressedSize = buffer.size();
         need(
             compressedSize >= 0x0e &&
-                compressedSize <= 0x10000000 - 4 &&
+                compressedSize <= maximum - 4 &&
                 buffer.resize(compressedSize + 4),
             "cannot normalize compact LZMA header"
         );
@@ -441,6 +449,8 @@ function init() {
     for (i = 0; i < resources.length; i++) {
         var resource = resources[i];
         if (resource.implementation !== 0) continue;
+        var remaining = dependencyBudget(maximum, total, resource.size);
+        need(resource.name.length <= 4 * Math.ceil(remaining / 3), "dependency metadata exceeds remaining MAX_OUTPUT");
         var encoded = base64(resource.name),
             dependencySeed = 0x6fff61;
         for (j = 0; j < encoded.length; j++)
@@ -450,7 +460,7 @@ function init() {
             dependencySeed,
             decryptMethod,
             end,
-            maximum
+            remaining
         );
         var dependencyIdentity = dependency.assemblyInfo();
         need(

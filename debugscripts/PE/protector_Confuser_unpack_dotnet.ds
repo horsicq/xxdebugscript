@@ -61,6 +61,14 @@ function checkOpcodes(method, expected) {
             "unsupported loader helper instructions"
         );
 }
+function dependencyBudget(maximum, total, encryptedSize) {
+    need(Math.floor(total) === total && total >= 0 && total < maximum, "no output budget remains for dependency");
+    need(
+        Math.floor(encryptedSize) === encryptedSize && encryptedSize > 0 && encryptedSize <= maximum - total,
+        "encrypted dependency exceeds remaining MAX_OUTPUT"
+    );
+    return maximum - total;
+}
 function decrypt(buffer, key0, maximum) {
     need(
         buffer != null && buffer.size() >= 0x30 && buffer.size() <= maximum,
@@ -342,7 +350,8 @@ function init() {
     for (i = 0; i < resources.length; i++) {
         resource = resources[i];
         if (resource.implementation !== 0 || resource.rid === selected.rid) continue;
-        var dependency = decrypt(Binary.slice(resource.offset, resource.size), key0, maximum),
+        var remaining = dependencyBudget(maximum, total, resource.size);
+        var dependency = decrypt(Binary.slice(resource.offset, resource.size), key0, remaining),
             info = dependency.assemblyInfo();
         need(info != null && filename(info.name), "unsafe or missing dependency name");
         var name = info.name + ".dll";
