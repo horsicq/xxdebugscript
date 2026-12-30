@@ -10,10 +10,38 @@ function getDescription() {
 }
 
 function getDefaultOptions() {
-    return 'OUTPUT_DIR="C:/EXTRACT"; DIALOG_TITLE="Self-Extracting Archive"; EXTRACT_CAPTION="Extract"; SUCCESS_MESSAGE="Successfully completed the operation."; INACTIVITY_TIMEOUT_MS=-1; TOTAL_TIMEOUT_MS=-1; TIMEOUT_MS=180000;';
+    return 'OUTPUT_DIR="C:/EXTRACT"; DIALOG_TITLE="Self-Extracting Archive"; EXTRACT_CAPTION="Extract"; SUCCESS_MESSAGE="Successfully completed the operation."; INACTIVITY_TIMEOUT_MS=-1; TOTAL_TIMEOUT_MS=-1; REPORT_PATH=""; REPORT_OUTPUT_DIR=""; MANIFEST_GUEST_DIR=""; REQUIRED_PAYLOADS="[]"; TIMEOUT_MS=180000;';
 }
 
 // Start the target-specific workflow.
+function configureExtractionManifest(directory) {
+    var report = DEBUGGER.getOption("REPORT_PATH");
+    var output = DEBUGGER.getOption("REPORT_OUTPUT_DIR");
+    var requestedDirectory = DEBUGGER.getOption("MANIFEST_GUEST_DIR");
+    var requiredText = DEBUGGER.getOption("REQUIRED_PAYLOADS");
+    if ([report, output, requestedDirectory, requiredText].some(function (value) {
+        return typeof value !== "string";
+    })) throw "REPORT_PATH, REPORT_OUTPUT_DIR, MANIFEST_GUEST_DIR and REQUIRED_PAYLOADS must be strings";
+    if (requestedDirectory && directory &&
+        requestedDirectory.replace(/\\/g, "/").replace(/\/+$/, "").toUpperCase() !==
+        directory.replace(/\\/g, "/").replace(/\/+$/, "").toUpperCase())
+        throw "MANIFEST_GUEST_DIR must match the script extraction directory";
+    var selectedDirectory = directory || requestedDirectory;
+    if (!report && !output && !requestedDirectory && requiredText === "[]") return "";
+    if (!report || !output || !selectedDirectory)
+        throw "Manifest reporting requires REPORT_PATH, REPORT_OUTPUT_DIR and a fresh MANIFEST_GUEST_DIR";
+    var required = JSON.parse(requiredText);
+    if (!Array.isArray(required) || required.some(function (path) {
+        return typeof path !== "string" || !path;
+    })) throw "REQUIRED_PAYLOADS must be a JSON array of nonempty relative guest paths";
+    WINDOWS.extractionManifest(report, output, selectedDirectory, required);
+    return selectedDirectory;
+}
+
+function recordExtractionSelection(directory, components) {
+    WINDOWS.extractionSelection(directory, components || []);
+}
+
 function init() {
     var directory = DEBUGGER.getOption("OUTPUT_DIR");
     var dialogTitle = DEBUGGER.getOption("DIALOG_TITLE");
@@ -52,9 +80,11 @@ function init() {
     }
     if (inactivityTimeout === -1) inactivityTimeout = timeout;
     if (totalTimeout === -1) totalTimeout = timeout;
+    var manifestDirectory = configureExtractionManifest(directory);
     WINDOWS.run(function (objects, exitCode) {
         if (typeof exitCode !== "undefined") {
             if (!started || exitCode !== 0) throw "SFX Maker exited with status " + exitCode;
+            recordExtractionSelection(directory || manifestDirectory, ["extract-only"]);
             return true;
         }
         var active = objects.filter(function (object) {

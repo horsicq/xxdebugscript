@@ -2056,6 +2056,41 @@ static int pe_capture_image(xxdebug_script *s, uint64_t base, uint8_t *img, size
 #include "xxdebugscript_pe_load_config.inc"
 #include "xxdebugscript_pe_exception.inc"
 
+/* A trimmed optional header (Kkrunchy writes 0x88 bytes: five directories)
+ * leaves the section table where a complete directory table is expected.
+ * Move the table after a full 16-directory optional header so later directory
+ * reads and writes never overlap it. */
+static int reb_pe_expand_optional_header(uint8_t *hdr, size_t *header_size, uint32_t nt, uint32_t opt,
+                                         uint32_t *headers_size, uint32_t nsec, int is64, uint32_t file_align,
+                                         int *changed)
+{
+    uint16_t old_size = rd16(hdr + nt + 20u);
+    uint32_t fixed = is64 ? 112u : 96u, wanted = fixed + 16u * 8u;
+    uint32_t old_sections, new_sections, table_bytes, new_end;
+    *changed = 0;
+    if (old_size >= wanted) return 1;
+    if (old_size < fixed || !nsec || nsec > 96u) return 0;
+    old_sections = opt + old_size;
+    new_sections = opt + wanted;
+    table_bytes = nsec * 40u;
+    if ((uint64_t)new_sections + table_bytes > *header_size) return 0;
+    new_end = new_sections + table_bytes;
+    memmove(hdr + new_sections, hdr + old_sections, table_bytes);
+    memset(hdr + old_sections, 0, new_sections - old_sections);
+    hdr[nt + 20u] = (uint8_t)wanted;
+    hdr[nt + 21u] = (uint8_t)(wanted >> 8);
+    put32(hdr + opt + (is64 ? 108u : 92u), 16u);
+    if (new_end > *headers_size) {
+        uint64_t grown = ((uint64_t)new_end + file_align - 1u) / file_align * file_align;
+        if (grown > UINT32_MAX) return 0;
+        *headers_size = (uint32_t)grown;
+        put32(hdr + opt + 60u, *headers_size);
+    }
+    if (new_end > *header_size) *header_size = new_end;
+    *changed = 1;
+    return 1;
+}
+
 static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_base, uint64_t output_base, size_t *out)
 {
     uint64_t base = requested_base ? requested_base : s->image_base ? s->image_base : s->pe.image_base;
@@ -2234,6 +2269,11 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
             uint64_t grown = (needed + salign - 1u) / salign * salign;
             if (grown < UINT64_C(64) * 1024u * 1024u * 2u) soi = (uint32_t)grown;
         }
+    }
+    {
+        int expanded = 0;
+        if (!reb_pe_expand_optional_header(hdr, &hr, nt, opt, &soh, nsec, is64, falign, &expanded)) goto failure;
+        if (expanded) header_replaced = 1;
     }
     dirbase = opt + (is64 ? 112u : 96u);
     imp_rva = rd32(hdr + dirbase + 8);

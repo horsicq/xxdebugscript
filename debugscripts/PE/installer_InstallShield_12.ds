@@ -11,10 +11,38 @@ function getDescription() {
 }
 
 function getDefaultOptions() {
-    return 'OUTPUT_DIR="C:/InstallShield"; TIMEOUT_MS=180000;';
+    return 'OUTPUT_DIR="C:/InstallShield"; REPORT_PATH=""; REPORT_OUTPUT_DIR=""; MANIFEST_GUEST_DIR=""; REQUIRED_PAYLOADS="[]"; TIMEOUT_MS=180000;';
 }
 
 // Start the target-specific workflow.
+function configureExtractionManifest(directory) {
+    var report = DEBUGGER.getOption("REPORT_PATH");
+    var output = DEBUGGER.getOption("REPORT_OUTPUT_DIR");
+    var requestedDirectory = DEBUGGER.getOption("MANIFEST_GUEST_DIR");
+    var requiredText = DEBUGGER.getOption("REQUIRED_PAYLOADS");
+    if ([report, output, requestedDirectory, requiredText].some(function (value) {
+        return typeof value !== "string";
+    })) throw "REPORT_PATH, REPORT_OUTPUT_DIR, MANIFEST_GUEST_DIR and REQUIRED_PAYLOADS must be strings";
+    if (requestedDirectory && directory &&
+        requestedDirectory.replace(/\\/g, "/").replace(/\/+$/, "").toUpperCase() !==
+        directory.replace(/\\/g, "/").replace(/\/+$/, "").toUpperCase())
+        throw "MANIFEST_GUEST_DIR must match the script extraction directory";
+    var selectedDirectory = directory || requestedDirectory;
+    if (!report && !output && !requestedDirectory && requiredText === "[]") return "";
+    if (!report || !output || !selectedDirectory)
+        throw "Manifest reporting requires REPORT_PATH, REPORT_OUTPUT_DIR and a fresh MANIFEST_GUEST_DIR";
+    var required = JSON.parse(requiredText);
+    if (!Array.isArray(required) || required.some(function (path) {
+        return typeof path !== "string" || !path;
+    })) throw "REQUIRED_PAYLOADS must be a JSON array of nonempty relative guest paths";
+    WINDOWS.extractionManifest(report, output, selectedDirectory, required);
+    return selectedDirectory;
+}
+
+function recordExtractionSelection(directory, components) {
+    WINDOWS.extractionSelection(directory, components || []);
+}
+
 function init() {
     var directory = DEBUGGER.getOption("OUTPUT_DIR");
     var timeout = DEBUGGER.getOption("TIMEOUT_MS");
@@ -23,6 +51,7 @@ function init() {
     if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
         throw "TIMEOUT_MS must be an integer from 1 through 3600000";
 
+    configureExtractionManifest(directory);
     WINDOWS.arguments(["/extract_all:" + directory.replace(/\//g, "\\")]);
     WINDOWS.useMemoryRegistry();
     WINDOWS.waitExit(0, timeout);

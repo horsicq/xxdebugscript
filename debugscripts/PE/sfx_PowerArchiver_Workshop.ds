@@ -7,15 +7,48 @@ function getScriptInfo() {
 }
 
 function getDescription() {
-    return "Extracts a Workshop ZIP self-extractor into the guest working directory.";
+    return "Extracts a Workshop ZIP self-extractor into the configured guest OUTPUT_DIR.";
 }
 
 function getDefaultOptions() {
-    return 'START_CAPTION="Start"; SUCCESS_TITLE="Finished."; SUCCESS_MESSAGE="All files have been extracted."; INACTIVITY_TIMEOUT_MS=-1; TOTAL_TIMEOUT_MS=-1; TIMEOUT_MS=180000;';
+    return 'OUTPUT_DIR="C:/PowerArchiverWorkshop"; START_CAPTION="Start"; SUCCESS_TITLE="Finished."; SUCCESS_MESSAGE="All files have been extracted."; INACTIVITY_TIMEOUT_MS=-1; TOTAL_TIMEOUT_MS=-1; REPORT_PATH=""; REPORT_OUTPUT_DIR=""; MANIFEST_GUEST_DIR=""; REQUIRED_PAYLOADS="[]"; TIMEOUT_MS=180000;';
 }
 
 // Start the target-specific workflow.
+function configureExtractionManifest(directory) {
+    var report = DEBUGGER.getOption("REPORT_PATH");
+    var output = DEBUGGER.getOption("REPORT_OUTPUT_DIR");
+    var requestedDirectory = DEBUGGER.getOption("MANIFEST_GUEST_DIR");
+    var requiredText = DEBUGGER.getOption("REQUIRED_PAYLOADS");
+    if ([report, output, requestedDirectory, requiredText].some(function (value) {
+        return typeof value !== "string";
+    })) throw "REPORT_PATH, REPORT_OUTPUT_DIR, MANIFEST_GUEST_DIR and REQUIRED_PAYLOADS must be strings";
+    if (requestedDirectory && directory &&
+        requestedDirectory.replace(/\\/g, "/").replace(/\/+$/, "").toUpperCase() !==
+        directory.replace(/\\/g, "/").replace(/\/+$/, "").toUpperCase())
+        throw "MANIFEST_GUEST_DIR must match the script extraction directory";
+    var selectedDirectory = directory || requestedDirectory;
+    if (!report && !output && !requestedDirectory && requiredText === "[]") return "";
+    if (!report || !output || !selectedDirectory)
+        throw "Manifest reporting requires REPORT_PATH, REPORT_OUTPUT_DIR and a fresh MANIFEST_GUEST_DIR";
+    var required = JSON.parse(requiredText);
+    if (!Array.isArray(required) || required.some(function (path) {
+        return typeof path !== "string" || !path;
+    })) throw "REQUIRED_PAYLOADS must be a JSON array of nonempty relative guest paths";
+    WINDOWS.extractionManifest(report, output, selectedDirectory, required);
+    return selectedDirectory;
+}
+
+function recordExtractionSelection(directory, components) {
+    WINDOWS.extractionSelection(directory, components || []);
+}
+
 function init() {
+    var directory = DEBUGGER.getOption("OUTPUT_DIR");
+    if (typeof directory !== "string" || !/^[Cc]:[\\/].+/.test(directory) ||
+        /[\x00-\x20"*?<>|:]/.test(directory.slice(2)) || directory.slice(3).split(/[\\/]/).some(function (part) {
+            return !part || part === "." || part === "..";
+        })) throw "OUTPUT_DIR must be a non-root absolute guest C: directory without spaces";
     var startCaption = DEBUGGER.getOption("START_CAPTION");
     var successTitle = DEBUGGER.getOption("SUCCESS_TITLE");
     var successMessage = DEBUGGER.getOption("SUCCESS_MESSAGE");
@@ -44,9 +77,11 @@ function init() {
     }
     if (inactivityTimeout === -1) inactivityTimeout = timeout;
     if (totalTimeout === -1) totalTimeout = timeout;
+    var manifestDirectory = configureExtractionManifest(directory);
     WINDOWS.run(function (objects, exitCode) {
         if (typeof exitCode !== "undefined") {
             if (!finished || exitCode !== 0) throw "Workshop SFX exited with status " + exitCode;
+            recordExtractionSelection(directory || manifestDirectory, []);
             return true;
         }
         var active = objects.filter(function (object) {
@@ -69,7 +104,9 @@ function init() {
             var destination = controls.filter(function (object) {
                 return object.role === "edit" && object.controlId === 101;
             })[0];
-            if (!destination || destination.title.toUpperCase() !== "C:\\") throw "Workshop SFX must use the guest working directory";
+            if (!destination || !destination.enabled) throw "Workshop SFX destination is unavailable";
+            if (destination.title.toUpperCase() !== directory.toUpperCase())
+                return WINDOWS.typeText(destination.uuid, directory);
             started = true;
             return accept.uuid;
         }

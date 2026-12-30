@@ -224,3 +224,41 @@ xxdebug-script --emul --options 'NAME=value; OTHER=false;' --script FILE TARGET
 ```
 
 The [debugscripts](debugscripts/) directory groups scripts by executable format.
+
+## Windows extraction manifests
+
+The native Windows installer and SFX workflows can optionally publish a JSON
+inventory and the validated extraction as two separate host artifacts. Set all
+four options to enable reporting:
+
+- `REPORT_PATH`: fresh host path for the JSON report.
+- `REPORT_OUTPUT_DIR`: fresh host directory for extracted content.
+- `MANIFEST_GUEST_DIR`: expected fresh, non-root absolute `C:` extraction
+  directory. It must match the installer's observed destination; for scripts
+  with `OUTPUT_DIR` or `IMAGE_PATH`, configure that option to the same path.
+- `REQUIRED_PAYLOADS`: JavaScript array of required relative guest paths, for
+  example `["app.exe", "data/main.dat"]`.
+
+For example, add these values to the semicolon-separated options of a script
+that supports `OUTPUT_DIR`:
+
+```text
+OUTPUT_DIR=C:/extracted; REPORT_PATH=/safe/results/run.json; REPORT_OUTPUT_DIR=/safe/results/files; MANIFEST_GUEST_DIR=C:/extracted; REQUIRED_PAYLOADS=["app.exe"]
+```
+
+Both host paths must have existing parent directories and must not already
+exist. They are rejected when they are inside mounted input roots. The report
+must also be outside `REPORT_OUTPUT_DIR`. Scripts validate the requested guest
+destination and required payloads before publishing output. A rejected
+password/license path, a nonzero guest exit, a missing required payload, or an
+unsafe/colliding path produces no successful report.
+
+The output directory uses the normal Windows snapshot layout (`C/`, `D/`, and
+so on). The JSON report contains final file hashes and sizes, raw journal
+before/after changes, registry changes, selected components, required payload
+results, and script/producer identity. It deliberately has no timestamps or
+host output path, so equivalent runs can be compared directly. A zero guest
+exit alone is not treated as payload verification.
+
+The versioned format is defined by
+[extraction-manifest.schema.json](schemas/extraction-manifest.schema.json).

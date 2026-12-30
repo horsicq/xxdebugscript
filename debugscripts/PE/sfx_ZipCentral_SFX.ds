@@ -6,14 +6,47 @@ function getScriptInfo() {
 }
 
 function getDescription() {
-    return "Extracts a ZipCentral SFX into the Windows guest working directory and clears its post-extraction run option.";
+    return "Extracts a ZipCentral SFX into the configured guest OUTPUT_DIR and clears its post-extraction run option.";
 }
 
 function getDefaultOptions() {
-    return 'INACTIVITY_TIMEOUT_MS=-1; TOTAL_TIMEOUT_MS=-1; TIMEOUT_MS=180000;';
+    return 'OUTPUT_DIR="C:/ZipCentral"; INACTIVITY_TIMEOUT_MS=-1; TOTAL_TIMEOUT_MS=-1; REPORT_PATH=""; REPORT_OUTPUT_DIR=""; MANIFEST_GUEST_DIR=""; REQUIRED_PAYLOADS="[]"; TIMEOUT_MS=180000;';
+}
+
+function configureExtractionManifest(directory) {
+    var report = DEBUGGER.getOption("REPORT_PATH");
+    var output = DEBUGGER.getOption("REPORT_OUTPUT_DIR");
+    var requestedDirectory = DEBUGGER.getOption("MANIFEST_GUEST_DIR");
+    var requiredText = DEBUGGER.getOption("REQUIRED_PAYLOADS");
+    if ([report, output, requestedDirectory, requiredText].some(function (value) {
+        return typeof value !== "string";
+    })) throw "REPORT_PATH, REPORT_OUTPUT_DIR, MANIFEST_GUEST_DIR and REQUIRED_PAYLOADS must be strings";
+    if (requestedDirectory && directory &&
+        requestedDirectory.replace(/\\/g, "/").replace(/\/+$/, "").toUpperCase() !==
+        directory.replace(/\\/g, "/").replace(/\/+$/, "").toUpperCase())
+        throw "MANIFEST_GUEST_DIR must match the script extraction directory";
+    var selectedDirectory = directory || requestedDirectory;
+    if (!report && !output && !requestedDirectory && requiredText === "[]") return "";
+    if (!report || !output || !selectedDirectory)
+        throw "Manifest reporting requires REPORT_PATH, REPORT_OUTPUT_DIR and a fresh MANIFEST_GUEST_DIR";
+    var required = JSON.parse(requiredText);
+    if (!Array.isArray(required) || required.some(function (path) {
+        return typeof path !== "string" || !path;
+    })) throw "REQUIRED_PAYLOADS must be a JSON array of nonempty relative guest paths";
+    WINDOWS.extractionManifest(report, output, selectedDirectory, required);
+    return selectedDirectory;
+}
+
+function recordExtractionSelection(directory, components) {
+    WINDOWS.extractionSelection(directory, components || []);
 }
 
 function init() {
+    var directory = DEBUGGER.getOption("OUTPUT_DIR");
+    if (typeof directory !== "string" || !/^[Cc]:[\\/].+/.test(directory) ||
+        /[\x00-\x20"*?<>|:]/.test(directory.slice(2)) || directory.slice(3).split(/[\\/]/).some(function (part) {
+            return !part || part === "." || part === "..";
+        })) throw "OUTPUT_DIR must be a non-root absolute guest C: directory without spaces";
     var timeout = DEBUGGER.getOption("TIMEOUT_MS");
     if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
         throw "TIMEOUT_MS must be an integer from 1 through 3600000";
@@ -35,9 +68,11 @@ function init() {
     }
     if (inactivityTimeout === -1) inactivityTimeout = timeout;
     if (totalTimeout === -1) totalTimeout = timeout;
+    var manifestDirectory = configureExtractionManifest(directory);
     WINDOWS.run(function (objects, exitCode) {
         if (typeof exitCode !== "undefined") {
             if (!started || exitCode !== 0) throw "ZipCentral SFX exited with status " + exitCode;
+            recordExtractionSelection(directory || manifestDirectory, []);
             return true;
         }
 
@@ -56,8 +91,9 @@ function init() {
             var destination = controls.filter(function (object) {
                 return object.role === "edit" && object.controlId === 101;
             })[0];
-            if (!destination || !/^[Cc]:[\\\/]$/.test(destination.title))
-                throw "ZipCentral SFX must use the guest working directory";
+            if (!destination || !destination.enabled) throw "ZipCentral SFX destination is unavailable";
+            if (destination.title.toUpperCase() !== directory.toUpperCase())
+                return WINDOWS.typeText(destination.uuid, directory);
             var run = controls.filter(function (object) {
                 return object.role === "checkbox" && object.controlId === 1007;
             })[0];
