@@ -11,7 +11,7 @@ function getDescription() {
 }
 
 function getDefaultOptions() {
-    return 'TIMEOUT_MS=180000;';
+    return 'INACTIVITY_TIMEOUT_MS=-1; TOTAL_TIMEOUT_MS=-1; TIMEOUT_MS=180000;';
 }
 
 // Start the target-specific workflow.
@@ -20,6 +20,18 @@ function init() {
     if (typeof timeout !== "number" || timeout % 1 || timeout < 1 || timeout > 3600000)
         throw "TIMEOUT_MS must be an integer from 1 through 3600000";
     WINDOWS.useMemoryRegistry();
+    var inactivityTimeout = DEBUGGER.getOption("INACTIVITY_TIMEOUT_MS");
+    var totalTimeout = DEBUGGER.getOption("TOTAL_TIMEOUT_MS");
+    if (typeof inactivityTimeout !== "number" || !isFinite(inactivityTimeout) ||
+        Math.floor(inactivityTimeout) !== inactivityTimeout || inactivityTimeout < -1 || inactivityTimeout > 3600000) {
+        throw "INACTIVITY_TIMEOUT_MS must be -1 (inherit TIMEOUT_MS), 0 (disabled), or an integer through 3600000";
+    }
+    if (typeof totalTimeout !== "number" || !isFinite(totalTimeout) || Math.floor(totalTimeout) !== totalTimeout ||
+        totalTimeout < -1 || totalTimeout === 0 || totalTimeout > 3600000) {
+        throw "TOTAL_TIMEOUT_MS must be -1 (inherit TIMEOUT_MS) or an integer from 1 through 3600000";
+    }
+    if (inactivityTimeout === -1) inactivityTimeout = timeout;
+    if (totalTimeout === -1) totalTimeout = timeout;
     WINDOWS.run(function (objects, exitCode) {
         if (typeof exitCode !== "undefined") throw "NHL 99 update exited before its prerequisite dialog: " + exitCode;
 
@@ -45,5 +57,5 @@ function init() {
                 (!progress || object.parentUuid !== progress.uuid || object.title !== "Cancel");
         })) throw "Unexpected PackageForTheWeb dialog";
         return undefined;
-    }, timeout);
+    }, inactivityTimeout, totalTimeout);
 }

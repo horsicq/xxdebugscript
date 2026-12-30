@@ -2053,6 +2053,9 @@ static int pe_capture_image(xxdebug_script *s, uint64_t base, uint8_t *img, size
     return 1;
 }
 
+#include "xxdebugscript_pe_load_config.inc"
+#include "xxdebugscript_pe_exception.inc"
+
 static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_base, uint64_t output_base, size_t *out)
 {
     uint64_t base = requested_base ? requested_base : s->image_base ? s->image_base : s->pe.image_base;
@@ -2707,6 +2710,12 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
             }
         }
     }
+
+    REB_STAGE("load-config");
+    if (!reb_pe_load_config(s, img, soi, nt, opt, dirbase, nsec, base, declared_base)) goto failure;
+
+    REB_STAGE("exception");
+    if (!reb_pe_exception(s, img, soi, nt, dirbase, nsec, opt + rd16(img + nt + 20u))) goto failure;
 
     REB_STAGE("emit");
     /* Packers (MPRESS) clear IMAGE_SCN_MEM_WRITE in the live header after

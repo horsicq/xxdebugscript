@@ -104,6 +104,19 @@ Registers and flags are read-only. S is the CPU stack
 register, SP points at the first stack byte. `pointerSize()` is 2. Memory
 reads use little-endian order for 6502 and big-endian order for 680x.
 
+## PE rebuilding
+
+`DEBUGGER.dumpAndRebuildAsPE` preserves AMD64 runtime-function and version-1
+unwind records only after validating their bounds, unique final-section
+ownership, executable function extents and handlers, ordering, non-overlap and
+chained records. PE32 safe-exception-handler tables are checked through the
+load-config policy. Existing section RVAs are retained when the rebuilder grows
+the final section, so valid RVA-based exception metadata remains unchanged.
+
+Malformed or unsupported machine-specific directories fail the rebuild without
+a partial output. Dynamically registered in-memory function tables that are not
+represented by the image directories are not claimed to be serializable.
+
 ## Checking syntax
 
 Use `xxdebug_script_check_file(path, error, sizeof(error))` with a caller-owned

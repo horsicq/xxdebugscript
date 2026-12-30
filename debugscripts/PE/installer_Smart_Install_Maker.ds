@@ -11,7 +11,7 @@ function getDescription() {
 }
 
 function getDefaultOptions() {
-    return 'SAVE_REGISTRY=true; REGISTRY_DIRECTORY="C:/"; TIMEOUT_MS=180000;';
+    return 'SAVE_REGISTRY=true; REGISTRY_DIRECTORY="C:/"; INACTIVITY_TIMEOUT_MS=-1; TOTAL_TIMEOUT_MS=-1; TIMEOUT_MS=180000;';
 }
 
 // Start the target-specific workflow.
@@ -32,6 +32,18 @@ function init() {
     if (!saveRegistry) WINDOWS.useMemoryRegistry();
 
     WINDOWS.arguments(["/s", "/nr"]);
+    var inactivityTimeout = DEBUGGER.getOption("INACTIVITY_TIMEOUT_MS");
+    var totalTimeout = DEBUGGER.getOption("TOTAL_TIMEOUT_MS");
+    if (typeof inactivityTimeout !== "number" || !isFinite(inactivityTimeout) ||
+        Math.floor(inactivityTimeout) !== inactivityTimeout || inactivityTimeout < -1 || inactivityTimeout > 3600000) {
+        throw "INACTIVITY_TIMEOUT_MS must be -1 (inherit TIMEOUT_MS), 0 (disabled), or an integer through 3600000";
+    }
+    if (typeof totalTimeout !== "number" || !isFinite(totalTimeout) || Math.floor(totalTimeout) !== totalTimeout ||
+        totalTimeout < -1 || totalTimeout === 0 || totalTimeout > 3600000) {
+        throw "TOTAL_TIMEOUT_MS must be -1 (inherit TIMEOUT_MS) or an integer from 1 through 3600000";
+    }
+    if (inactivityTimeout === -1) inactivityTimeout = timeout;
+    if (totalTimeout === -1) totalTimeout = timeout;
     WINDOWS.run(function (objects, exitCode) {
         if (typeof exitCode !== "undefined") {
             if (exitCode !== 0) throw "Smart Install Maker exited with status " + exitCode;
@@ -44,5 +56,5 @@ function init() {
         });
         if (blocking) throw "Smart Install Maker displayed an interactive prompt in silent mode";
         return undefined;
-    }, timeout);
+    }, inactivityTimeout, totalTimeout);
 }
