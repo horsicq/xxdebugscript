@@ -9,6 +9,24 @@ function getDescription() {
     return "Runs the original QuickTime 4 VISE bootstrap and retains the files staged by the guest.";
 }
 
+function getDefaultOptions() {
+    return 'REPORT_PATH=""; REPORT_OUTPUT_DIR=""; MANIFEST_GUEST_DIR=""; REQUIRED_PAYLOADS="[]";';
+}
+
+var reporting = false;
+
+function configureExtractionManifest() {
+    var report = DEBUGGER.getOption("REPORT_PATH");
+    var output = DEBUGGER.getOption("REPORT_OUTPUT_DIR");
+    var directory = DEBUGGER.getOption("MANIFEST_GUEST_DIR");
+    var expected = DEBUGGER.getOption("REQUIRED_PAYLOADS");
+    if (report === "" && output === "" && directory === "" && expected === "[]") return false;
+    if (typeof DEBUGGER.extractionManifest !== "function") throw "Reporting requires CXWindowsEmulator --script";
+    if (typeof expected !== "string") throw "REQUIRED_PAYLOADS must be a JSON array of relative paths";
+    DEBUGGER.extractionManifest(report, output, directory, JSON.parse(expected), getScriptInfo());
+    return true;
+}
+
 function guestString(address) {
     var result = "";
     if (!address) return result;
@@ -22,6 +40,7 @@ function guestString(address) {
 
 function finishStaging() {
     DEBUGGER.log("QuickTime 4 VISE bootstrap reached its post-extraction checkpoint");
+    if (reporting) DEBUGGER.extractionCheckpoint();
     DEBUGGER.stop();
 }
 
@@ -47,6 +66,7 @@ function init() {
         Binary.findBytes(0x1000c, Math.min(Binary.size() - 0x1000c, 0x100000),
                          [81, 84, 83, 101, 116, 117, 112, 46, 105, 110, 105]) < 0)
         throw "Expected the QuickTime 4 Installer VISE bootstrap";
+    reporting = configureExtractionManifest();
     DEBUGGER.onExit(function () {
         throw "VISE exited before the QuickTime 4 bootstrap checkpoint";
     });

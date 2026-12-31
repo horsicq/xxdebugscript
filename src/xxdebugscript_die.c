@@ -10,6 +10,7 @@ typedef struct die_connection {
     xxdebugscript_die_route route;
     const char *major, *info_prefix;
     uint8_t unversioned_only;
+    uint8_t pe32_only;
 } die_connection;
 
 #define DOS_SFX(name, file, arg, opts) \
@@ -117,7 +118,8 @@ static const die_connection connections[] = {
                   .runner = XXDEBUGSCRIPT_DIE_DEBUGGER, .priority = 1}},
     {"PE", "packer", "hmimys", .route = {.script = "PE/packer_hmimys_win.ds", .output_name = "unpacked.exe"}},
     {"PE", "packer", "JDPack", .route = {.script = "PE/packer_JDPack_win.ds", .output_name = "unpacked.exe"}},
-    {"PE", "packer", "kkrunchy", .route = {.script = "PE/packer_kkrunchy_win.ds", .output_name = "unpacked.exe"}},
+    {"PE", "packer", "kkrunchy", .route = {.script = "PE/packer_kkrunchy_win.ds", .output_name = "unpacked.exe"},
+        .pe32_only = 1},
     {"PE", "packer", "MEW", .route = {.script = "PE/packer_MEW_win.ds", .output_name = "unpacked.exe"}},
     {"PE", "packer", "mPack", .route = {.script = "PE/packer_mPack_win.ds", .output_name = "unpacked.exe"}},
     {"PE", "packer", "MPRESS",
@@ -293,7 +295,9 @@ static const die_connection connections[] = {
     {"PE", "protector", "Alcatraz", .route = {.script = "PE/protector_Alcatraz_win.ds", .output_name = "rebuilt.exe"}},
     {"PE", "obfuscator", "PERSES", .route = {.script = "PE/obfuscator_PERSES_win.ds", .output_name = "rebuilt.exe"}},
     {"PE", "obfuscator", "es3n1n/obfuscator", .route = {.script = "PE/obfuscator_es3n1n_win.ds", .output_name = "rebuilt.exe"}},
-    {"PE", "protector", "VMProtect", .route = {.script = "PE/protector_VMProtect_win_auto.ds", .output_name = "unpacked.exe"}},
+    /* VMProtect intentionally has no DIE route: no owned fixture/profile has
+     * independent fresh-load behavioral evidence. Use only the explicit
+     * external-evidence-v1 manual script; see docs/vmprotect-research.md. */
     {"PE", "protector", "ExeFog", .route = {.script = "PE/protector_EXEFog_win.ds", .output_name = "unpacked.exe"}},
     {"PE", "protector", "eXPressor", .route = {.script = "PE/protector_eXPressor_win.ds", .output_name = "unpacked.exe"}},
     {"PE", "protector", "Fish PE", .route = {.script = "PE/packer_Fish_PE_Packer_win.ds", .output_name = "unpacked.exe"}},
@@ -382,6 +386,7 @@ const xxdebugscript_die_route *xxdebugscript_die_lookup_result(
     if (equal(format, "Mach-O32") || equal(format, "Mach-O64")) format = "MACH";
     for (size_t i = 0; i < sizeof(connections) / sizeof(*connections); ++i) {
         const die_connection *entry = &connections[i];
+        if (pe64 && entry->pe32_only) continue;
         if (equal(entry->format, "PE64")) {
             if (!pe64) continue;
         } else if (!equal(format, entry->format)) continue;

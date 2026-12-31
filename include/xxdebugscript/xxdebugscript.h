@@ -197,6 +197,7 @@ XXDEBUGSCRIPT_API int xxdebug_script_set_poll(xxdebug_script *script, xxdebug_sc
 #define XXDEBUGSCRIPT_CAP_GET_VECTOR128 (UINT64_C(1) << 5)
 #define XXDEBUGSCRIPT_CAP_GET_SCALAR (UINT64_C(1) << 6)
 #define XXDEBUGSCRIPT_CAP_STATUS_STRING (UINT64_C(1) << 7)
+#define XXDEBUGSCRIPT_CAP_INSTRUCTION_LIMIT (UINT64_C(1) << 8)
 XXDEBUGSCRIPT_API uint64_t xxdebug_script_capabilities(const xxdebug_script *script);
 XXDEBUGSCRIPT_API const char *xxdebug_script_adapter_name(const xxdebug_script *script);
 XXDEBUGSCRIPT_API xxdebugscript_status xxdebug_script_require_capabilities(xxdebug_script *script, uint64_t required, const char **error);
@@ -208,8 +209,9 @@ XXDEBUGSCRIPT_API xxdebugscript_status xxdebug_script_require_capabilities(xxdeb
  * and status operations, plus mode-specific vector/scalar access as compiled;
  * xxdebug provides symbol_name, resolve_symbol, status_string and get_scalar,
  * with get_vector128 on SPU. The built-in xxdebug emulator also provides
- * written-page skip/reset operations; native xxdebug reports them absent.
- * Both xxdebug routes provide bounded polling with zero instruction counts.
+ * written-page skip/reset operations and a hard instruction limit; native
+ * xxdebug reports those operations absent. Direct xxemul provides the same
+ * hard instruction limit. Both xxdebug routes provide bounded polling with zero instruction counts.
  * Custom targets report their non-NULL ops. */
 
 /* Optional stopped-instruction decoder. Return the number of bytes and

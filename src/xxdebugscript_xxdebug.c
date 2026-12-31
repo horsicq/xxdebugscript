@@ -173,6 +173,10 @@ static xxdebugscript_status debugger_wait(void *context, xxdebugscript_event *ev
         case XXDEBUG_EVENT_EXCEPTION:
             event->kind = XXDEBUGSCRIPT_EVENT_EXCEPTION;
             event->text = xxdebug_exception_name(source.u.exception.code);
+            if (source.u.exception.code == XXDEBUG_EXC_OTHER) {
+                const char *detail = xxdebug_emulator_error((xxdebug *)context);
+                if (detail && *detail) event->text = detail;
+            }
             if (event->text) event->text_size = strlen(event->text);
             break;
         case XXDEBUG_EVENT_INPUT_REQUIRED: event->kind = XXDEBUGSCRIPT_EVENT_INPUT_REQUIRED; break;
@@ -695,6 +699,12 @@ static xxdebugscript_status debugger_set_poll(void *context, xxdebugscript_poll_
     return script_status(xxdebug_set_poll((xxdebug *)context, (xxdebug_poll_fn)poll, poll_context));
 }
 
+static xxdebugscript_status debugger_set_instruction_limit(void *context, uint64_t limit)
+{
+    if (!context) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    return script_status(xxdebug_set_instruction_limit((xxdebug *)context, limit));
+}
+
 static xxdebugscript_status debugger_set_written_skip(void *context, uint64_t start, uint64_t end)
 {
     if (!context) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
@@ -730,6 +740,7 @@ static const xxdebugscript_target_ops debugger_emul_ops = {
     DEBUGGER_OPS_FIELDS
     .set_execute_written_skip = debugger_set_written_skip,
     .reset_written_pages = debugger_reset_written_pages,
+    .set_instruction_limit = debugger_set_instruction_limit,
 #ifdef XXDEBUG_MODE_SPU
     .get_vector128 = debugger_get_vector128,
 #endif

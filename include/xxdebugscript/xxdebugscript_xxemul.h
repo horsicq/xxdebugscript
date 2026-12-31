@@ -5,6 +5,7 @@
 
 #include "xxdebugscript/xxdebugscript.h"
 #include <xxemul/xxemul.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,6 +18,9 @@ extern "C" {
  * traps; it clears these on destruction. Do not use the engine concurrently.
  * Guest exec successors are adapter-owned; a borrowed original stays valid. */
 XXDEBUGSCRIPT_API xxdebugscript_status xxdebugscript_target_from_xxemul(xxdebugscript_target *target, xxemul *emulator);
+/* Opt in before binding the direct target to a script. The caller owns the
+ * JSON Lines stream and keeps it open until the target is destroyed. */
+XXDEBUGSCRIPT_API xxdebugscript_status xxdebugscript_target_set_emul_telemetry(xxdebugscript_target *target, FILE *stream);
 XXDEBUGSCRIPT_API xxdebug_script *xxdebug_script_new_emul(xxemul *emulator, const char *target_path);
 /* Load the image on first launch, with a guest instruction budget. */
 XXDEBUGSCRIPT_API xxdebug_script *xxdebug_script_new_emul_limited(const char *target_path, uint64_t instruction_limit);

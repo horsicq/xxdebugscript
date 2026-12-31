@@ -4,6 +4,7 @@
  * data-access hooks, so no xxdebug object or guest INT3 patching is needed. */
 #include "xxdebugscript/xxdebugscript_xxemul.h"
 #include "xxdebugscript_pe_exports.h"
+#include "xxdebugscript_telemetry.h"
 #include <xxemul/xxemul_config.h>
 #include <xxemul/xxemul_legacy.h>
 #include <xxemul/xxemul_elf.h>
@@ -92,6 +93,7 @@ typedef struct emul_target {
     xxdebugscript_event pending;
     int has_pending;
     int trace_enabled;
+    xxds_telemetry *telemetry;
     char fault_text[96];
     char symbol[256];
 #if XXEMUL_ENABLE_ELF || XXEMUL_ENABLE_MSDOS
@@ -442,6 +444,7 @@ static int emul_x86_elf(const emul_target *target)
 
 static void install_hooks(emul_target *target)
 {
+    if (target->telemetry) xxemul_set_memory_metrics(target->emulator, &target->telemetry->memory);
     xxemul_set_output_callback(target->emulator, capture_output, target);
     xxemul_set_memory_hook(target->emulator, watch_memory, target);
     /* In x86 ELF, INT3 is a debugger stop, not the program's exit. */
@@ -461,6 +464,7 @@ static void clear_hooks(emul_target *target)
     if (target->emulator != NULL && target->hooks_installed) {
         xxemul_set_output_callback(target->emulator, NULL, NULL);
         xxemul_set_memory_hook(target->emulator, NULL, NULL);
+        if (target->telemetry) xxemul_set_memory_metrics(target->emulator, NULL);
         xxemul_set_debug_traps(target->emulator, 0);
     }
     target->hooks_installed = 0;
@@ -475,6 +479,7 @@ static void emul_destroy(void *context)
 #ifdef XXDEBUGSCRIPT_HAVE_CPM
     if (target->cpm) xxemul_cpm_destroy(target->cpm);
 #endif
+    free(target->telemetry);
     free(target->breakpoints);
     free(target->written_pages);
     free(target->output);
@@ -660,12 +665,15 @@ static int emul_loop_watchdog(emul_target *target, uint64_t address, xxdebugscri
     uint64_t page = address & ~UINT64_C(0xfff);
     uint64_t limit = emul_loop_limit();
     if (page != target->loop_page) {
+        if (target->telemetry && target->loop_steps > target->telemetry->loop_peak)
+            target->telemetry->loop_peak = target->loop_steps;
         target->loop_page = page;
         target->loop_steps = 0;
         return 0;
     }
     if (limit == 0u) return 0;
     if (++target->loop_steps < limit) return 0;
+    if (target->telemetry) target->telemetry->watchdog_tripped = 1;
     target->loop_steps = 0;
     event->kind = XXDEBUGSCRIPT_EVENT_EXCEPTION;
     event->address = address;
@@ -673,7 +681,7 @@ static int emul_loop_watchdog(emul_target *target, uint64_t address, xxdebugscri
     return 1;
 }
 
-static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *event)
+static xxdebugscript_status emul_next_event(void *context, xxdebugscript_event *event)
 {
     emul_target *target = (emul_target *)context;
     if (event == NULL) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
@@ -736,6 +744,8 @@ static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *
                     event->kind = XXDEBUGSCRIPT_EVENT_BREAKPOINT;
                     event->address = address;
                     event->breakpoint_id = bp->id;
+                    if (target->telemetry && bp->type == XXDEBUGSCRIPT_BP_HW_EXECUTE)
+                        ++target->telemetry->hardware_breakpoints;
                     target->skip_breakpoint = 1;
                     target->skip_address = address;
                     if (!pending_export && address == target->image_entry) target->break_on_entry = 0;
@@ -787,6 +797,10 @@ static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *
 #if XXEMUL_ENABLE_WINDOWS
             if (target->trace_enabled && status == XXEMUL_STATUS_OK) xxemul_windows_trace_record(target->emulator);
 #endif
+            if (target->telemetry && (++target->telemetry->instructions & UINT64_C(0xfffff)) == 0) {
+                target->telemetry->loop_steps = target->loop_steps;
+                xxds_report_progress(target->telemetry);
+            }
             event->address = current_address(target);
             if (target->output_failed) return XXDEBUGSCRIPT_E_OUT_OF_MEMORY;
             if (status == XXEMUL_STATUS_OK || status == XXEMUL_STATUS_BREAKPOINT) {
@@ -867,6 +881,20 @@ static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *
         }
     target->phase = event->kind == XXDEBUGSCRIPT_EVENT_EXITED ? EMUL_DONE : EMUL_READY;
     return XXDEBUGSCRIPT_OK;
+}
+
+static xxdebugscript_status emul_wait_event(void *context, xxdebugscript_event *event)
+{
+    emul_target *target = context;
+    xxds_telemetry *t = target->telemetry;
+    if (t) t->loop_limit = emul_loop_limit();
+    xxdebugscript_status status = emul_next_event(context, event);
+    if (t) {
+        t->loop_steps = t->watchdog_tripped ? t->loop_limit : target->loop_steps;
+        if (t->loop_steps > t->loop_peak) t->loop_peak = t->loop_steps;
+        if (status == XXDEBUGSCRIPT_OK && event->kind == XXDEBUGSCRIPT_EVENT_WATCHPOINT) ++t->watchpoints;
+    }
+    return status;
 }
 
 static xxdebugscript_status emul_read(void *context, uint64_t address, void *buffer, size_t size, size_t *done)
@@ -1392,6 +1420,16 @@ static xxdebugscript_status emul_get_scalar(void *context, char bank, unsigned i
 }
 #endif
 
+static xxdebugscript_status emul_set_instruction_limit(void *context, uint64_t limit)
+{
+    emul_target *target = (emul_target *)context;
+    if (target == NULL) return XXDEBUGSCRIPT_E_STATE;
+    if (target->phase != EMUL_IDLE) return XXDEBUGSCRIPT_E_STATE;
+    target->instruction_limit = limit;
+    target->instruction_count = 0u;
+    return XXDEBUGSCRIPT_OK;
+}
+
 static const xxdebugscript_target_ops emul_ops = {XXDEBUGSCRIPT_TARGET_ABI,
                                                   emul_destroy,
                                                   emul_launch,
@@ -1422,6 +1460,7 @@ static const xxdebugscript_target_ops emul_ops = {XXDEBUGSCRIPT_TARGET_ABI,
 #else
     NULL
 #endif
+    , NULL, NULL, emul_set_instruction_limit
 };
 
 xxdebugscript_status xxdebugscript_target_from_xxemul(xxdebugscript_target *target, xxemul *emulator)
@@ -1436,6 +1475,23 @@ xxdebugscript_status xxdebugscript_target_from_xxemul(xxdebugscript_target *targ
     target->ops = &emul_ops;
     target->context = context;
     target->adapter_name = "direct xxemul";
+    return XXDEBUGSCRIPT_OK;
+}
+
+xxds_telemetry *xxds_emul_telemetry(const xxdebugscript_target *target)
+{
+    if (!target || target->ops != &emul_ops || !target->context) return NULL;
+    return ((emul_target *)target->context)->telemetry;
+}
+
+xxdebugscript_status xxdebugscript_target_set_emul_telemetry(xxdebugscript_target *target, FILE *stream)
+{
+    if (!target || target->ops != &emul_ops || !target->context || !stream) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
+    emul_target *context = target->context;
+    if (context->phase != EMUL_IDLE || context->telemetry) return XXDEBUGSCRIPT_E_STATE;
+    context->telemetry = calloc(1, sizeof(*context->telemetry));
+    if (!context->telemetry) return XXDEBUGSCRIPT_E_OUT_OF_MEMORY;
+    context->telemetry->stream = stream;
     return XXDEBUGSCRIPT_OK;
 }
 

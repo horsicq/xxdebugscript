@@ -1,363 +1,334 @@
 // Author: hors <horsicq@gmail.com>
-/* VMProtect 3.x PE32/PE32+ outer-unpacker, without devirtualization.
+/* Fail-closed VMProtect outer-unpack route. This is not a devirtualizer.
  *
- * Packed images: VMProtect leaves the original sections with
- * SizeOfRawData == 0 and restores them into memory at run time. The unpacker
- * watches every such section:
+ * There is no automatic OEP detection and no post-mortem dump. A caller must
+ * supply an independently established transfer RVA and its expected bytes,
+ * record the exact protector version/options and unpacked behavioral reference,
+ * and classify every non-stub executable section as native or virtualized.
+ * Native sections must be virtual-only in the input and observed written before
+ * the transfer. Virtualized sections are copied unchanged and reported as VM.
  *
- *   1. a 4-byte write watch on the section start tells us the section was
- *      actually restored by the unpacker (protectors also own raw-0 sections,
- *      e.g. their payload area, which are never written),
- *   2. a hardware execution breakpoint with a *range length* covering the
- *      whole section fires at the first instruction executed inside it.
- *
- * The first instruction executed in a section that was observed written is the
- * unpacked entry point. The live image is then dumped and rebuilt as a PE:
- * sections come from the live image, IAT slots are mapped back to
- * module!export through the debugger symbol resolver, and AddressOfEntryPoint
- * is set to the detected entry. Virtualized code is copied verbatim; this is
- * an unpacker, not a devirtualizer.
- *
- * VMProtect 3.7-3.12 Ultra virtualization-only images keep every original
- * section on disk and add one random-named 0x68000020 section (plus optional
- * .fptable). They have no packed section to restore; for that validated
- * layout the script rebuilds the live image at its entry point instead, again
- * preserving the VM code as-is.
- *
- * Options:
- *   OUTFILE               output file (default unpacked.exe)
- *   OEP_RVA               skip detection and break at this verified OEP RVA
- *   CODE_SECTION          only consider this section name (empty = all raw-0
- *                         sections that are executable or restored)
- *   REQUIRE_WRITE         only accept an entry in a section observed written
- *                         (default true; false = first execution anywhere)
- *   ADD_RELOCS            keep the live base-relocation blob (default true)
- *   RESTORE_SECTION_TABLE copy the on-disk section table when the live one is
- *                         erased (default false)
- *   ADD_OVERLAY           append the input overlay (default false)
+ * This manual evidence profile is not a validated automatic VMProtect profile.
+ * See docs/vmprotect-research.md for the support matrix and runtime-evidence
+ * requirements. dumpAndRebuildAsPE performs the final import/exception/PE
+ * validation; Dumper.save publishes atomically, so failures leave no partial
+ * output. Fresh-load behavior must still be checked independently.
  */
 var OUTFILE = "unpacked.exe";
-var saved = false;
 var imageBase = 0;
-var candidates = [];
-var bpIds = [];
-var watchIds = [];
-var hits = 0;
-var packedEntryRva = 0;
-var firstRestored = null;
+var imageSize = 0;
+var machine = 0;
+var pointerSize = 0;
+var oepRva = 0;
+var oepVa = 0;
+var expectedEntry = [];
+var sections = [];
+var nativeSections = [];
+var virtualizedSections = [];
+var saved = false;
 
 function getScriptInfo() {
-    return { name: "VMProtect (Windows PE32/PE32+, outer unpack)", version: "1.4.0" };
+    return { name: "VMProtect bounded outer unpack (manual evidence profile)", version: "2.0.0" };
 }
 function getDescription() {
-    return "Watches VMProtect's raw-0 (restored) sections, stops at the first execution inside a section the unpacker wrote, and dumps a rebuilt PE without devirtualization; also rebuilds validated 3.7-3.12 Ultra virtualization-only images at entry.";
+    return "Validated-transfer PE32/PE32+ outer dump with hard execution/import bounds; native and preserved virtualized sections are reported separately. No automatic profile is enabled.";
 }
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe";OEP_RVA=0;CODE_SECTION="";SECTION_NAMES="CODE,.text,DATA,.data,BSS,.bss,.idata,.rdata,.rsrc,.tls,.reloc,.edata,.pdata,.xdata";REQUIRE_WRITE=true;POST_MORTEM=false;ADD_RELOCS=true;RESTORE_SECTION_TABLE=false;ADD_OVERLAY=false;';
+    return 'PROFILE="";VMPROTECT_VERSION="";PROTECTION_OPTIONS="";REFERENCE="";OUTFILE="unpacked.exe";OEP_RVA=0;OEP_BYTES="";NATIVE_SECTIONS="";VIRTUALIZED_SECTIONS="";ALLOW_VIRTUALIZED=false;MAX_INSTRUCTIONS=200000000;MAX_WATCHES=16;MAX_IMPORTS=16384;REQUIRE_CAPABILITIES="instruction_limit,symbol_name";ADD_RELOCS=true;ADD_OVERLAY=false;';
 }
-
 function need(condition, message) {
     if (!condition) throw "VMProtect: " + message;
 }
 function rd16(buffer, offset) { return buffer.read(offset, 2) & 0xffff; }
 function rd32(buffer, offset) { return buffer.read(offset, 4) >>> 0; }
-function name4(buffer, offset) {
-    var n = "";
-    var i = 0;
-    for (; i < 8; ++i) {
+function name8(buffer, offset) {
+    var result = "";
+    for (var i = 0; i < 8; ++i) {
         var c = buffer.read(offset + i, 1) & 0xff;
         if (!c) break;
-        n += String.fromCharCode(c);
+        result += String.fromCharCode(c);
     }
-    return n;
+    return result;
 }
-function isVmpSection(name) {
-    return name.indexOf(".vmp") === 0 || name.indexOf("vmp") === 0;
+function textOption(name, maximum) {
+    var value = DEBUGGER.getOption(name);
+    need(typeof value == "string" && value.length > 0 && value.length <= maximum, name + " must be a non-empty string of at most " + maximum + " bytes");
+    for (var i = 0; i < value.length; ++i) {
+        var c = value.charCodeAt(i);
+        need(c >= 0x20 && c != 0x7f, name + " contains a control character");
+    }
+    return value;
 }
-
-/* Section table of the input file. VMProtect zeroes SizeOfRawData of every
- * section it later restores, which is what the unpacker keys on. */
+function integerOption(name, minimum, maximum) {
+    var value = DEBUGGER.getOption(name);
+    need(typeof value == "number" && isFinite(value) && value >= minimum && value <= maximum && value % 1 == 0,
+         name + " must be an integer in [" + minimum + "," + maximum + "]");
+    return value;
+}
+function booleanOption(name) {
+    need(typeof DEBUGGER.getOption(name) == "boolean", name + " must be boolean");
+    return DEBUGGER.getOption(name);
+}
+function stringList(name) {
+    var value = DEBUGGER.getOption(name);
+    need(typeof value == "string", name + " must be a comma-separated string");
+    if (value === "") return [];
+    var parts = value.split(",");
+    var result = [];
+    for (var i = 0; i < parts.length; ++i) {
+        need(parts[i].length > 0 && parts[i].length <= 8 && result.indexOf(parts[i]) < 0, name + " has an empty, long or duplicate section name");
+        result.push(parts[i]);
+    }
+    return result;
+}
+function contains(list, value) { return list.indexOf(value) >= 0; }
+function sectionNamed(name) {
+    for (var i = 0; i < sections.length; ++i) if (sections[i].name === name) return sections[i];
+    return null;
+}
+function isVmpSection(name) { return name.indexOf(".vmp") === 0 || name.indexOf("vmp") === 0; }
 function collectSections(file) {
-    var e_lfanew = rd32(file, 0x3c);
-    var nsect = rd16(file, e_lfanew + 6);
-    var optSize = rd16(file, e_lfanew + 20);
-    var table = e_lfanew + 24 + optSize;
-    need(nsect > 0 && nsect <= 96, "invalid section count");
-    var list = [];
-    var i = 0;
-    while (i < nsect) {
+    var nt = rd32(file, 0x3c);
+    need(nt >= 0x40 && nt < 0x100000 && rd32(file, nt) === 0x4550, "invalid PE header");
+    var count = rd16(file, nt + 6);
+    var optSize = rd16(file, nt + 20);
+    var table = nt + 24 + optSize;
+    need(count > 0 && count <= 96 && optSize >= 0x60, "invalid section table");
+    imageSize = rd32(file, nt + 24 + 56);
+    need(imageSize > 0 && imageSize <= 0x80000000, "invalid SizeOfImage");
+    var result = [];
+    for (var i = 0; i < count; ++i) {
         var row = table + i * 40;
-        var name = name4(file, row);
         var vsize = rd32(file, row + 8);
         var va = rd32(file, row + 12);
         var rawSize = rd32(file, row + 16);
-        var chars = rd32(file, row + 36);
-        list.push({
-            name: name,
-            va: va,
-            vsize: vsize,
-            rawSize: rawSize,
-            chars: chars,
-            executable: (chars & 0x20) !== 0,
-            vmp: isVmpSection(name),
-            restored: false
-        });
-        i++;
+        var span = vsize > rawSize ? vsize : rawSize;
+        var name = name8(file, row);
+        need(name.length > 0, "section has an empty name");
+        for (var j = 0; j < result.length; ++j) need(result[j].name !== name, "duplicate section name " + name);
+        need(!span || (va < imageSize && span <= imageSize - va), "section lies outside SizeOfImage");
+        result.push({ name: name, va: va, vsize: vsize, rawSize: rawSize,
+                      chars: rd32(file, row + 36), executable: (rd32(file, row + 36) & 0x20000000) !== 0,
+                      restored: false, watch: 0 });
     }
-    return list;
+    return result;
 }
-
-function isVmpAllowedSectionName(name) {
-    return name === ".text" || name === ".rdata" || name === ".data" ||
-           name === ".pdata" || name === ".rsrc" || name === ".reloc" ||
-           name === ".fptable";
+function hexDigit(c) {
+    var value = c.charCodeAt(0);
+    if (value >= 0x30 && value <= 0x39) return value - 0x30;
+    if (value >= 0x41 && value <= 0x46) return value - 0x41 + 10;
+    if (value >= 0x61 && value <= 0x66) return value - 0x61 + 10;
+    return -1;
 }
+function parseExpectedBytes(text) {
+    var cleaned = "";
+    for (var i = 0; i < text.length; ++i) {
+        var c = text.charAt(i);
+        if (c !== " " && c !== "\t" && c !== ":" && c !== "-") cleaned += c;
+    }
+    need(cleaned.length >= 2 && cleaned.length <= 64 && cleaned.length % 2 === 0, "OEP_BYTES must contain 1..32 bytes");
+    var result = [];
+    for (i = 0; i < cleaned.length; i += 2) {
+        var high = hexDigit(cleaned.charAt(i));
+        var low = hexDigit(cleaned.charAt(i + 1));
+        need(high >= 0 && low >= 0, "OEP_BYTES contains a non-hexadecimal byte");
+        result.push(high * 16 + low);
+    }
+    return result;
+}
+function classifySections(entryRva) {
+    var nativeNames = stringList("NATIVE_SECTIONS");
+    var virtualNames = stringList("VIRTUALIZED_SECTIONS");
+    need(nativeNames.length > 0, "NATIVE_SECTIONS must identify restored native sections");
+    need(nativeNames.length <= integerOption("MAX_WATCHES", 1, 64), "native section watch budget exceeded");
+    booleanOption("ALLOW_VIRTUALIZED");
+    need(virtualNames.length === 0 || DEBUGGER.getOption("ALLOW_VIRTUALIZED"), "virtualized sections require explicit ALLOW_VIRTUALIZED=true");
 
-/* VMProtect 3.7-3.12 Ultra virtualization-only layout (no packed sections):
- * x64, 7-8 sections, original first four metadata sections, .rsrc and .reloc,
- * entry in .text, and exactly one 0x68000020 random 4-char section name. */
-function isVirtualizationOnlyLayout(sections, machine, entryRva) {
-    if (machine !== 0x8664 || sections.length < 7 || sections.length > 8) return false;
-    if (sections[0].name !== ".text" || sections[1].name !== ".rdata" ||
-        sections[2].name !== ".data" || sections[3].name !== ".pdata") return false;
-    var hasRsrc = false, hasReloc = false, entrySection = null;
-    var randomCount = 0, randomName = "";
-    var i = 0;
-    for (; i < sections.length; ++i) {
+    var entrySection = null;
+    for (var i = 0; i < sections.length; ++i) {
         var s = sections[i];
-        if (s.name === ".rsrc") hasRsrc = true;
-        if (s.name === ".reloc") hasReloc = true;
         var span = s.vsize > s.rawSize ? s.vsize : s.rawSize;
-        if (entryRva >= s.va && entryRva < s.va + span) entrySection = s;
-        if ((s.chars >>> 0) === 0x68000020) {
-            randomCount++;
-            randomName = s.name;
-        } else if (!isVmpAllowedSectionName(s.name)) {
-            return false;
+        if (entryRva >= s.va && entryRva - s.va < span) entrySection = s;
+    }
+    need(entrySection !== null, "packed entry is outside every section");
+    need(!contains(nativeNames, entrySection.name) && !contains(virtualNames, entrySection.name), "the protector entry section cannot be an application section");
+
+    nativeSections = [];
+    for (i = 0; i < nativeNames.length; ++i) {
+        s = sectionNamed(nativeNames[i]);
+        need(s !== null && s.vsize > 0 && s.rawSize === 0, "native section " + nativeNames[i] + " must be virtual-only in the input");
+        need(s !== entrySection && !isVmpSection(s.name), "native section " + nativeNames[i] + " is protector-owned");
+        nativeSections.push(s);
+    }
+    virtualizedSections = [];
+    for (i = 0; i < virtualNames.length; ++i) {
+        s = sectionNamed(virtualNames[i]);
+        need(s !== null && s !== entrySection && s.executable && !contains(nativeNames, virtualNames[i]), "invalid virtualized section " + virtualNames[i]);
+        virtualizedSections.push(s);
+    }
+    /* Mixed native/virtualized contents in one section are deliberately not a
+     * supported profile: section-level evidence cannot separate those bytes. */
+    for (i = 0; i < sections.length; ++i) {
+        s = sections[i];
+        if (!s.executable || s === entrySection || isVmpSection(s.name)) continue;
+        need(contains(nativeNames, s.name) || contains(virtualNames, s.name),
+             "unclassified executable section " + s.name + "; mixed or unknown code is rejected");
+    }
+    var oepSection = null;
+    for (i = 0; i < nativeSections.length; ++i) {
+        s = nativeSections[i];
+        if (oepRva >= s.va && oepRva - s.va < s.vsize) oepSection = s;
+    }
+    need(oepSection !== null && oepSection.executable, "OEP_RVA must lie in a restored executable native section");
+}
+function rvaInSection(rva, size) {
+    if (rva >= imageSize || size > imageSize - rva) return false;
+    for (var i = 0; i < sections.length; ++i) {
+        var span = sections[i].vsize > sections[i].rawSize ? sections[i].vsize : sections[i].rawSize;
+        if (rva >= sections[i].va && rva - sections[i].va < span && size <= span - (rva - sections[i].va)) return true;
+    }
+    return false;
+}
+function validateExpectedEntry() {
+    need(DEBUGGER.ip() === oepVa, "transfer breakpoint fired at an unexpected address");
+    for (var i = 0; i < nativeSections.length; ++i)
+        need(nativeSections[i].restored, "native section " + nativeSections[i].name + " was not observed restored before the transfer");
+    for (i = 0; i < expectedEntry.length; ++i)
+        need(DEBUGGER.readU8(oepVa + i) === expectedEntry[i], "OEP bytes do not match the independent transfer evidence");
+}
+function readAsciiRva(rva, maximum) {
+    need(rvaInSection(rva, 1), "import name lies outside the image sections");
+    var result = "";
+    for (var i = 0; i < maximum; ++i) {
+        need(rvaInSection(rva + i, 1), "import name lies outside the image sections");
+        var c = DEBUGGER.readU8(imageBase + rva + i);
+        if (c === 0) return result.length > 0 ? result : null;
+        need(c >= 0x20 && c <= 0x7e, "import module name is not printable ASCII");
+        result += String.fromCharCode(c);
+    }
+    return null;
+}
+function validateExceptionDirectory(directory) {
+    var rva = DEBUGGER.readU32(directory + 24);
+    var size = DEBUGGER.readU32(directory + 28);
+    need((rva === 0) === (size === 0), "incomplete exception directory");
+    if (rva !== 0) {
+        need(rvaInSection(rva, size), "exception directory lies outside the image sections");
+        if (machine === 0x8664) need(size % 12 === 0, "AMD64 runtime-function table is truncated");
+    }
+    if (machine === 0x8664 && sectionNamed(".pdata") !== null) need(rva !== 0 && size !== 0, "AMD64 .pdata exists without a complete exception directory");
+}
+function validateImports() {
+    var nt = DEBUGGER.readU32(imageBase + 0x3c);
+    need(nt >= 0x40 && nt < 0x1000 && DEBUGGER.readU32(imageBase + nt) === 0x4550, "restored PE header is invalid");
+    var opt = nt + 24;
+    var magic = DEBUGGER.readU16(imageBase + opt);
+    need((machine === 0x14c && magic === 0x10b && pointerSize === 4) ||
+         (machine === 0x8664 && magic === 0x20b && pointerSize === 8), "restored PE architecture changed");
+    var directory = imageBase + opt + (pointerSize === 8 ? 112 : 96);
+    validateExceptionDirectory(directory);
+    need(DEBUGGER.readU32(directory + 104) === 0 && DEBUGGER.readU32(directory + 108) === 0,
+         "delay imports are outside this manual profile");
+
+    var importRva = DEBUGGER.readU32(directory + 8);
+    var importSize = DEBUGGER.readU32(directory + 12);
+    need(importRva !== 0 && importSize >= 20 && rvaInSection(importRva, importSize), "import directory is absent or incomplete");
+    var maximum = integerOption("MAX_IMPORTS", 1, 1000000);
+    var total = 0;
+    var terminated = false;
+    for (var descriptor = 0; descriptor < 4096; ++descriptor) {
+        var offset = descriptor * 20;
+        need(offset + 20 <= importSize, "import descriptor table has no terminator");
+        var at = imageBase + importRva + offset;
+        var original = DEBUGGER.readU32(at);
+        var nameRva = DEBUGGER.readU32(at + 12);
+        var first = DEBUGGER.readU32(at + 16);
+        if (original === 0 && nameRva === 0 && first === 0) { terminated = true; break; }
+        need(nameRva !== 0 && first !== 0, "import descriptor has an incomplete name or IAT");
+        need(readAsciiRva(nameRva, 260) !== null, "import module name is unterminated");
+        need(rvaInSection(first, pointerSize), "IAT lies outside the image sections");
+        for (var slot = 0; slot < maximum; ++slot) {
+            need(rvaInSection(first + slot * pointerSize, pointerSize), "IAT lies outside the image sections");
+            var address = imageBase + first + slot * pointerSize;
+            var value = pointerSize === 8 ? DEBUGGER.readU64Hex(address) : DEBUGGER.readU32(address);
+            need(value !== null, "cannot read an import slot");
+            if ((pointerSize === 8 && value === "0x0000000000000000") || (pointerSize === 4 && value === 0)) break;
+            need(++total <= maximum, "aggregate import budget exceeded");
+            var symbol = DEBUGGER.symbolName(value, true);
+            need(typeof symbol == "string" && symbol.indexOf("!") > 0,
+                 "unresolved IAT slot " + total + " in " + readAsciiRva(nameRva, 260));
+            need(slot + 1 < maximum, "import thunk has no terminator within the budget");
         }
     }
-    return hasRsrc && hasReloc && entrySection !== null &&
-           entrySection.name === ".text" && randomCount === 1 &&
-           randomName.length === 4 && randomName.charAt(0) === ".";
+    need(terminated && total > 0, "import directory is empty or unterminated");
+    return total;
 }
-
-function init() {
-    need(PE.isPE(), "expected a Windows PE image");
-    var machine = PE.getMachine();
-    need(machine === 0x14c || machine === 0x8664, "expected x86 PE32 or AMD64 PE32+ (machine 0x14c/0x8664)");
-    var file = Binary.slice(0, Binary.size());
-    need(file !== null, "cannot read the input binary");
-    var sections = collectSections(file);
-    packedEntryRva = rd32(file, rd32(file, 0x3c) + 24 + 16);
-
-    var hasVmp = false;
-    var entryRva = 0;
-    var entryInRestored = false;
-    var executableRestored = 0;
-    var i = 0;
-    while (i < sections.length) {
-        if (sections[i].vmp) hasVmp = true;
-        i++;
-    }
-    {
-        var e_lfanew = rd32(file, 0x3c);
-        entryRva = rd32(file, e_lfanew + 24 + 16);
-    }
-
-    var wanted = DEBUGGER.getOption("CODE_SECTION");
-    need(typeof wanted == "string", "CODE_SECTION must be a string");
-    candidates = [];
-    i = 0;
-    while (i < sections.length) {
-        var s = sections[i];
-        if (!s.vmp && s.rawSize === 0 && s.vsize !== 0 && (wanted === "" || s.name === wanted)) candidates.push(s);
-        i++;
-    }
-
-    i = 0;
-    while (i < candidates.length) {
-        if (candidates[i].executable) ++executableRestored;
-        if (entryRva >= candidates[i].va && entryRva - candidates[i].va < candidates[i].vsize) entryInRestored = true;
-        i++;
-    }
-
-    if (executableRestored === 0 && !hasVmp) {
-        /* VMProtect 3.7-3.12 Ultra builds with packing disabled keep the
-         * original sections on disk (ordinary .data may still be raw-0) and
-         * only add the virtualizer section. Rebuild only the validated
-         * virtualization-only layout. */
-        need(isVirtualizationOnlyLayout(sections, machine, entryRva),
-            "no packed (virtual-only executable) section and not a validated VMProtect 3.X Ultra virtualization-only layout");
-        OUTFILE = DEBUGGER.getOption("OUTFILE");
-        need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
-        need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
-        need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
-        DEBUGGER.onExit(function () {
-            if (saved) return;
-            throw "VMProtect: target exited before its entry point was reached";
-        });
-        DEBUGGER.create(function () {
-            function onEntry() {
-                imageBase = DEBUGGER.imageBase();
-                dumpAndSave(DEBUGGER.ip(), "virtualization-only normalized image; VM code preserved");
-            }
-            if (!(packedEntryRva > 0 &&
-                  DEBUGGER.setHardwareBreakpoint(DEBUGGER.imageBase() + packedEntryRva, onEntry, 1)))
-                DEBUGGER.setEntryPointBreakpoint(onEntry);
-        });
-        return;
-    }
-    need(candidates.length <= 16, "too many virtual-only sections to watch");
-    /* VMProtect 3.6 may randomize its own section names (.7=j/.3lG), so the
-     * .vmp* names are only a hint. The structural signature is: a packed entry
-     * outside the virtual-only sections plus at least one virtual-only
-     * executable section that the protector restores at run time. */
-    need(!entryInRestored, "the file entry already lies in a virtual-only section");
-    need(executableRestored > 0 || hasVmp, "expected a virtual-only executable section restored by VMProtect");
-
-    OUTFILE = DEBUGGER.getOption("OUTFILE");
-    need(typeof OUTFILE == "string" && OUTFILE.length > 0, "OUTFILE must be a non-empty string");
-    need(typeof DEBUGGER.getOption("REQUIRE_WRITE") == "boolean", "REQUIRE_WRITE must be boolean");
-    need(typeof DEBUGGER.getOption("ADD_RELOCS") == "boolean", "ADD_RELOCS must be boolean");
-    need(typeof DEBUGGER.getOption("RESTORE_SECTION_TABLE") == "boolean", "RESTORE_SECTION_TABLE must be boolean");
-    need(typeof DEBUGGER.getOption("ADD_OVERLAY") == "boolean", "ADD_OVERLAY must be boolean");
-    need(typeof DEBUGGER.getOption("POST_MORTEM") == "boolean", "POST_MORTEM must be boolean");
-
-    DEBUGGER.onExit(function () {
-        if (saved) return;
-        if (DEBUGGER.getOption("POST_MORTEM") && firstRestored !== null && entryBytesSane(imageBase + firstRestored.va)) {
-            var dump = null;
-            try { dump = DEBUGGER.dumpAndRebuildAsPE(imageBase + firstRestored.va); } catch (e) { dump = null; }
-            need(dump !== null, "dumpAndRebuildAsPE returned null");
-            need(dump.save(OUTFILE), "cannot write " + OUTFILE);
-            saved = true;
-            DEBUGGER.log("VMProtect: wrote " + OUTFILE + " (post-mortem, restored section " + firstRestored.name + ")");
-            return;
-        }
-        throw "VMProtect: target exited before the unpacked entry point was reached";
-    });
-    DEBUGGER.create(function () {
-        function onEntryPoint() {
-            need(DEBUGGER.pointerSize() === 4 || DEBUGGER.pointerSize() === 8, "expected a 32/64-bit x86 execution environment");
-            imageBase = DEBUGGER.imageBase();
-            var wantedOep = DEBUGGER.getOption("OEP_RVA");
-            if (typeof wantedOep == "number" && wantedOep > 0) {
-                var oepVa = imageBase + wantedOep;
-                DEBUGGER.log("VMProtect: image=" + hex(imageBase) + ", using supplied OEP " + hex(oepVa));
-                DEBUGGER.setHardwareBreakpoint(oepVa, function () {
-                    dumpAndSave(oepVa, "supplied OEP_RVA");
-                }, 1);
-                return;
-            }
-            var names = "," + DEBUGGER.getOption("SECTION_NAMES") + ",";
-            var watched = [];
-            var k = 0;
-            for (; k < candidates.length; ++k) {
-                /* Protector-owned raw-0 areas are executed during unpacking and
-                 * must not be mistaken for the restored application entry. The
-                 * original sections keep their standard PE names. */
-                if (names === ",," || names.indexOf("," + candidates[k].name + ",") >= 0) watched.push(k);
-            }
-            if (watched.length === 0) {
-                k = 0;
-                for (; k < candidates.length; ++k) watched.push(k);
-            }
-            k = 0;
-            for (; k < watched.length; ++k) armSection(watched[k]);
-            DEBUGGER.log("VMProtect: image=" + hex(imageBase) + ", entry=" + hex(DEBUGGER.ip()) +
-                ", watching " + watched.length + "/" + candidates.length + " virtual-only section(s) for the restored entry");
-        }
-        if (!(packedEntryRva > 0 && DEBUGGER.setHardwareBreakpoint(DEBUGGER.imageBase() + packedEntryRva, onEntryPoint, 1)))
-            DEBUGGER.setEntryPointBreakpoint(onEntryPoint);
-    });
-}
-
-function armSection(index) {
-    armWrite(index);
-    armExec(index);
-}
-
-function armWrite(index) {
-    var start = imageBase + candidates[index].va;
-    /* The write watch marks the section restored. VMProtect decompresses from
-     * the section start, so the first bytes are written before any execution.
-     * Index-based closures keep one interpreter instance per section. */
-    watchIds[index] = DEBUGGER.setWriteWatch(start, 4, function () {
-        DEBUGGER.removeBreakpoint(watchIds[index]);
-        if (!candidates[index].restored) {
-            candidates[index].restored = true;
-            if (firstRestored === null) firstRestored = candidates[index];
-            DEBUGGER.log("VMProtect: section " + candidates[index].name + " restored (write at " + hex(start) + ")");
-            /* Protectors may execute a stub inside the section before they
-             * restore it; that hit was ignored, so put the entry watch back. */
-            if (candidates[index].needsArm) {
-                candidates[index].needsArm = false;
-                armExec(index);
-            }
+function armRestoreWatch(section) {
+    section.watch = DEBUGGER.setWriteWatch(imageBase + section.va, 1, function () {
+        DEBUGGER.removeBreakpoint(section.watch);
+        section.watch = 0;
+        if (!section.restored) {
+            section.restored = true;
+            DEBUGGER.log("VMProtect: native region write observed in " + section.name + " [" + hex(section.va) + "," + hex(section.va + section.vsize) + ")");
         }
     }, 0);
+    need(section.watch, "cannot arm restored-region watch for " + section.name);
 }
+function onProtectorEntry() {
+    need(DEBUGGER.imageBase() === imageBase && DEBUGGER.pointerSize() === pointerSize, "execution architecture or base changed before the transfer");
+    for (var i = 0; i < nativeSections.length; ++i) armRestoreWatch(nativeSections[i]);
+    need(DEBUGGER.setHardwareBreakpoint(oepVa, onTransfer, 1), "cannot arm the independently supplied transfer address");
+    DEBUGGER.log("VMProtect: bounded transfer watch at " + hex(oepVa) + "; no OEP inference is enabled");
+}
+function onTransfer() {
+    validateExpectedEntry();
+    var imports = validateImports();
+    DEBUGGER.log("VMProtect: transfer bytes and " + imports + " import slots validated");
+    for (var i = 0; i < nativeSections.length; ++i)
+        DEBUGGER.log("VMProtect: recovered native section " + nativeSections[i].name + " (outer-unpacked; semantics not inferred beyond native status)");
+    for (i = 0; i < virtualizedSections.length; ++i)
+        DEBUGGER.log("VMProtect: preserved virtualized section " + virtualizedSections[i].name + " (VM code unchanged; not devirtualized)");
 
-function armExec(index) {
-    var section = candidates[index];
-    var start = imageBase + section.va;
-    var span = section.vsize > section.rawSize ? section.vsize : section.rawSize;
-    bpIds[index] = DEBUGGER.setHardwareBreakpoint(start, function () {
-        onExecute(index);
-    }, 0, span);
-}
-
-function onExecute(index) {
-    var section = candidates[index];
-    var ip = DEBUGGER.ip();
-    /* A range breakpoint fires for every instruction in the range, so always
-     * retire this section's breakpoint before deciding what the hit means. */
-    DEBUGGER.removeBreakpoint(bpIds[index]);
-    var requireWrite = DEBUGGER.getOption("REQUIRE_WRITE");
-    if (requireWrite && !section.restored) {
-        /* Protector-owned raw-0 area or an early stub: not the app entry yet.
-         * Re-arm once the unpacker writes the section (see armWrite). */
-        section.needsArm = true;
-        if (hits < 8) DEBUGGER.log("VMProtect: ignoring execution in unrestored section " + section.name + " at " + hex(ip) + " (re-arm on restore)");
-        ++hits;
-        return;
-    }
-    ++hits;
-    DEBUGGER.log("VMProtect: first execution in restored section " + section.name + " at " + hex(ip) +
-        " (write observed=" + section.restored + ")");
-    dumpAndSave(ip, "first execution in restored section " + section.name);
-}
-
-function imageBaseBelow(address) {
-    var base = address & ~0xffff;
-    var k = 0;
-    for (; k < 256 && base > 0x10000; ++k, base -= 0x10000) {
-        if (DEBUGGER.readU16(base) !== 0x5a4d) continue;
-        var nt = DEBUGGER.readU32(base + 0x3c);
-        if (nt > 0 && nt < 0x1000 && DEBUGGER.readU32(base + nt) === 0x4550) return base;
-    }
-    return 0;
-}
-function entryBytesSane(address) {
-    var nz = 0, i = 0;
-    for (; i < 8; ++i) if (DEBUGGER.readU8(address + i) !== 0) nz++;
-    return nz >= 4;
-}
-
-function dumpAndSave(oepVa, source) {
-    var dump = null;
-    try { dump = DEBUGGER.dumpAndRebuildAsPE(oepVa); } catch (e) { dump = null; }
-    if (dump === null) {
-        var relocated = imageBaseBelow(oepVa);
-        if (relocated && relocated !== imageBase) {
-            DEBUGGER.log("VMProtect: image runs at relocated base " + hex(relocated) + ", dumping there");
-            dump = DEBUGGER.dumpAndRebuildAsPE(oepVa, relocated);
-        }
-    }
-    need(dump !== null, "dumpAndRebuildAsPE returned null");
-    need(dump.save(OUTFILE), "cannot write " + OUTFILE);
+    /* No output object exists before every script-owned check succeeds. The
+     * rebuilder performs independent import, relocation and exception checks. */
+    var dump = DEBUGGER.dumpAndRebuildAsPE(oepVa);
+    need(dump !== null, "PE rebuild rejected incomplete imports, relocations or exception metadata");
+    need(dump.save(OUTFILE), "cannot atomically publish " + OUTFILE);
     saved = true;
-    DEBUGGER.log("VMProtect: wrote " + OUTFILE + " (" + dump.size() + " bytes), entry=" + hex(oepVa) +
-        " [" + source + "]; imports are rebuilt from the resolved IAT, virtualized code is kept as-is");
+    DEBUGGER.log("VMProtect: wrote outer-unpacked candidate " + OUTFILE + "; fresh-load behavioral validation is still required");
     DEBUGGER.stop();
+}
+function init() {
+    need(PE.isPE(), "expected a Windows PE image");
+    machine = PE.getMachine();
+    need(machine === 0x14c || machine === 0x8664, "only x86 PE32 and AMD64 PE32+ are accepted");
+    need(textOption("PROFILE", 64) === "external-evidence-v1", "unsupported profile; use external-evidence-v1 with independent evidence");
+    textOption("VMPROTECT_VERSION", 128);
+    textOption("PROTECTION_OPTIONS", 512);
+    textOption("REFERENCE", 512);
+    OUTFILE = textOption("OUTFILE", 1024);
+    booleanOption("ADD_RELOCS");
+    booleanOption("ADD_OVERLAY");
+    oepRva = integerOption("OEP_RVA", 1, 0xffffffff);
+    expectedEntry = parseExpectedBytes(textOption("OEP_BYTES", 256));
+    DEBUGGER.setInstructionLimit(integerOption("MAX_INSTRUCTIONS", 1, 9007199254740991));
+
+    var length = Binary.size();
+    if (length > 0x2000000) length = 0x2000000;
+    var file = Binary.slice(0, length);
+    need(file !== null, "cannot read the input headers");
+    sections = collectSections(file);
+    var packedEntry = rd32(file, rd32(file, 0x3c) + 24 + 16);
+    need(packedEntry !== 0 && packedEntry !== oepRva, "packed entry and application transfer must be distinct");
+    classifySections(packedEntry);
+
+    DEBUGGER.onExit(function () { if (!saved) throw "VMProtect: target exited before a validated transfer; no executable was published"; });
+    DEBUGGER.create(function () {
+        imageBase = DEBUGGER.imageBase();
+        pointerSize = DEBUGGER.pointerSize();
+        need((machine === 0x14c && pointerSize === 4) || (machine === 0x8664 && pointerSize === 8), "execution architecture does not match the input PE");
+        oepVa = imageBase + oepRva;
+        if (!(packedEntry > 0 && DEBUGGER.setHardwareBreakpoint(imageBase + packedEntry, onProtectorEntry, 1)))
+            DEBUGGER.setEntryPointBreakpoint(onProtectorEntry);
+    });
 }

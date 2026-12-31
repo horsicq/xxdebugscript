@@ -10,6 +10,11 @@
 #endif
 #include <inttypes.h>
 #include <errno.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#endif
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +26,7 @@ static void usage(FILE *out)
           "             [--native-dll NAME ...] (emulators; explicit --format pe32|pe64)\n"
           "             [--activation-context] (default EXE context; same engine/format limits)\n"
           "             [--script FILE] TARGET [args...]\n"
+          "--telemetry FILE writes JSON Lines to a new file with --emul --script.\n"
           "--emul uses xxemul directly; --debug-emul uses xxdebug's emulator backend.\n"
           "Managed formats via xxdebug emulation: dex, apk, cil.\n"
           "8-bit formats: cpm-z80, cpm-8080, cbm-prg, s19-6800, s19-6809.\n"
@@ -90,12 +96,29 @@ failed:
     return 1;
 }
 
+#if XXDEBUGSCRIPT_WITH_XXEMUL
+static FILE *open_telemetry(const char *path)
+{
+#ifdef _WIN32
+    int fd = _open(path, _O_WRONLY | _O_BINARY | _O_CREAT | _O_EXCL, _S_IREAD | _S_IWRITE);
+    if (fd < 0) return NULL;
+    FILE *stream = _fdopen(fd, "wb");
+    if (!stream) _close(fd);
+    return stream;
+#else
+    return fopen(path, "wbx");
+#endif
+}
+#endif
+
 int main(int argc, char **argv)
 {
     xxdebugscript_target target = {0};
     xxdebugscript_format format = XXDEBUGSCRIPT_FORMAT_AUTO;
     xxdebugscript_launch_flags flags = 0;
     const char *script_path = NULL;
+    const char *telemetry_path = NULL;
+    FILE *telemetry = NULL;
     const char *options_text = NULL;
     const char *engine_name = NULL;
     int use_emul = 0, use_native = 0, use_debug_emul = 0, i, result = 1;
@@ -115,6 +138,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--emul")) use_emul = 1;
         else if (!strcmp(argv[i], "--debug-emul")) use_debug_emul = 1;
         else if (!strcmp(argv[i], "--native")) use_native = 1;
+        else if (!strcmp(argv[i], "--telemetry") && !telemetry_path && i + 1 < argc) telemetry_path = argv[++i];
         else if(!strcmp(argv[i],"--activation-context"))activation_context=1;
         else if(!strcmp(argv[i],"--native-dll")&&i+1<argc){
             if(native_dll_count==16u){fputs("at most16 native DLL names are supported\n",stderr);return 2;}
@@ -160,6 +184,10 @@ int main(int argc, char **argv)
         }
         use_debug_emul = 1;
     }
+    if (telemetry_path && (!XXDEBUGSCRIPT_WITH_XXEMUL || !use_emul || use_debug_emul || !script_path)) {
+        fputs("--telemetry requires a direct --emul --script run\n", stderr);
+        return 2;
+    }
 #if XXDEBUGSCRIPT_WITH_XXDEBUG
     if (use_debug_emul) backend = xxdebug_backend_emul();
     else if (!use_emul) backend = xxdebug_backend_native();
@@ -204,6 +232,19 @@ int main(int argc, char **argv)
         result = 2;
         goto done;
     }
+#if XXDEBUGSCRIPT_WITH_XXEMUL
+    if (telemetry_path) {
+        telemetry = open_telemetry(telemetry_path);
+        if (!telemetry) {
+            fprintf(stderr, "cannot create telemetry file: %s\n", strerror(errno));
+            goto done;
+        }
+        if (xxdebugscript_target_set_emul_telemetry(&target, telemetry) != XXDEBUGSCRIPT_OK) {
+            fputs("cannot enable emulator telemetry\n", stderr);
+            goto done;
+        }
+    }
+#endif
     printf("engine: %s\n", engine_name);
     if (script_path) {
         const char *error = NULL;
@@ -231,6 +272,13 @@ int main(int argc, char **argv)
     } else result = auto_trace(&target, argv[i], format, flags, argc - i, (const char *const *)(argv + i), image_base);
 done:
     xxdebugscript_target_dispose(&target);
+    if (telemetry) {
+        int failed = ferror(telemetry);
+        if (fclose(telemetry) || failed) {
+            fputs("cannot write telemetry file\n", stderr);
+            result = 1;
+        }
+    }
 #if XXDEBUGSCRIPT_WITH_XXEMUL
     /* The direct adapter borrowed this image. Its hooks/context must go first. */
     xxemul_destroy(configured_emulator);

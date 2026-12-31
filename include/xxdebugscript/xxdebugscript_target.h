@@ -232,7 +232,7 @@ typedef struct xxdebugscript_event {
     int stream;
 } xxdebugscript_event;
 
-#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(12)
+#define XXDEBUGSCRIPT_TARGET_ABI UINT32_C(13)
 
 /* Optional region query for sparse native-image capture. Values match the
  * corresponding Windows VirtualQuery constants. */
@@ -269,7 +269,8 @@ typedef int (*xxdebugscript_poll_fn)(void *context, uint64_t instructions);
  * All operations are required except destroy, symbol_name, find_signature
  * status_string, resolve_symbol, set_execute_written_skip, reset_written_pages,
  * set_poll, get_vector128, get_scalar and detach. A missing signature operation uses the common scanner.
- * destroy releases adapter state; borrowed engines remain caller-owned. */
+ * destroy releases adapter state; borrowed engines remain caller-owned.
+ * ABI 13 adds an optional hard instruction limit. */
 typedef struct xxdebugscript_target_ops {
     uint32_t abi_version;
     void (*destroy)(void *context);
@@ -314,6 +315,9 @@ typedef struct xxdebugscript_target_ops {
     xxdebugscript_status (*detach)(void *context);
     /* ABI 12, optional. Describe the mapped region containing address. */
     xxdebugscript_status (*query_memory)(void *context, uint64_t address, xxdebugscript_memory_info *info);
+    /* ABI 13, optional. Set a hard guest-instruction budget before launch.
+     * Zero disables the limit. Native targets may report unsupported. */
+    xxdebugscript_status (*set_instruction_limit)(void *context, uint64_t limit);
 } xxdebugscript_target_ops;
 
 /* Common abstract target: no xxdebug or xxemul types in this interface.

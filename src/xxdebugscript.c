@@ -11,6 +11,10 @@
 #include "xxdebugscript/xxdebugscript.h"
 #include "xxdebugscript_dotnet.h"
 #include "xxdebugscript_resources.h"
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+#include "xxdebugscript_telemetry.h"
+#include <inttypes.h>
+#endif
 
 #include <xxfclib/js/xx_js.h>
 #include <xxfclib/data/xx_data.h>
@@ -114,7 +118,12 @@ typedef struct {
     uint16_t type;
 } RelocEntry;
 
-#define REB_MAX_IMPORTS 1024
+#define REB_DEFAULT_IMPORT_SLOTS 65536u
+#define REB_MAX_IMPORT_SLOTS 131072u
+#define REB_DEFAULT_IMPORT_MODULES 4096u
+#define REB_MAX_IMPORT_MODULES 16384u
+#define REB_DEFAULT_IMPORT_THUNK_HOPS 32u
+#define REB_MAX_IMPORT_THUNK_HOPS 64u
 typedef enum {
     IMPORT_LIVE_EXPORT = 0,
     IMPORT_ORIGINAL_METADATA = 1
@@ -140,6 +149,9 @@ struct xxdebug_script {
     xxdebug_script_decode_fn decoder;
     void *decoder_context;
     xxdebugscript_target target;
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+    xxds_telemetry *telemetry; /* owned by the direct adapter */
+#endif
     int owns_target;
     JSCtx *js;
     xxdebugscript_dotnet *dotnet;
@@ -218,8 +230,17 @@ static uint64_t rd64(const uint8_t *p)
 
 static uint64_t arg_u64(JSCtx *c, int argc, JSVal *argv, int i)
 {
+    double value;
     if (i >= argc) return 0;
-    return (uint64_t)(int64_t)js_to_number(c, argv[i]);
+    value = js_to_number(c, argv[i]);
+    /* Floating-to-integer conversion is undefined outside the destination
+     * range. Keep the existing modulo behavior for negative signed values,
+     * but accept the full non-negative uint64 range and saturate overflow. */
+    if (isnan(value)) return 0;
+    if (value >= 18446744073709551616.0) return UINT64_MAX; /* 2^64 */
+    if (value <= -9223372036854775808.0) return (uint64_t)INT64_MIN;
+    if (value < 0) return (uint64_t)(int64_t)value;
+    return (uint64_t)value;
 }
 static int arg_int(JSCtx *c, int argc, JSVal *argv, int i, int def)
 {
@@ -267,6 +288,21 @@ static int option_boolean(xxdebug_script *s, const char *name, int fallback, int
     int valid = js_is_undefined(value) || value.tag == JT_BOOL;
     if (valid) *out = js_is_undefined(value) ? fallback : value.u.b;
     else js_throw(s->js, "option %s must be a boolean", name);
+    js_release(s->js, value);
+    return valid;
+}
+
+static int option_integer(xxdebug_script *s, const char *name, int64_t fallback, int64_t minimum, int64_t maximum, int64_t *out)
+{
+    JSVal value = option_get(s, name);
+    double number = 0.0;
+    int valid = js_is_undefined(value) || value.tag == JT_NUM;
+    if (valid && !js_is_undefined(value)) {
+        number = js_to_number(s->js, value);
+        valid = isfinite(number) && floor(number) == number && number >= (double)minimum && number <= (double)maximum;
+    }
+    if (valid) *out = js_is_undefined(value) ? fallback : (int64_t)number;
+    else js_throw(s->js, "option %s must be an integer from %lld to %lld", name, (long long)minimum, (long long)maximum);
     js_release(s->js, value);
     return valid;
 }
@@ -1459,7 +1495,41 @@ typedef struct {
     int first, count;
     char module[48];
     uint32_t ilt_rva, name_rva;
+    uint32_t module_handle_rva, unload_rva;
 } RebMod;
+typedef struct {
+    size_t slots;
+    size_t modules;
+    unsigned thunk_hops;
+} RebImportLimits;
+
+static int import_limit_error(xxdebug_script *s, const char *option, size_t limit, const char *module, uint32_t rva)
+{
+    js_throw(s->js, "%s=%llu exceeded at module %s, IAT/descriptor RVA 0x%x", option, (unsigned long long)limit,
+             module && *module ? module : "<unknown>", (unsigned)rva);
+    return 0;
+}
+
+static int import_allocation_error(xxdebug_script *s, const char *module, uint32_t rva)
+{
+    js_throw(s->js, "out of memory growing PE imports at module %s, IAT/descriptor RVA 0x%x", module && *module ? module : "<unknown>", (unsigned)rva);
+    return 0;
+}
+
+static int reb_delay_rva(uint32_t value, int rva_mode, uint64_t base, uint32_t *out)
+{
+    if (!value) {
+        *out = 0;
+        return 1;
+    }
+    if (rva_mode) {
+        *out = value;
+        return 1;
+    }
+    if (base > UINT32_MAX || value < (uint32_t)base) return 0;
+    *out = value - (uint32_t)base;
+    return 1;
+}
 
 /* Each recognized pointer may start a separate descriptor run. The import
  * budget therefore also bounds the number of runs, even when just two DLLs
@@ -1477,18 +1547,38 @@ static int reb_address_in_run(const RebMod *mods, int mod_count, uint32_t addres
     return 0;
 }
 
-static int grow_import_runs(RebMod **runs, size_t *capacity, size_t needed)
+static int grow_import_runs(xxdebug_script *s, RebMod **runs, size_t *capacity, size_t needed, size_t limit, const char *module, uint32_t rva)
 {
     size_t next;
     RebMod *grown;
-    if (needed > REB_MAX_IMPORTS) return 0;
+    if (needed > limit) return import_limit_error(s, "IMPORT_MODULE_LIMIT", limit, module, rva);
     if (needed <= *capacity) return 1;
+    if (needed > SIZE_MAX / sizeof(*grown)) return import_allocation_error(s, module, rva);
     next = *capacity ? *capacity * 2u : 16u;
-    if (next > REB_MAX_IMPORTS) next = REB_MAX_IMPORTS;
+    if (next < *capacity || next > limit) next = limit;
     if (next < needed) next = needed;
+    if (next > SIZE_MAX / sizeof(*grown)) return import_allocation_error(s, module, rva);
     grown = (RebMod *)realloc(*runs, next * sizeof(*grown));
-    if (!grown) return 0;
+    if (!grown) return import_allocation_error(s, module, rva);
     *runs = grown;
+    *capacity = next;
+    return 1;
+}
+
+static int grow_import_functions(xxdebug_script *s, RebFunc **functions, size_t *capacity, size_t needed, size_t limit, const char *module, uint32_t rva)
+{
+    size_t next;
+    RebFunc *grown;
+    if (needed > limit) return import_limit_error(s, "IMPORT_SLOT_LIMIT", limit, module, rva);
+    if (needed <= *capacity) return 1;
+    if (needed > SIZE_MAX / sizeof(*grown)) return import_allocation_error(s, module, rva);
+    next = *capacity ? *capacity * 2u : 64u;
+    if (next < *capacity || next > limit) next = limit;
+    if (next < needed) next = needed;
+    if (next > SIZE_MAX / sizeof(*grown)) return import_allocation_error(s, module, rva);
+    grown = (RebFunc *)realloc(*functions, next * sizeof(*grown));
+    if (!grown) return import_allocation_error(s, module, rva);
+    *functions = grown;
     *capacity = next;
     return 1;
 }
@@ -1596,13 +1686,16 @@ static int pe_exact_import_symbol(xxdebug_script *s, uint64_t address, const cha
     return s->target.ops->resolve_symbol(s->target.context, module, copy + module_length + 1u, &resolved) == XXDEBUGSCRIPT_OK && resolved == address;
 }
 
-static const char *pe_import_symbol(xxdebug_script *s, uint64_t address, int is64, int follow_x86, char *exact_symbol, size_t exact_capacity, uint64_t *terminal)
+static const char *pe_import_symbol(xxdebug_script *s, uint64_t address, int is64, int follow_x86, unsigned hop_limit, char *exact_symbol, size_t exact_capacity,
+                                    uint64_t *terminal, int *limit_exhausted)
 {
-    uint64_t seen[8];
+    uint64_t seen[REB_MAX_IMPORT_THUNK_HOPS];
     unsigned count;
     int require_exact_export = 0;
-    for (count = 0; count <= 8; ++count) {
-        uint8_t code[7], pointer[8];
+    if (limit_exhausted) *limit_exhausted = 0;
+    if (hop_limit > REB_MAX_IMPORT_THUNK_HOPS) return NULL;
+    for (count = 0; count <= hop_limit; ++count) {
+        uint8_t code[12], pointer[8];
         uint64_t next, slot;
         size_t got = 0;
         unsigned i;
@@ -1612,7 +1705,11 @@ static const char *pe_import_symbol(xxdebug_script *s, uint64_t address, int is6
             if (!require_exact_export) return symbol;
             return pe_exact_import_symbol(s, address, symbol, exact_symbol, exact_capacity) ? exact_symbol : NULL;
         }
-        if (!follow_x86 || count == 8) return NULL;
+        if (!follow_x86) return NULL;
+        if (count == hop_limit) {
+            if (limit_exhausted) *limit_exhausted = 1;
+            return NULL;
+        }
         for (i = 0; i < count; ++i)
             if (seen[i] == address) return NULL;
         seen[count] = address;
@@ -1633,6 +1730,12 @@ static const char *pe_import_symbol(xxdebug_script *s, uint64_t address, int is6
             if (target_read(s, address + 2u, code + 2, 5u, &got) != XXDEBUGSCRIPT_OK || got != 5u || code[5] != 0xff || code[6] != 0xe0) return NULL;
             next = rd32(code + 1);
             require_exact_export = 1;
+        } else if (is64 && code[0] == 0x48 && code[1] == 0xb8) {
+            /* AMD64 movabs rax,imm64; jmp rax is the analogous volatile-
+             * register tail transfer. Its terminal must be an exact export. */
+            if (target_read(s, address, code, sizeof(code), &got) != XXDEBUGSCRIPT_OK || got != sizeof(code) || code[10] != 0xff || code[11] != 0xe0) return NULL;
+            next = rd64(code + 2);
+            require_exact_export = 1;
         } else return NULL;
         address = is64 ? next : (uint32_t)next;
     }
@@ -1650,12 +1753,13 @@ static int import_compare(const void *left, const void *right)
  * elsewhere in the image. Module/name aliases may legitimately forward to
  * an exact export owned by another DLL. No target memory is written. */
 static int explicit_import_runs(xxdebug_script *s, const uint8_t *img, size_t image_size, uint32_t opt, uint32_t header_size, uint32_t section_count,
-                                uint32_t file_alignment, int is64, int follow_x86, RebFunc *funcs, int *func_count, RebMod **mods, size_t *capacity, int *mod_count)
+                                uint32_t file_alignment, int is64, int follow_x86, RebFunc **funcs, size_t *func_capacity, int *func_count, RebMod **mods,
+                                size_t *capacity, int *mod_count, const RebImportLimits *limits)
 {
     size_t i;
     uint32_t stride = is64 ? 8u : 4u;
     uint32_t sections = opt + rd16(img + opt - 4u);
-    if (!s->imports_complete || !s->target.ops->resolve_symbol || s->import_count > REB_MAX_IMPORTS) return 0;
+    if (!s->imports_complete || !s->target.ops->resolve_symbol) return 0;
     if (sections > header_size || section_count > (header_size - sections) / 40u || sections > image_size || section_count > (image_size - sections) / 40u) return 0;
     if (s->import_count > 1u) qsort(s->imports, s->import_count, sizeof(*s->imports), import_compare);
     for (i = 0; i < s->import_count; ++i) {
@@ -1698,26 +1802,29 @@ static int explicit_import_runs(xxdebug_script *s, const uint8_t *img, size_t im
             symbol = target_symbol_name(s, expected);
             if (!symbol || !pe_exact_import_symbol(s, expected, symbol, copied, sizeof(copied))) return 0;
         } else {
+            int thunk_limit = 0;
             value = is64 ? rd64(img + entry->rva) : rd32(img + entry->rva);
-            symbol = value ? pe_import_symbol(s, value, is64, follow_x86, qualified, sizeof(qualified), &terminal) : NULL;
+            symbol = value ? pe_import_symbol(s, value, is64, follow_x86, limits->thunk_hops, qualified, sizeof(qualified), &terminal, &thunk_limit) : NULL;
+            if (thunk_limit) return import_limit_error(s, "IMPORT_THUNK_HOP_LIMIT", limits->thunk_hops, entry->module, entry->rva);
             if (!symbol || !pe_exact_import_symbol(s, terminal, symbol, copied, sizeof(copied)) ||
                 s->target.ops->resolve_symbol(s->target.context, entry->module, entry->name, &expected) != XXDEBUGSCRIPT_OK || !expected || expected != terminal)
                 return 0;
         }
         if (!*mod_count || strcmp((*mods)[*mod_count - 1].module, entry->module) ||
             entry->rva != (*mods)[*mod_count - 1].iat_rva + (uint32_t)(*mods)[*mod_count - 1].count * stride) {
-            if (!grow_import_runs(mods, capacity, (size_t)*mod_count + 1u)) return 0;
+            if (!grow_import_runs(s, mods, capacity, (size_t)*mod_count + 1u, limits->modules, entry->module, entry->rva)) return 0;
             run = &(*mods)[(*mod_count)++];
             memset(run, 0, sizeof(*run));
             run->iat_rva = entry->rva;
             run->first = *func_count;
             memcpy(run->module, entry->module, strlen(entry->module) + 1u);
         } else run = &(*mods)[*mod_count - 1];
-        memset(&funcs[*func_count], 0, sizeof(funcs[0]));
-        memcpy(funcs[*func_count].name, entry->name, strlen(entry->name) + 1u);
+        if (!grow_import_functions(s, funcs, func_capacity, (size_t)*func_count + 1u, limits->slots, entry->module, entry->rva)) return 0;
+        memset(&(*funcs)[*func_count], 0, sizeof(**funcs));
+        memcpy((*funcs)[*func_count].name, entry->name, strlen(entry->name) + 1u);
         if (entry->name[0] == '#') {
-            funcs[*func_count].is_ordinal = 1;
-            funcs[*func_count].ordinal = (uint16_t)strtoul(entry->name + 1, NULL, 10);
+            (*funcs)[*func_count].is_ordinal = 1;
+            (*funcs)[*func_count].ordinal = (uint16_t)strtoul(entry->name + 1, NULL, 10);
         }
         ++*func_count;
         ++run->count;
@@ -2100,12 +2207,25 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     uint32_t nt, opt, soh, falign, salign, soi, dirbase, imp_rva, imp_size;
     uint32_t nsec, i, entry_rva, pstride;
     int is64, is_wince, add_relocs, add_overlay, no_entry, restore_sections, allow_header_change, header_from_file;
+    int64_t overlay_skip = 0, overlay_limit = -1;
+    int64_t import_slot_option = REB_DEFAULT_IMPORT_SLOTS, import_module_option = REB_DEFAULT_IMPORT_MODULES;
+    int64_t import_thunk_option = REB_DEFAULT_IMPORT_THUNK_HOPS;
+    RebImportLimits import_limits;
+    int overlay_selected;
     int header_replaced = 0;
-    RebFunc funcs[REB_MAX_IMPORTS];
+    RebFunc *funcs = NULL;
+    size_t func_capacity = 0;
     int func_count = 0;
     RebMod *mods = NULL;
     size_t mod_capacity = 0;
     int mod_count = 0;
+    RebFunc *delay_funcs = NULL;
+    size_t delay_func_capacity = 0;
+    RebMod *delay_mods = NULL;
+    size_t delay_capacity = 0;
+    int delay_func_count = 0, delay_mod_count = 0;
+    uint32_t delay_desc_rva = 0, delay_dir_size = 0;
+    uint32_t *name_rva = NULL, *delay_name_rva = NULL;
     uint8_t hdr[0x1000];
     size_t hr = 0;
     uint8_t live_table[96u * 40u];
@@ -2125,10 +2245,24 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     if (!option_boolean(s, "ADD_RELOCS", 1, &add_relocs) || !option_boolean(s, "ADD_OVERLAY", 0, &add_overlay) ||
         !option_boolean(s, "RESTORE_SECTION_TABLE", 0, &restore_sections) ||
         !option_boolean(s, "ALLOW_HEADER_CHANGE", 0, &allow_header_change) ||
-        !option_boolean(s, "HEADER_FROM_FILE", 1, &header_from_file))
+        !option_boolean(s, "HEADER_FROM_FILE", 1, &header_from_file) ||
+        !option_integer(s, "OVERLAY_SKIP", 0, 0, 512 * 1024 * 1024, &overlay_skip) ||
+        !option_integer(s, "OVERLAY_LIMIT", -1, -1, 512 * 1024 * 1024, &overlay_limit) ||
+        !option_integer(s, "IMPORT_SLOT_LIMIT", REB_DEFAULT_IMPORT_SLOTS, 1, REB_MAX_IMPORT_SLOTS, &import_slot_option) ||
+        !option_integer(s, "IMPORT_MODULE_LIMIT", REB_DEFAULT_IMPORT_MODULES, 1, REB_MAX_IMPORT_MODULES, &import_module_option) ||
+        !option_integer(s, "IMPORT_THUNK_HOP_LIMIT", REB_DEFAULT_IMPORT_THUNK_HOPS, 1, REB_MAX_IMPORT_THUNK_HOPS, &import_thunk_option))
         goto failure;
+    import_limits.slots = (size_t)import_slot_option;
+    import_limits.modules = (size_t)import_module_option;
+    import_limits.thunk_hops = (unsigned)import_thunk_option;
+    overlay_selected = overlay_skip != 0 || overlay_limit != -1;
+    if (!add_overlay && overlay_selected) {
+        js_throw(s->js, "OVERLAY_SKIP/OVERLAY_LIMIT require ADD_OVERLAY=true");
+        goto failure;
+    }
     if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
-        fprintf(stderr, "[xxdebugscript] rebuild options relocs=%d overlay=%d restore=%d hdrchange=%d\n", add_relocs, add_overlay, restore_sections, allow_header_change);
+        fprintf(stderr, "[xxdebugscript] rebuild options relocs=%d overlay=%d skip=%lld limit=%lld restore=%d hdrchange=%d\n", add_relocs, add_overlay,
+                (long long)overlay_skip, (long long)overlay_limit, restore_sections, allow_header_change);
     REB_STAGE("overlay");
     if (add_overlay) {
         size_t disk_nt, disk_opt, disk_sections, headers_end;
@@ -2166,10 +2300,25 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                 }
             }
         }
-        if (!overlay_valid) overlay_size = 0;
-        else {
-            overlay_size = s->file_size - overlay_offset;
-            if (overlay_size > 512u * 1024u * 1024u) overlay_size = 0;
+        if (!overlay_valid) {
+            if (overlay_selected) {
+                js_throw(s->js, "cannot select an overlay from malformed or missing PE raw ranges");
+                goto failure;
+            }
+            overlay_size = 0;
+        } else {
+            size_t available = s->file_size - overlay_offset;
+            if ((uint64_t)overlay_skip > available || (overlay_limit >= 0 && (uint64_t)overlay_limit > available - (size_t)overlay_skip)) {
+                js_throw(s->js, "requested overlay range exceeds the input trailing data");
+                goto failure;
+            }
+            if (overlay_selected) {
+                overlay_offset += (size_t)overlay_skip;
+                overlay_size = overlay_limit < 0 ? available - (size_t)overlay_skip : (size_t)overlay_limit;
+            } else {
+                overlay_size = available;
+                if (overlay_size > 512u * 1024u * 1024u) overlay_size = 0;
+            }
         }
     }
 
@@ -2307,6 +2456,36 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     }
     if (restore_sections && !restore_pe_section_table(s, img, img_size, base, declared_base, oep, nt, opt, nsec, soh, is64, live_table, sizeof(live_table), &live_size)) goto failure;
 
+    /* Packed headers can have optional-header padding that is not part of
+     * NumberOfRvaAndSizes (WinUpack 0.39 declares 10 directories inside a
+     * 0x148-byte optional header). Ignore and clear every directory beyond
+     * the declared table before validating load-config or emitting output. */
+    {
+        uint32_t declared_directories = rd32(img + dirbase - 4u);
+        if (declared_directories > 16u) declared_directories = 16u;
+        for (i = declared_directories; i < 16u; ++i) {
+            put32(img + dirbase + i * 8u, 0u);
+            put32(img + dirbase + i * 8u + 4u, 0u);
+        }
+        put32(img + dirbase - 4u, 16u);
+        /* Some packed headers overlay code/strings on otherwise unused
+         * directory slots (WinUpack 0.39). A metadata directory whose RVA or
+         * size is outside the image cannot describe the live image; drop it
+         * instead of feeding forged values to later metadata validators. */
+        for (i = 0u; i < 16u; ++i) {
+            uint32_t rva, size;
+            if (i == 4u) continue; /* certificate directory uses a file offset */
+            rva = rd32(img + dirbase + i * 8u);
+            size = rd32(img + dirbase + i * 8u + 4u);
+            if (rva || size) {
+                if (rva >= soi || size > soi - rva) {
+                    put32(img + dirbase + i * 8u, 0u);
+                    put32(img + dirbase + i * 8u + 4u, 0u);
+                }
+            }
+        }
+    }
+
     /* Rewriting headers and sections invalidates the Authenticode signature;
      * its directory also contains a file offset that no longer names the
      * original certificate. Overlay bytes may still be preserved verbatim. */
@@ -2331,7 +2510,8 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
          * copy since the image buffer is grown (reallocated) below. */
         reloc_rva = rd32(hdr + dirbase + 40);
         reloc_size = rd32(hdr + dirbase + 44);
-        if (reloc_rva != 0 && reloc_size >= 8u && (size_t)reloc_rva + reloc_size <= img_size) {
+        if (reloc_rva != 0 && reloc_size >= 8u && (size_t)reloc_rva <= img_size &&
+            (size_t)reloc_size <= img_size - (size_t)reloc_rva) {
             uint32_t off = 0;
             int valid = 1;
             while (off < reloc_size) {
@@ -2360,8 +2540,8 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
 
     REB_STAGE("imports");
     if (s->explicit_imports) {
-        if (!explicit_import_runs(s, img, img_size, opt, soh, nsec, falign, is64, rd16(hdr + nt + 4) == 0x14c || rd16(hdr + nt + 4) == 0x8664, funcs, &func_count, &mods,
-                                  &mod_capacity, &mod_count))
+        if (!explicit_import_runs(s, img, img_size, opt, soh, nsec, falign, is64, rd16(hdr + nt + 4) == 0x14c || rd16(hdr + nt + 4) == 0x8664, &funcs,
+                                  &func_capacity, &func_count, &mods, &mod_capacity, &mod_count, &import_limits))
             goto failure;
     } else {
         /* Prefer the import directory the unpacker restored in the live image:
@@ -2369,8 +2549,9 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
          * including slots that are still zero at the OEP (MPRESS/MFC apps call
          * such slots during CRT startup). Pointer discovery is the fallback. */
         int live_imports = 0;
-        if (imp_rva && imp_size && pstride < img_size && imp_rva + 20u <= img_size) {
-            uint32_t descriptor = imp_rva, guard = 0u;
+        if (imp_rva && imp_size && pstride < img_size && (size_t)imp_rva <= img_size &&
+            img_size - (size_t)imp_rva >= 20u) {
+            uint64_t descriptor = imp_rva;
             /* The live import directory belongs to the packer when its IAT
              * sits in the section that still holds the packed entry point
              * (MPRESS: .MPRESS2). The restored application imports live in
@@ -2396,33 +2577,42 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
              * entry section itself and the old pre-check discarded it. */
             if (live_imports < 0) live_imports = 0;
             else {
-            guard = 0u;
-            while (descriptor + 20u <= img_size && guard++ < 256u) {
-                uint32_t oft = rd32(img + descriptor), name_rva = rd32(img + descriptor + 12u), ft = rd32(img + descriptor + 16u);
+            while (descriptor <= img_size && 20u <= img_size - (size_t)descriptor) {
+                const uint8_t *descriptor_bytes = img + (size_t)descriptor;
+                uint32_t oft = rd32(descriptor_bytes), name_rva = rd32(descriptor_bytes + 12u), ft = rd32(descriptor_bytes + 16u);
                 if (!name_rva && !ft) break;
-                if (name_rva && name_rva + 4u < img_size) {
+                if (name_rva && (size_t)name_rva < img_size && img_size - (size_t)name_rva > 4u) {
                     const char *module = (const char *)(img + name_rva);
-                    size_t module_length = strnlen(module, 47u);
-                    if (module_length > 4u && module_length < 47u && module[module_length - 4u] == '.' &&
+                    size_t module_limit = img_size - (size_t)name_rva;
+                    size_t module_length;
+                    if (module_limit > 47u) module_limit = 47u;
+                    module_length = strnlen(module, module_limit);
+                    if (module_length > 4u && module_length < module_limit && module[module_length - 4u] == '.' &&
                         isalpha((unsigned char)module[module_length - 3u])) {
                         uint32_t ilt = oft ? oft : ft, slot = 0u;
                         RebMod *run = NULL;
                         int loader_stub = 1;
-                        while (slot < 4096u) {
-                            uint32_t thunk_rva = ilt + slot * pstride, slot_rva = ft + slot * pstride;
+                        while (1) {
+                            uint64_t thunk_offset = (uint64_t)ilt + (uint64_t)slot * pstride;
+                            uint64_t slot_offset = (uint64_t)ft + (uint64_t)slot * pstride;
+                            uint32_t slot_rva;
                             uint64_t value;
                             RebFunc *function;
-                            if (thunk_rva > img_size - pstride || slot_rva > img_size - pstride) break;
-                            value = is64 ? rd64(img + thunk_rva) : rd32(img + thunk_rva);
-                            if (value == 0u || func_count >= REB_MAX_IMPORTS) break;
+                            if (thunk_offset > img_size || pstride > img_size - (size_t)thunk_offset || slot_offset > img_size || pstride > img_size - (size_t)slot_offset ||
+                                slot_offset > UINT32_MAX)
+                                break;
+                            slot_rva = (uint32_t)slot_offset;
+                            value = is64 ? rd64(img + (size_t)thunk_offset) : rd32(img + (size_t)thunk_offset);
+                            if (value == 0u) break;
                             if (run == NULL) {
-                                if (!grow_import_runs(&mods, &mod_capacity, (size_t)mod_count + 1u)) goto failure;
+                                if (!grow_import_runs(s, &mods, &mod_capacity, (size_t)mod_count + 1u, import_limits.modules, module, (uint32_t)descriptor)) goto failure;
                                 run = &mods[mod_count++];
                                 run->iat_rva = ft;
                                 run->first = func_count;
                                 run->count = 0;
                                 snprintf(run->module, sizeof(run->module), "%s", module);
                             }
+                            if (!grow_import_functions(s, &funcs, &func_capacity, (size_t)func_count + 1u, import_limits.slots, module, slot_rva)) goto failure;
                             function = &funcs[func_count];
                             memset(function, 0, sizeof(*function));
                             if (value & (is64 ? UINT64_C(0x8000000000000000) : UINT64_C(0x80000000))) {
@@ -2433,10 +2623,15 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                                 uint32_t name_offset = (uint32_t)(value & UINT64_C(0x7fffffff));
                                 size_t function_length;
                                 const char *function_name;
-                                if (name_offset + 2u >= img_size) break;
+                                if ((size_t)name_offset >= img_size || img_size - (size_t)name_offset <= 2u) break;
                                 function_name = (const char *)(img + name_offset + 2u);
-                                function_length = strnlen(function_name, sizeof(function->name) - 1u);
-                                if (function_length == 0u || function_length >= sizeof(function->name)) break;
+                                {
+                                    size_t function_limit = img_size - ((size_t)name_offset + 2u);
+                                    if (function_limit > sizeof(function->name) - 1u)
+                                        function_limit = sizeof(function->name) - 1u;
+                                    function_length = strnlen(function_name, function_limit);
+                                    if (function_length == 0u || function_length >= function_limit) break;
+                                }
                                 memcpy(function->name, function_name, function_length + 1u);
                             }
                             function->is_crt = name_is_crt(function->name);
@@ -2481,7 +2676,9 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
             v = is64 ? ((uint64_t)rd32(img + a) | ((uint64_t)rd32(img + a + 4) << 32)) : rd32(img + a);
             char exact_symbol[sizeof(mods[0].module) + sizeof(funcs[0].name)];
             const char *n =
-                v ? pe_import_symbol(s, v, is64, rd16(hdr + nt + 4) == 0x14c || rd16(hdr + nt + 4) == 0x8664, exact_symbol, sizeof(exact_symbol), NULL) : NULL;
+                v ? pe_import_symbol(s, v, is64, rd16(hdr + nt + 4) == 0x14c || rd16(hdr + nt + 4) == 0x8664, import_limits.thunk_hops, exact_symbol,
+                                     sizeof(exact_symbol), NULL, NULL)
+                  : NULL;
             char module[48];
             const char *symbol = n;
             if (n) {
@@ -2495,9 +2692,9 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
             /* A restored descriptor can itself name the original IAT.
              * Rebuild every resolved run, including those descriptors. */
             if (n) {
-                if (func_count >= REB_MAX_IMPORTS) {
+                if (!grow_import_functions(s, &funcs, &func_capacity, (size_t)func_count + 1u, import_limits.slots, module, a)) {
                     if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
-                        fprintf(stderr, "[xxdebugscript] import discovery cap at rva=%x\n", (unsigned)a);
+                        fprintf(stderr, "[xxdebugscript] import discovery resource limit at rva=%x\n", (unsigned)a);
                     goto failure;
                 }
                 if (in_run && strcmp(mods[mod_count].module, module)) {
@@ -2505,7 +2702,7 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                     in_run = 0;
                 }
                 if (!in_run) {
-                    if (!grow_import_runs(&mods, &mod_capacity, (size_t)mod_count + 1u)) {
+                    if (!grow_import_runs(s, &mods, &mod_capacity, (size_t)mod_count + 1u, import_limits.modules, module, a)) {
                         goto failure;
                     }
                     mods[mod_count].iat_rva = a;
@@ -2545,6 +2742,134 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
         for (m = 0; m < mod_count; ++m)
             fprintf(stderr, "[xxdebugscript]   run %d %-20s iat=%x count=%d\n", m, mods[m].module, (unsigned)mods[m].iat_rva, mods[m].count);
     }
+    REB_STAGE("delay-imports");
+    {
+        uint32_t delay_rva = rd32(img + dirbase + 104u), delay_size = rd32(img + dirbase + 108u);
+        uint32_t sections_table = opt + rd16(hdr + nt + 20u);
+        if (delay_rva || delay_size) {
+            uint32_t descriptor = delay_rva;
+            if (!delay_rva || delay_size < 32u || delay_rva > img_size - 32u || delay_size > img_size - delay_rva) {
+                js_throw(s->js, "PE delay imports: invalid directory");
+                goto failure;
+            }
+            while (1) {
+                const uint8_t *d;
+                uint32_t attrs, name, module_handle, iat, int_rva, bound, unload, timestamp, index;
+                int rva_mode;
+                size_t module_length;
+                uint32_t first_function;
+                RebMod *run;
+                if (descriptor > img_size - 32u) {
+                    js_throw(s->js, "PE delay imports: unterminated descriptor table");
+                    goto failure;
+                }
+                d = img + descriptor;
+                attrs = rd32(d); name = rd32(d + 4u); module_handle = rd32(d + 8u);
+                iat = rd32(d + 12u); int_rva = rd32(d + 16u); bound = rd32(d + 20u);
+                unload = rd32(d + 24u); timestamp = rd32(d + 28u);
+                if (!attrs && !name && !module_handle && !iat && !int_rva && !bound && !unload && !timestamp) break;
+                if (attrs & ~1u) {
+                    js_throw(s->js, "PE delay imports: unsupported descriptor attributes 0x%x", attrs);
+                    goto failure;
+                }
+                rva_mode = (attrs & 1u) != 0;
+                if (!reb_delay_rva(name, rva_mode, base, &name) || !reb_delay_rva(module_handle, rva_mode, base, &module_handle) ||
+                    !reb_delay_rva(iat, rva_mode, base, &iat) || !reb_delay_rva(int_rva, rva_mode, base, &int_rva) ||
+                    !reb_delay_rva(unload, rva_mode, base, &unload)) {
+                    js_throw(s->js, "PE delay imports: descriptor address outside image base");
+                    goto failure;
+                }
+                if (!name || !iat || !int_rva) {
+                    js_throw(s->js, "PE delay imports: incomplete descriptor");
+                    goto failure;
+                }
+                if (name >= img_size || !memchr(img + name, 0, img_size - name)) {
+                    js_throw(s->js, "PE delay imports: module name outside image");
+                    goto failure;
+                }
+                module_length = strnlen((const char *)img + name, img_size - name);
+                if (!module_length || module_length >= sizeof(run->module)) {
+                    js_throw(s->js, "PE delay imports: invalid module name");
+                    goto failure;
+                }
+                first_function = (uint32_t)delay_func_count;
+                for (index = 0u;; ++index) {
+                    uint64_t offset = (uint64_t)int_rva + (uint64_t)index * pstride;
+                    uint64_t thunk;
+                    RebFunc *function;
+                    if (offset > img_size - pstride) {
+                        js_throw(s->js, "PE delay imports: lookup table outside image");
+                        goto failure;
+                    }
+                    thunk = is64 ? rd64(img + offset) : rd32(img + offset);
+                    if (!thunk) break;
+                    if (!grow_import_functions(s, &delay_funcs, &delay_func_capacity, (size_t)delay_func_count + 1u,
+                                               import_limits.slots, (const char *)img + name, (uint32_t)offset))
+                        goto failure;
+                    function = &delay_funcs[delay_func_count];
+                    memset(function, 0, sizeof(*function));
+                    if (thunk & (is64 ? UINT64_C(0x8000000000000000) : UINT64_C(0x80000000))) {
+                        uint16_t ordinal = (uint16_t)(thunk & 0xffffu);
+                        if (!ordinal) {
+                            js_throw(s->js, "PE delay imports: zero ordinal");
+                            goto failure;
+                        }
+                        function->is_ordinal = 1;
+                        function->ordinal = ordinal;
+                        snprintf(function->name, sizeof(function->name), "#%u", (unsigned)ordinal);
+                    } else {
+                        uint64_t name_rva = thunk & (is64 ? UINT64_C(0x7fffffffffffffff) : UINT64_C(0x7fffffff));
+                        const char *text;
+                        size_t length;
+                        if (name_rva + 2u >= img_size || !memchr(img + name_rva + 2u, 0, img_size - (name_rva + 2u))) {
+                            js_throw(s->js, "PE delay imports: function name outside image");
+                            goto failure;
+                        }
+                        text = (const char *)(img + name_rva + 2u);
+                        length = strnlen(text, sizeof(function->name));
+                        if (!length || length >= sizeof(function->name)) {
+                            js_throw(s->js, "PE delay imports: invalid function name");
+                            goto failure;
+                        }
+                        memcpy(function->name, text, length + 1u);
+                        function->is_crt = name_is_crt(function->name);
+                    }
+                    ++delay_func_count;
+                }
+                if (delay_func_count == (int)first_function) {
+                    js_throw(s->js, "PE delay imports: empty lookup table");
+                    goto failure;
+                }
+                if (!grow_import_runs(s, &delay_mods, &delay_capacity, (size_t)delay_mod_count + 1u,
+                                      import_limits.modules, (const char *)img + name, descriptor))
+                    goto failure;
+                run = &delay_mods[delay_mod_count++];
+                memset(run, 0, sizeof(*run));
+                run->iat_rva = iat;
+                run->first = (int)first_function;
+                run->count = delay_func_count - (int)first_function;
+                run->module_handle_rva = module_handle;
+                run->unload_rva = unload;
+                memcpy(run->module, img + name, module_length + 1u);
+                if (!reb_lc_section(img, img_size, sections_table, nsec, iat, (uint32_t)run->count * pstride, 0) ||
+                    (module_handle && !reb_lc_section(img, img_size, sections_table, nsec, module_handle, pstride, 0)) ||
+                    (unload && !reb_lc_section(img, img_size, sections_table, nsec, unload, (uint32_t)run->count * pstride, 0))) {
+                    js_throw(s->js, "PE delay imports: IAT, module handle or unload table outside emitted section");
+                    goto failure;
+                }
+                if (bound || timestamp) {
+                    /* Bound delay metadata is invalidated by rebuilding; keep
+                     * the descriptor but emit cleared binding fields. */
+                }
+                descriptor += 32u;
+            }
+            if (!delay_mod_count) {
+                js_throw(s->js, "PE delay imports: directory has no descriptors");
+                goto failure;
+            }
+        }
+    }
+
     REB_STAGE("layout");
     /* find the last section (highest VA) to grow for the new import data. */
     {
@@ -2581,9 +2906,22 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
         uint32_t sects = opt + rd16(hdr + nt + 20);
 
         desc_rva = new_rva;
+        if (func_count) {
+            name_rva = (uint32_t *)malloc((size_t)func_count * sizeof(*name_rva));
+            if (!name_rva) {
+                import_allocation_error(s, NULL, new_rva);
+                goto failure;
+            }
+        }
+        if (delay_func_count) {
+            delay_name_rva = (uint32_t *)malloc((size_t)delay_func_count * sizeof(*delay_name_rva));
+            if (!delay_name_rva) {
+                import_allocation_error(s, NULL, new_rva);
+                goto failure;
+            }
+        }
         cursor = new_rva + (uint32_t)(mod_count + 1) * 20u;
         {
-            uint32_t name_rva[REB_MAX_IMPORTS];
             for (m = 0; m < mod_count; m++) {
                 mods[m].ilt_rva = cursor;
                 cursor += (uint32_t)(mods[m].count + 1) * pstride;
@@ -2597,6 +2935,25 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                 mods[m].name_rva = cursor;
                 cursor += (uint32_t)strlen(mods[m].module) + 1u;
                 if (cursor & 1u) cursor++;
+            }
+            if (delay_mod_count) {
+                delay_desc_rva = cursor;
+                cursor += (uint32_t)(delay_mod_count + 1) * 32u;
+                for (m = 0; m < delay_mod_count; m++) {
+                    delay_mods[m].ilt_rva = cursor;
+                    cursor += (uint32_t)(delay_mods[m].count + 1) * pstride;
+                }
+                for (f = 0; f < delay_func_count; f++) {
+                    delay_name_rva[f] = cursor;
+                    cursor += 2u + (uint32_t)strlen(delay_funcs[f].name) + 1u;
+                    if (cursor & 1u) cursor++;
+                }
+                for (m = 0; m < delay_mod_count; m++) {
+                    delay_mods[m].name_rva = cursor;
+                    cursor += (uint32_t)strlen(delay_mods[m].module) + 1u;
+                    if (cursor & 1u) cursor++;
+                }
+                delay_dir_size = cursor - delay_desc_rva;
             }
             if (reloc_size) {
                 cursor = (cursor + 3u) & ~3u;
@@ -2650,6 +3007,35 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                     memcpy(e + 2, funcs[f].name, strlen(funcs[f].name) + 1);
                 }
                 for (m = 0; m < mod_count; m++) memcpy(ni + mods[m].name_rva, mods[m].module, strlen(mods[m].module) + 1);
+                if (delay_mod_count) {
+                    for (m = 0; m < delay_mod_count; m++) {
+                        uint8_t *d = ni + delay_desc_rva + (uint32_t)m * 32u;
+                        put32(d + 0, 1u); /* dlattrRva */
+                        put32(d + 4, delay_mods[m].name_rva);
+                        put32(d + 8, delay_mods[m].module_handle_rva);
+                        put32(d + 12, delay_mods[m].iat_rva);
+                        put32(d + 16, delay_mods[m].ilt_rva);
+                        put32(d + 20, 0);
+                        put32(d + 24, delay_mods[m].unload_rva);
+                        put32(d + 28, 0);
+                    }
+                    for (m = 0; m < delay_mod_count; m++) {
+                        uint32_t e = delay_mods[m].ilt_rva;
+                        for (f = 0; f < delay_mods[m].count; f++) {
+                            RebFunc *function = &delay_funcs[delay_mods[m].first + f];
+                            put32(ni + e, function->is_ordinal ? function->ordinal | (is64 ? 0u : 0x80000000u) : delay_name_rva[delay_mods[m].first + f]);
+                            if (is64) put32(ni + e + 4, function->is_ordinal ? 0x80000000u : 0u);
+                            e += pstride;
+                        }
+                    }
+                    for (f = 0; f < delay_func_count; f++) {
+                        uint8_t *e = ni + delay_name_rva[f];
+                        e[0] = 0;
+                        e[1] = 0;
+                        memcpy(e + 2, delay_funcs[f].name, strlen(delay_funcs[f].name) + 1);
+                    }
+                    for (m = 0; m < delay_mod_count; m++) memcpy(ni + delay_mods[m].name_rva, delay_mods[m].module, strlen(delay_mods[m].module) + 1);
+                }
                 if (live_size) {
                     uint32_t table_rva = (uint32_t)(opt + rd16(hdr + nt + 20));
                     uint32_t rows = rd16(hdr + nt + 6);
@@ -2718,6 +3104,8 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                  * and loadable. */
                 put32(img + dirbase + 8, mod_count ? desc_rva : 0u);
                 put32(img + dirbase + 12, mod_count ? (uint32_t)(mod_count + 1) * 20u : 0u);
+                put32(img + dirbase + 104, delay_mod_count ? delay_desc_rva : 0u);
+                put32(img + dirbase + 108, delay_mod_count ? delay_dir_size : 0u);
                 put32(img + opt + 56, new_soi);
                 /* Base relocations: restore the table when available, else
                  * mark the image as having its relocations stripped. */
@@ -2835,6 +3223,11 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
     free(img);
     free(relbuf);
     free(mods);
+    free(delay_funcs);
+    free(delay_mods);
+    free(funcs);
+    free(name_rva);
+    free(delay_name_rva);
     return file;
 failure:
     if (getenv("XXDEBUGSCRIPT_DUMP_TRACE") != NULL)
@@ -2844,6 +3237,11 @@ failure:
     free(img);
     free(relbuf);
     free(mods);
+    free(delay_funcs);
+    free(delay_mods);
+    free(funcs);
+    free(name_rva);
+    free(delay_name_rva);
     return NULL;
 }
 
@@ -3619,6 +4017,13 @@ static int dumper_save_file(const xxdebug_script *s, const char *path, const uin
         if (output_exists) {
             if (S_ISLNK(output_stat.st_mode) || !S_ISREG(output_stat.st_mode) || !overwrite) goto done;
             if (s->target_path && stat(s->target_path, &input_stat) == 0 && input_stat.st_dev == output_stat.st_dev && input_stat.st_ino == output_stat.st_ino) goto done;
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+            if (s->telemetry) {
+                struct stat report;
+                if (fstat(fileno(s->telemetry->stream), &report) == 0 &&
+                    report.st_dev == output_stat.st_dev && report.st_ino == output_stat.st_ino) goto done;
+            }
+#endif
             old_mode = output_stat.st_mode & 07777;
         }
         snprintf(temporary, path_size + 64u, "%s.tmp.XXXXXX", path);
@@ -3651,6 +4056,22 @@ static int dumper_save_file(const xxdebug_script *s, const char *path, const uin
     return ok;
 }
 
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+static void report_dump(xxds_telemetry *t, const char *kind, uint64_t elapsed, const uint8_t *bytes, size_t size)
+{
+    PeView view;
+    pe_parse(&view, bytes, size);
+    fprintf(t->stream, "{\"kind\":\"%s\",\"stage\":%" PRIu64 ",\"elapsed_ns\":%" PRIu64
+            ",\"output_bytes\":%zu,\"sections\":[", kind, t->stage, elapsed, size);
+    for (unsigned i = 0; i < view.section_count; ++i) {
+        const PeSection *section = &view.sections[i];
+        fprintf(t->stream, "%s{\"raw_bytes\":%" PRIu32 ",\"virtual_bytes\":%" PRIu32 "}",
+                i ? "," : "", section->rawsize, section->vsize);
+    }
+    fputs("]}\n", t->stream);
+}
+#endif
+
 static JSVal dumper_save(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     xxdebug_script *s = (xxdebug_script *)u;
@@ -3659,7 +4080,13 @@ static JSVal dumper_save(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     int overwrite = 0, ok = 0;
     if (!e || argc != 1) return js_bool(0);
     path = js_to_cstr(c, argv[0]);
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+    uint64_t start = s->telemetry ? xxds_now_ns() : 0;
+#endif
     if (path && option_boolean(s, "OVERWRITE", 0, &overwrite)) ok = dumper_save_file(s, path, e->data, e->size, overwrite);
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+    if (s->telemetry && ok) report_dump(s->telemetry, "save", xxds_elapsed_ns(start), e->data, e->size);
+#endif
     free(path);
     return js_bool(ok);
 }
@@ -4322,10 +4749,14 @@ static JSVal dbg_collect_import(JSCtx *c, JSVal self, int argc, JSVal *argv, voi
     } else memcpy(entry.name, name, name_length + 1u);
     for (i = 0; i < s->import_count; ++i)
         if (s->imports[i].rva == entry.rva) return js_throw(c, "duplicate import RVA");
-    if (s->import_count >= REB_MAX_IMPORTS) return js_throw(c, "too many PE imports");
+    if (s->import_count >= REB_MAX_IMPORT_SLOTS) return js_throw(c, "IMPORT_SLOT_LIMIT=%u exceeded at module %s, IAT/descriptor RVA 0x%x", REB_MAX_IMPORT_SLOTS, module,
+                                                               (unsigned)entry.rva);
     if (s->import_count == s->import_capacity) {
         size_t capacity = s->import_capacity ? s->import_capacity * 2u : 64u;
-        ImportEntry *entries = (ImportEntry *)realloc(s->imports, capacity * sizeof(*entries));
+        ImportEntry *entries;
+        if (capacity > REB_MAX_IMPORT_SLOTS) capacity = REB_MAX_IMPORT_SLOTS;
+        if (capacity <= s->import_capacity || capacity > SIZE_MAX / sizeof(*entries)) return js_throw(c, "out of memory collecting PE imports");
+        entries = (ImportEntry *)realloc(s->imports, capacity * sizeof(*entries));
         if (!entries) return js_throw(c, "out of memory collecting PE imports");
         s->imports = entries;
         s->import_capacity = capacity;
@@ -4436,6 +4867,22 @@ static JSVal dbg_reset_written_pages(JSCtx *c, JSVal self, int argc, JSVal *argv
     if (!s->target.ops->reset_written_pages) return js_throw(c, "resetWrittenPages: unsupported operation");
     status = s->target.ops->reset_written_pages(s->target.context);
     if (status != XXDEBUGSCRIPT_OK) return js_throw(c, "resetWrittenPages: %s", target_status_string(s, status));
+    return js_undefined();
+}
+
+static JSVal dbg_set_instruction_limit(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebug_script *s = S(u);
+    double value;
+    xxdebugscript_status status;
+    (void)self;
+    if (argc != 1 || argv[0].tag != JT_NUM) return js_throw(c, "setInstructionLimit expects a nonnegative integer");
+    value = js_to_number(c, argv[0]);
+    if (!isfinite(value) || value < 0.0 || value > 9007199254740991.0 || floor(value) != value)
+        return js_throw(c, "setInstructionLimit expects a nonnegative integer");
+    if (!s->target.ops->set_instruction_limit) return js_throw(c, "setInstructionLimit: unsupported operation");
+    status = s->target.ops->set_instruction_limit(s->target.context, (uint64_t)value);
+    if (status != XXDEBUGSCRIPT_OK) return js_throw(c, "setInstructionLimit: %s", target_status_string(s, status));
     return js_undefined();
 }
 
@@ -4970,8 +5417,14 @@ static JSVal dbg_dump_pe(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     (void)self;
     if (argc > 0 && !js_is_undefined(argv[0])) oep = arg_u64(c, argc, argv, 0);
     else reg_get(s, "pc", &oep);
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+    uint64_t start = s->telemetry ? xxds_now_ns() : 0;
+#endif
     buf = rebuild_pe(s, oep, argc > 1 && !js_is_undefined(argv[1]) ? arg_u64(c, argc, argv, 1) : 0, argc > 2 && !js_is_undefined(argv[2]) ? arg_u64(c, argc, argv, 2) : 0,
                      &out);
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+    if (s->telemetry) report_dump(s->telemetry, "rebuild", xxds_elapsed_ns(start), buf, buf ? out : 0);
+#endif
     if (!buf || out == 0) {
         if (js_has_exception(c)) return js_undefined();
         return js_throw(c, "dumpAndRebuildAsPE failed");
@@ -5407,6 +5860,7 @@ static const TargetCapability TARGET_CAPABILITIES[] = {
     {XXDEBUGSCRIPT_CAP_GET_VECTOR128, "get_vector128"},
     {XXDEBUGSCRIPT_CAP_GET_SCALAR, "get_scalar"},
     {XXDEBUGSCRIPT_CAP_STATUS_STRING, "status_string"},
+    {XXDEBUGSCRIPT_CAP_INSTRUCTION_LIMIT, "instruction_limit"},
 };
 
 uint64_t xxdebug_script_capabilities(const xxdebug_script *s)
@@ -5422,6 +5876,7 @@ uint64_t xxdebug_script_capabilities(const xxdebug_script *s)
     if (ops->get_vector128) result |= XXDEBUGSCRIPT_CAP_GET_VECTOR128;
     if (ops->get_scalar) result |= XXDEBUGSCRIPT_CAP_GET_SCALAR;
     if (ops->status_string) result |= XXDEBUGSCRIPT_CAP_STATUS_STRING;
+    if (ops->set_instruction_limit) result |= XXDEBUGSCRIPT_CAP_INSTRUCTION_LIMIT;
     return result;
 }
 
@@ -5571,6 +6026,7 @@ static void install_debugger_methods(xxdebug_script *s, JSVal dbg)
     js_def_method(c, dbg, "setWrittenExecBreakpoint", dbg_set_written_exec, 2, u);
     js_def_method(c, dbg, "setWrittenExecSkip", dbg_set_written_skip, 2, u);
     js_def_method(c, dbg, "resetWrittenPages", dbg_reset_written_pages, 0, u);
+    js_def_method(c, dbg, "setInstructionLimit", dbg_set_instruction_limit, 1, u);
     js_def_method(c, dbg, "setHardwareBreakpoint", dbg_set_hw, 3, u);
     js_def_method(c, dbg, "setWriteWatch", dbg_write_watch, 4, u);
     js_def_method(c, dbg, "setAccessWatch", dbg_access_watch, 4, u);
@@ -5669,11 +6125,24 @@ static void install(xxdebug_script *s)
 
 /* ------------------------------------------------------------ driver  */
 
+static JSVal call_event(xxdebug_script *s, JSVal cb, JSVal self, int argc, JSVal *args)
+{
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+    if (s->telemetry) {
+        uint64_t start = xxds_now_ns();
+        JSVal value = js_call(s->js, cb, self, argc, args);
+        s->telemetry->callback_ns += xxds_elapsed_ns(start);
+        return value;
+    }
+#endif
+    return js_call(s->js, cb, self, argc, args);
+}
+
 static void dispatch(xxdebug_script *s, JSVal cb)
 {
     JSCtx *c = s->js;
     JSVal g = js_global(c);
-    JSVal r = js_call(c, cb, g, 0, NULL);
+    JSVal r = call_event(s, cb, g, 0, NULL);
     js_release(c, r);
     js_release(c, g);
 }
@@ -5742,7 +6211,7 @@ static void dispatch_api_hook(xxdebug_script *s, BpEntry *entry)
     }
     js_set(c, call, "args", args);
     global = js_global(c);
-    result = js_call(c, cb, global, 1, &call);
+    result = call_event(s, cb, global, 1, &call);
     js_release(c, cb);
     js_release(c, global);
     js_release(c, call);
@@ -5845,8 +6314,14 @@ static int drive(xxdebug_script *s, const char **error)
 
     for (;;) {
         xxdebugscript_event ev;
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+        if (s->telemetry) xxds_begin_stage(s->telemetry);
+#endif
         st = ops->wait_event(context, &ev);
         if (st != XXDEBUGSCRIPT_OK) {
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+            if (s->telemetry) xxds_end_stage(s->telemetry, NULL);
+#endif
             if (s->cancelled) {
                 set_error(s, XXDEBUGSCRIPT_CANCELLED);
                 if (error) *error = s->error;
@@ -5890,7 +6365,7 @@ static int drive(xxdebug_script *s, const char **error)
                     JSCtx *c = s->js;
                     JSVal args[] = {js_strn(c, ev.text, ev.text_size), js_int(ev.stream)};
                     JSVal global = js_global(c);
-                    JSVal result = js_call(c, s->output_cb, global, 2, args);
+                    JSVal result = call_event(s, s->output_cb, global, 2, args);
                     js_release(c, result);
                     js_release(c, global);
                     js_release(c, args[0]);
@@ -5898,6 +6373,9 @@ static int drive(xxdebug_script *s, const char **error)
                 break;
             case XXDEBUGSCRIPT_EVENT_EXCEPTION: {
                 char message[256];
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+                if (s->telemetry) xxds_end_stage(s->telemetry, &ev);
+#endif
                 if (s->cancelled)
                     snprintf(message, sizeof(message), "%s", XXDEBUGSCRIPT_CANCELLED);
                 else
@@ -5911,18 +6389,24 @@ static int drive(xxdebug_script *s, const char **error)
                 if (!js_is_undefined(s->input_cb)) {
                     JSCtx *c = s->js;
                     JSVal global = js_global(c);
-                    JSVal reply = js_call(c, s->input_cb, global, 0, NULL);
+                    JSVal reply = call_event(s, s->input_cb, global, 0, NULL);
                     int provided = reply.tag == JT_BOOL && js_to_bool(c, reply);
                     js_release(c, reply);
                     js_release(c, global);
                     if (provided || s->stop || js_has_exception(c)) break;
                 }
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+                if (s->telemetry) xxds_end_stage(s->telemetry, &ev);
+#endif
                 set_error(s, "target requires input; no input was provided");
                 if (error) *error = s->error;
                 ops->terminate(context, 1);
                 return 0;
             default: break;
         }
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+        if (s->telemetry) xxds_end_stage(s->telemetry, &ev);
+#endif
         if (js_has_exception(s->js)) {
             set_error(s, js_error(s->js));
             if (error) *error = s->error;
@@ -5982,6 +6466,9 @@ static xxdebug_script *new_script(const xxdebugscript_target *target, const char
 
     if (!s) return NULL;
     if (target) s->target = *target;
+#ifdef XXDEBUGSCRIPT_HAVE_EMUL
+    s->telemetry = xxds_emul_telemetry(target);
+#endif
     s->format = XXDEBUGSCRIPT_FORMAT_AUTO;
     s->exit_code = -1;
     if (target_path) {

@@ -9,6 +9,30 @@ function getDescription() {
     return "Runs an Eschalon Setup 3 package with its native /DUMP switch and preserves the guest-written project and setup runtime.";
 }
 
+function getDefaultOptions() {
+    return 'REPORT_PATH=""; REPORT_OUTPUT_DIR=""; MANIFEST_GUEST_DIR=""; REQUIRED_PAYLOADS="[]";';
+}
+
+var reporting = false;
+
+function configureExtractionManifest() {
+    var report = DEBUGGER.getOption("REPORT_PATH");
+    var output = DEBUGGER.getOption("REPORT_OUTPUT_DIR");
+    var directory = DEBUGGER.getOption("MANIFEST_GUEST_DIR");
+    var expected = DEBUGGER.getOption("REQUIRED_PAYLOADS");
+    if (report === "" && output === "" && directory === "" && expected === "[]") return false;
+    if (typeof DEBUGGER.extractionManifest !== "function") throw "Reporting requires CXWindowsEmulator --script";
+    if (typeof expected !== "string") throw "REQUIRED_PAYLOADS must be a JSON array of relative paths";
+    if (directory !== "" && directory.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() !== "c:/windows/desktop")
+        throw "MANIFEST_GUEST_DIR must match C:/Windows/Desktop";
+    var required = JSON.parse(expected);
+    if (!Array.isArray(required)) throw "REQUIRED_PAYLOADS must be a JSON array of relative paths";
+    if (!required.some(function (path) { return typeof path === "string" && path.toLowerCase() === "dumped.spj"; }))
+        required.push("Dumped.spj");
+    DEBUGGER.extractionManifest(report, output, "C:/Windows/Desktop", required, getScriptInfo());
+    return true;
+}
+
 function fileValue(offset, width) {
     if (offset < 0 || offset > Binary.size() - width) throw "Truncated EPSF carrier";
     var value = 0;
@@ -79,6 +103,7 @@ function observeProject() {
             if (!DEBUGGER.reg("eax") || signature !== "TPF0" || bytes <= 4)
                 throw "The guest did not finish writing a Delphi setup project";
             DEBUGGER.log("Guest wrote " + bytes + " bytes to C:\\Windows\\Desktop\\Dumped.spj");
+            if (reporting) DEBUGGER.extractionCheckpoint();
             DEBUGGER.stop();
         });
     });
@@ -86,6 +111,7 @@ function observeProject() {
 
 function init() {
     verifyCarrier();
+    reporting = configureExtractionManifest();
     DEBUGGER.onExit(function () {
         throw "The guest exited before writing its Eschalon setup project";
     });

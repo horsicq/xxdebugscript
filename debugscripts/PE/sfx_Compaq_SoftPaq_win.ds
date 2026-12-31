@@ -10,7 +10,20 @@ function getDescription() {
 }
 
 function getDefaultOptions() {
-    return "ACCEPT_LICENSE=false";
+    return 'ACCEPT_LICENSE=false; REPORT_PATH=""; REPORT_OUTPUT_DIR=""; MANIFEST_GUEST_DIR=""; REQUIRED_PAYLOADS="[]";';
+}
+
+function configureExtractionManifest(allow) {
+    var report = DEBUGGER.getOption("REPORT_PATH");
+    var output = DEBUGGER.getOption("REPORT_OUTPUT_DIR");
+    var directory = DEBUGGER.getOption("MANIFEST_GUEST_DIR");
+    var expected = DEBUGGER.getOption("REQUIRED_PAYLOADS");
+    if (report === "" && output === "" && directory === "" && expected === "[]") return false;
+    if (typeof DEBUGGER.extractionManifest !== "function") throw "Reporting requires CXWindowsEmulator --script";
+    if (typeof expected !== "string") throw "REQUIRED_PAYLOADS must be a JSON array of relative paths";
+    if (!allow) throw "SoftPaq reporting requires ACCEPT_LICENSE=true";
+    DEBUGGER.extractionManifest(report, output, directory, JSON.parse(expected), getScriptInfo());
+    return true;
 }
 
 function dword(offset) {
@@ -35,6 +48,7 @@ function init() {
     if (!checkCarrier()) throw "Expected a Windows Compaq SoftPaq carrier";
     var allow = DEBUGGER.getOption("ACCEPT_LICENSE");
     if (typeof allow !== "boolean") throw "ACCEPT_LICENSE must be true or false";
+    configureExtractionManifest(allow);
     var stage = 0, printed = "";
     DEBUGGER.onOutput(function (text) {
         printed = (printed + text).slice(-4096);

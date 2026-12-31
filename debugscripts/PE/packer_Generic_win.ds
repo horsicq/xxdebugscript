@@ -6,6 +6,7 @@ function getDefaultOptions(){return 'OUTFILE="unpacked.exe";ADD_RELOCS=true;ADD_
 function init(){
  OUTFILE=DEBUGGER.getOption("OUTFILE");
  if(!PE.isPE()||PE.getMachine()!=0x14c)throw "Generic PE32 unpacker requires x86 PE32";
+ if(PE.isSectionNamePresent("kkrunchy"))throw "Generic PE32 unpacker cannot validate Kkrunchy reassembly; use packer_kkrunchy_win.ds";
  DEBUGGER.onExit(function(){if(!saved)throw "Generic PE32 target exited before payload entry";});
  DEBUGGER.create(function(){DEBUGGER.setEntryPointBreakpoint(atEntry);});
 }
@@ -38,6 +39,13 @@ function atPayload(){
  /* WinUpack 0.32 executes a short restoration thunk at the section start
   * before returning to the restored program. It is not the original entry. */
  if(ip>=targetStart&&ip<targetStart+0x30)return;
+ /* Decoder/reassembly stubs can also execute from a written page inside the
+  * payload range. Accept only a page-aligned restored entry or an entry in
+  * the first payload page; otherwise keep watching for the final transfer. */
+ if((ip&0xfff)!==0&&ip>=targetStart+0x1000){
+  DEBUGGER.log("Generic PE32 ignored non-entry written execution at "+hex(ip));
+  return;
+ }
  var output=DEBUGGER.dumpAndRebuildAsPE(ip);
  if(output==null||!output.save(OUTFILE))throw "Generic PE32 cannot save rebuilt payload";
  saved=true;

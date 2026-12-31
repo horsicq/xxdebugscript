@@ -17,6 +17,7 @@ option(BUILD_SHARED_LIBS "Build xxdebugscript as a shared library" OFF)
 option(XXDEBUGSCRIPT_BUILD_TOOLS "Build the xxdebug-script command-line tool" ${_xxdebugscript_top_level})
 option(XXDEBUGSCRIPT_BUILD_TESTS "Build the xxdebugscript tests" ${_xxdebugscript_top_level})
 option(XXDEBUGSCRIPT_BUILD_PRIVATE_TESTS "Enable tests over an external private corpus" OFF)
+option(XXDEBUGSCRIPT_BUILD_FUZZERS "Build Clang libFuzzer targets with ASan and UBSan" OFF)
 option(XXDEBUGSCRIPT_INSTALL "Generate xxdebugscript install rules" ${_xxdebugscript_top_level})
 option(XXDEBUGSCRIPT_WITH_XXDEBUG "Build the xxdebug target adapter" ON)
 option(XXDEBUGSCRIPT_WITH_XXEMUL "Build the direct xxemul target adapter" ON)
@@ -29,6 +30,108 @@ set(XXDEBUGSCRIPT_XXEMUL_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xxemul"
     CACHE PATH "Path to the xxemul source tree")
 set(XXDEBUGSCRIPT_FIXTURE_DIR "${XXDEBUGSCRIPT_XXDEBUG_SOURCE_DIR}/tests/fixtures/bin"
     CACHE PATH "Path to the shared xxdebug test fixtures")
+set(XXDEBUGSCRIPT_FUZZ_SANITIZERS "address,undefined" CACHE STRING
+    "Comma-separated Clang sanitizers used by the fuzz build")
+
+if(XXDEBUGSCRIPT_BUILD_FUZZERS)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "XXDEBUGSCRIPT_BUILD_FUZZERS requires Clang with libFuzzer")
+    endif()
+    if(NOT XXDEBUGSCRIPT_FUZZ_SANITIZERS MATCHES "^(address|undefined)(,(address|undefined))*$")
+        message(FATAL_ERROR "XXDEBUGSCRIPT_FUZZ_SANITIZERS must contain address and/or undefined")
+    endif()
+    # Instrument the library and its static dependencies as well as the entry
+    # points. Otherwise parser bounds errors in dependency objects escape ASan.
+    add_compile_options("-fsanitize=${XXDEBUGSCRIPT_FUZZ_SANITIZERS}")
+    if(MSVC)
+        add_compile_options(/Oy-)
+    else()
+        add_compile_options(-fno-omit-frame-pointer)
+    endif()
+    # clang-cl CMake builds invoke lld-link directly. Compiler-driver
+    # -fsanitize link flags would therefore be ignored, so link the matching
+    # runtimes explicitly on Windows and inherit them in nested executables.
+    if(MSVC)
+        if(NOT MSVC_C_ARCHITECTURE_ID MATCHES "^(x64|X64)$")
+            message(FATAL_ERROR "The clang-cl fuzz build currently supports x64")
+        endif()
+        string(REPLACE "," ";" _xxdebugscript_fuzz_sanitizer_list
+            "${XXDEBUGSCRIPT_FUZZ_SANITIZERS}")
+        set(_xxdebugscript_fuzz_runtime_libraries)
+        foreach(_sanitizer IN LISTS _xxdebugscript_fuzz_sanitizer_list)
+            if(_sanitizer STREQUAL "address")
+                set(_runtime "clang_rt.asan_dynamic-x86_64.lib")
+            else()
+                set(_runtime "clang_rt.ubsan_standalone-x86_64.lib")
+            endif()
+            execute_process(
+                COMMAND "${CMAKE_C_COMPILER}" "--print-file-name=${_runtime}"
+                OUTPUT_VARIABLE _runtime_path
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                COMMAND_ERROR_IS_FATAL ANY)
+            if(NOT EXISTS "${_runtime_path}")
+                message(FATAL_ERROR "Clang runtime not found: ${_runtime_path}")
+            endif()
+            list(APPEND _xxdebugscript_fuzz_runtime_libraries "${_runtime_path}")
+            if(_sanitizer STREQUAL "address")
+                execute_process(
+                    COMMAND "${CMAKE_C_COMPILER}"
+                        "--print-file-name=clang_rt.asan_dynamic_runtime_thunk-x86_64.lib"
+                    OUTPUT_VARIABLE _thunk_path
+                    OUTPUT_STRIP_TRAILING_WHITESPACE
+                    COMMAND_ERROR_IS_FATAL ANY)
+                if(NOT EXISTS "${_thunk_path}")
+                    message(FATAL_ERROR "Clang ASan runtime thunk not found: ${_thunk_path}")
+                endif()
+                # Match clang-cl's dynamic-CRT Windows driver: the thunk must
+                # be whole-archived to initialize ASan before instrumented code.
+                add_link_options("-INCLUDE:__asan_seh_interceptor"
+                    "-WHOLEARCHIVE:${_thunk_path}")
+                execute_process(
+                    COMMAND "${CMAKE_C_COMPILER}"
+                        "--print-file-name=clang_rt.asan_dynamic-x86_64.dll"
+                    OUTPUT_VARIABLE XXDEBUGSCRIPT_FUZZ_ASAN_DLL
+                    OUTPUT_STRIP_TRAILING_WHITESPACE
+                    COMMAND_ERROR_IS_FATAL ANY)
+                if(NOT EXISTS "${XXDEBUGSCRIPT_FUZZ_ASAN_DLL}")
+                    message(FATAL_ERROR "Clang ASan DLL not found: ${XXDEBUGSCRIPT_FUZZ_ASAN_DLL}")
+                endif()
+            endif()
+        endforeach()
+        execute_process(
+            COMMAND "${CMAKE_C_COMPILER}" "--print-file-name=clang_rt.fuzzer-x86_64.lib"
+            OUTPUT_VARIABLE XXDEBUGSCRIPT_FUZZ_LIBFUZZER_LIBRARY
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            COMMAND_ERROR_IS_FATAL ANY)
+        if(NOT EXISTS "${XXDEBUGSCRIPT_FUZZ_LIBFUZZER_LIBRARY}")
+            message(FATAL_ERROR "Clang libFuzzer runtime not found: ${XXDEBUGSCRIPT_FUZZ_LIBFUZZER_LIBRARY}")
+        endif()
+        link_libraries(${_xxdebugscript_fuzz_runtime_libraries})
+    else()
+        add_link_options("-fsanitize=${XXDEBUGSCRIPT_FUZZ_SANITIZERS}")
+    endif()
+endif()
+
+function(xxdebugscript_stage_fuzz_runtime target)
+    if(XXDEBUGSCRIPT_FUZZ_ASAN_DLL)
+        # The DLL can live outside clang-cl's bin directory. Stage its exact
+        # matching version instead of relying on an unrelated system copy.
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${XXDEBUGSCRIPT_FUZZ_ASAN_DLL}" "$<TARGET_FILE_DIR:${target}>"
+            VERBATIM)
+    endif()
+endfunction()
+
+function(xxdebugscript_stage_fuzz_runtimes_in directory)
+    get_property(_targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_target IN LISTS _targets)
+        get_target_property(_type "${_target}" TYPE)
+        if(_type STREQUAL "EXECUTABLE")
+            xxdebugscript_stage_fuzz_runtime("${_target}")
+        endif()
+    endforeach()
+endfunction()
 
 function(xxdebugscript_add_dependencies)
     # Keep dependency build options scoped to this directory's dependencies.
@@ -82,6 +185,12 @@ function(xxdebugscript_add_dependencies)
             "${CMAKE_CURRENT_BINARY_DIR}/_deps/xxemul" EXCLUDE_FROM_ALL)
     endif()
     if(NOT TARGET xxfclib::xxfclib)
+        if(XXDEBUGSCRIPT_BUILD_FUZZERS)
+            # The focused profile contains the exact interpreter, PE/CLI and
+            # packer-decoder closure without instrumenting unrelated formats.
+            set(XXFC_BUILD_PROFILE native_emul CACHE STRING "xxfclib source profile" FORCE)
+            set(XXFC_EMUL_DEBUGSCRIPT ON CACHE BOOL "Include debugger-script parser dependencies" FORCE)
+        endif()
         add_subdirectory("${XXDEBUGSCRIPT_XXFCLIB_SOURCE_DIR}"
             "${CMAKE_CURRENT_BINARY_DIR}/_deps/xxfclib" EXCLUDE_FROM_ALL)
     endif()
@@ -113,7 +222,8 @@ if(XXDEBUGSCRIPT_WITH_XXDEBUG)
     target_link_libraries(xxdebugscript PUBLIC xxdebug::xxdebug)
 endif()
 if(XXDEBUGSCRIPT_WITH_XXEMUL)
-    target_sources(xxdebugscript PRIVATE src/xxdebugscript_xxemul.c
+    target_compile_definitions(xxdebugscript PRIVATE XXDEBUGSCRIPT_HAVE_EMUL=1)
+    target_sources(xxdebugscript PRIVATE src/xxdebugscript_xxemul.c src/xxdebugscript_telemetry.c src/xxdebugscript_telemetry.h
         include/xxdebugscript/xxdebugscript_xxemul.h)
     target_link_libraries(xxdebugscript PUBLIC xxemul::xxemul)
     # The adapter reads cdisasm's CPU numbers itself, and xxemul does not pass
@@ -148,6 +258,7 @@ if(XXDEBUGSCRIPT_BUILD_TOOLS)
         message(FATAL_ERROR "xxdebug-script needs at least one target adapter. Disable XXDEBUGSCRIPT_BUILD_TOOLS for a custom-target-only build.")
     endif()
     add_executable(xxdebugscript_cli tools/xxdebugscript_cli.c)
+    xxdebugscript_stage_fuzz_runtime(xxdebugscript_cli)
     set_target_properties(xxdebugscript_cli PROPERTIES OUTPUT_NAME xxdebug-script)
     target_link_libraries(xxdebugscript_cli PRIVATE xxdebugscript::xxdebugscript)
     target_compile_definitions(xxdebugscript_cli PRIVATE
@@ -161,6 +272,10 @@ endif()
 
 if(XXDEBUGSCRIPT_BUILD_PRIVATE_TESTS AND BUILD_TESTING)
     add_subdirectory(private_tests)
+endif()
+
+if(XXDEBUGSCRIPT_BUILD_FUZZERS)
+    add_subdirectory(fuzz)
 endif()
 
 if(XXDEBUGSCRIPT_INSTALL)
