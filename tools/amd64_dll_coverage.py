@@ -303,6 +303,33 @@ def validate_manifest(manifest, manifest_path):
             "families": family_map, "reference_reports": reference_reports}
 
 
+AMD64_FAMILY_NOTES = {
+    "PE/packer_MPRESS_win.ds":
+        "AMD64 x64 EXE replay is verified via native-pe-routes.json public_test fixtures, but strict "
+        "three-stage AMD64/DLL evidence is not declared: MPress 2.19 refuses DLLs with TLS callbacks "
+        "('TLS callbacks are not supported in this version'), and its DLL dumps have forwarder strings "
+        "outside DataDirectory[0] bounds and stripped live .reloc (no alternate-base load); MPress x64 "
+        "DLL .pdata Unwind V2 records are now accepted by the rebuilder",
+    "PE/packer_UPX_win.ds":
+        "UPX is excluded from the non-UPX family set",
+}
+
+
+def adapter_reason(adapter_report):
+    if adapter_report["status"] == "passed":
+        return ""
+    if not adapter_report.get("latest"):
+        return "%s: missing_fixture (no evidence records for this configuration and adapter)" % adapter_report["adapter"]
+    stage_problems = []
+    for name, result in adapter_report["latest"].get("stages", {}).items():
+        if result.get("status") != "passed":
+            errors = result.get("errors") or ["stage status=%s" % result.get("status")]
+            stage_problems.append("%s: %s" % (name, "; ".join(str(e)[:200] for e in errors[:2])))
+    if not stage_problems:
+        stage_problems.append("adapter status=%s" % adapter_report["status"])
+    return "%s: %s" % (adapter_report["adapter"], " | ".join(stage_problems))
+
+
 def build_report(manifest_path, evidence_path=None, corpus=None):
     manifest_path = Path(manifest_path).resolve()
     manifest = read_json(manifest_path)
@@ -334,17 +361,31 @@ def build_report(manifest_path, evidence_path=None, corpus=None):
                 else:
                     status = "missing_fixture"
                     result = None
-                adapter_reports.append({"adapter": adapter, "status": status, "latest": result})
+                adapter_entry = {"adapter": adapter, "status": status, "latest": result}
+                adapter_entry["reason"] = adapter_reason(adapter_entry)
+                adapter_reports.append(adapter_entry)
             states = [item["status"] for item in adapter_reports]
             config_status = ("passed" if states and all(value == "passed" for value in states)
                              else "failed" if "failed" in states else "missing_fixture")
-            configuration_reports.append(dict(configuration, execution=adapter_reports,
-                                              status=config_status))
+            config_report = dict(configuration, execution=adapter_reports, status=config_status)
+            config_report["reason"] = ("" if config_status == "passed" else
+                                       "; ".join(item["reason"] for item in adapter_reports if item["reason"]))
+            configuration_reports.append(config_report)
         states = [item["status"] for item in configuration_reports]
         status = ("passed" if states and all(value == "passed" for value in states)
                   else "failed" if "failed" in states else "missing_fixture")
+        if status == "passed":
+            reason = ""
+        elif not configuration_reports:
+            reason = ("no producer configurations with replayable AMD64/DLL capture evidence are declared "
+                      "for this family; left unverified, not considered working")
+            note = AMD64_FAMILY_NOTES.get(script)
+            if note:
+                reason += "; " + note
+        else:
+            reason = "; ".join(item["reason"] for item in configuration_reports if item["reason"])
         family_reports.append({"script": script, "producer": family["producer"], "status": status,
-                               "configurations": configuration_reports})
+                               "configurations": configuration_reports, "reason": reason})
     status_counts = Counter(item["status"] for item in family_reports)
     stage_counts = Counter()
     for family in family_reports:

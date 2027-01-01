@@ -25,6 +25,7 @@ static void usage(FILE *out)
           "             [--image-base ADDRESS] [--options 'NAME=value; ...']\n"
           "             [--native-dll NAME ...] (emulators; explicit --format pe32|pe64)\n"
           "             [--activation-context] (default EXE context; same engine/format limits)\n"
+          "             [--windows-dep auto|off|on] (emulated Windows: run code from data pages)\n"
           "             [--script FILE] TARGET [args...]\n"
           "--telemetry FILE writes JSON Lines to a new file with --emul --script.\n"
           "--emul uses xxemul directly; --debug-emul uses xxdebug's emulator backend.\n"
@@ -156,6 +157,13 @@ int main(int argc, char **argv)
             image_base = (uint64_t)parsed;
         }
         else if (!strcmp(argv[i], "--capture")) flags |= XXDEBUGSCRIPT_LAUNCH_CAPTURE_OUTPUT;
+        else if (!strcmp(argv[i], "--windows-dep") && i + 1 < argc) {
+            const char *mode = argv[++i];
+            flags &= ~(XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_OFF | XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_ON);
+            if (!strcmp(mode, "off")) flags |= XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_OFF;
+            else if (!strcmp(mode, "on")) flags |= XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_ON;
+            else if (strcmp(mode, "auto")) { fputs("--windows-dep expects auto, off or on\n", stderr); return 2; }
+        }
         else if (!strcmp(argv[i], "--format") && i + 1 < argc) {
             if (!parse_format(argv[++i], &format)) { fputs("invalid image format\n", stderr); return 2; }
         } else if (!strcmp(argv[i], "--script") && i + 1 < argc) script_path = argv[++i];

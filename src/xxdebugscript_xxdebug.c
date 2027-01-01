@@ -125,11 +125,14 @@ static xxdebugscript_status debugger_launch(void *context, const xxdebugscript_l
         case XXDEBUGSCRIPT_FORMAT_MACHO_ARM64E: launch.format = XXDEBUG_FORMAT_MACHO_ARM64E; break;
         default: return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     }
-    if (options->flags & ~(XXDEBUGSCRIPT_LAUNCH_BREAK_ON_ENTRY | XXDEBUGSCRIPT_LAUNCH_NEW_CONSOLE | XXDEBUGSCRIPT_LAUNCH_CAPTURE_OUTPUT))
+    if (options->flags & ~(XXDEBUGSCRIPT_LAUNCH_BREAK_ON_ENTRY | XXDEBUGSCRIPT_LAUNCH_NEW_CONSOLE | XXDEBUGSCRIPT_LAUNCH_CAPTURE_OUTPUT |
+                           XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_OFF | XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_ON))
         return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     if (options->flags & XXDEBUGSCRIPT_LAUNCH_BREAK_ON_ENTRY) launch.flags |= XXDEBUG_LAUNCH_BREAK_ON_ENTRY;
     if (options->flags & XXDEBUGSCRIPT_LAUNCH_NEW_CONSOLE) launch.flags |= XXDEBUG_LAUNCH_NEW_CONSOLE;
     if (options->flags & XXDEBUGSCRIPT_LAUNCH_CAPTURE_OUTPUT) launch.flags |= XXDEBUG_LAUNCH_CAPTURE_OUTPUT;
+    if (options->flags & XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_OFF) launch.flags |= XXDEBUG_LAUNCH_WINDOWS_DEP_OFF;
+    if (options->flags & XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_ON) launch.flags |= XXDEBUG_LAUNCH_WINDOWS_DEP_ON;
     return script_status(xxdebug_launch((xxdebug *)context, &launch));
 }
 

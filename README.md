@@ -62,6 +62,11 @@ constructor uses the same address. An explicit address breakpoint still
 observes the earlier call. If initialization exits, the entry callback
 does not run.
 
+`DEBUGGER.setWindowsDep("off")` in `init()` lets an emulated Windows program
+run code from its data pages, `"on"` forbids it, and `"auto"` keeps the
+`--windows-dep` option, by default what Windows does for that program. A real
+process ignores the setting.
+
 For a universal Mach-O file, automatic selection uses the same enabled
 CPU preference as the debugger. To select a specific slice, use
 `--format macho-i386`, `macho-arm`, `macho-x64`, `macho-arm64` or
@@ -517,7 +522,7 @@ Run the UI scripts with `CXWindowsEmulator --ui-script`. The three PE
 extractors below use `CXWindowsEmulator --script` and the same
 `--script-options` format. Their reports identify the producer API as
 `DEBUGGER.extractionManifest` and have no selectable components. They
-require at least one final file in the journal under the fresh guest
+require at least one final file under the fresh guest
 directory. Specifying a directory in the manifest does not redirect writes.
 
 - Compaq SoftPaq requires `ACCEPT_LICENSE=true`, all three guest prompts
@@ -537,16 +542,28 @@ publish a report. A normal exit still requires `"guestExitCode": 0`.
 Leave all four reporting options at their defaults to disable reporting.
 
 Both host paths must have existing parent directories and must not already
-exist. They are rejected when they are inside mounted input roots. The report
+exist. They are rejected when they are inside mounted input roots, also when
+a network share or another name leads there. The report
 must also be outside `REPORT_OUTPUT_DIR`. Scripts validate the requested guest
 destination and required payloads before publishing output. A rejected
 password/license path, a nonzero guest exit, a missing required payload, or an
 unsafe/colliding path produces no successful report.
 
 The output directory uses the normal Windows snapshot layout (`C/`, `D/`, and
-so on). The JSON report contains final file hashes and sizes, raw journal
-before/after changes, registry changes, selected components, required payload
-results, and script/producer identity. It deliberately has no timestamps or
+so on). The JSON report contains:
+
+- `files` and `requiredPayloads`: every file that is in the guest directory at
+  the end, with its size and hash. `movedFrom` is its first path when the
+  file, or a directory above it, was renamed or moved.
+- `changes`: the raw journal of file operations, in order.
+- `registryChanges`: each registry key and value that differs from the state
+  before the run, with the type and the data in hexadecimal. `name` is `null`
+  for a key and empty for a default value. Changes made by child processes are
+  included. With a saved registry the report starts from its content, and the
+  new `Registry.ini` goes to the output directory.
+- `selectedComponents` and the script/producer identity.
+
+The report deliberately has no timestamps or
 host output path, so equivalent runs can be compared directly. A zero guest
 exit alone is not treated as payload verification.
 

@@ -143,6 +143,11 @@ typedef uint32_t xxdebugscript_launch_flags;
 #define XXDEBUGSCRIPT_LAUNCH_BREAK_ON_ENTRY UINT32_C(1)
 #define XXDEBUGSCRIPT_LAUNCH_NEW_CONSOLE UINT32_C(2)
 #define XXDEBUGSCRIPT_LAUNCH_CAPTURE_OUTPUT UINT32_C(4)
+/* Emulated Windows programs: data pages always or never run code. Neither flag:
+ * as Windows decides. A real process ignores both. DEBUGGER.setWindowsDep()
+ * sets them from a script. */
+#define XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_OFF UINT32_C(8)
+#define XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_ON UINT32_C(16)
 
 typedef struct xxdebugscript_launch_options {
     const char *path;

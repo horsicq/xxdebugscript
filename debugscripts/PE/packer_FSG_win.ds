@@ -15,7 +15,7 @@ function getDescription() {
 }
 
 function getDefaultOptions() {
-    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_IMAGE_SIZE=0x10000000;';
+    return 'OUTFILE="unpacked.exe"; ADD_RELOCS=true; ADD_OVERLAY=false; MAX_IMAGE_SIZE=0x10000000; WINDOWS_DEP="off";';
 }
 function fileValue(offset, width) {
     if (offset < 0 || width < 1 || offset > Binary.size() - width) throw "truncated PE metadata";
@@ -38,6 +38,8 @@ function init() {
     if (typeof DEBUGGER.getOption("ADD_RELOCS") != "boolean" || typeof DEBUGGER.getOption("ADD_OVERLAY") != "boolean")
         throw "ADD_RELOCS and ADD_OVERLAY must be booleans";
     bounded(MAX_IMAGE_SIZE,0x1000,0x10000000,"MAX_IMAGE_SIZE");
+    /* FSG 1.33 runs its unpacked code from sections without the execute flag. */
+    DEBUGGER.setWindowsDep(DEBUGGER.getOption("WINDOWS_DEP"));
     if (Binary.size() < 64 || fileValue(0,2) != 0x5a4d) throw "expected a Windows PE";
     var nt = fileValue(60,4);
     if (nt > Binary.size()-24 || fileValue(nt,4) != 0x4550 || fileValue(nt+4,2) != 0x14c)

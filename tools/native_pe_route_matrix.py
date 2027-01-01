@@ -385,6 +385,75 @@ def route_status(adapters):
     return "unverified"
 
 
+KNOWN_ROUTE_REASONS = {
+    "PE/protector_VMProtect_win.ds":
+        "disabled fail-closed VMProtect entry point: accepts only externally supplied transition "
+        "information and marks remaining virtualized code; no automatic profiles exist and the result "
+        "is not devirtualization",
+    "PE/protector_VMProtect_win_auto.ds":
+        "no validated VMProtect auto-unpack profile is enabled; no owned file with known producer version, "
+        "options and unprotected original is supplied, and output would not be devirtualization",
+    "PE/protector_PESpin_win.ds":
+        "on the available PESpin 1.33 corpus (in_bcc/in_fpc/in_nim/in_rust/in_tcc) the unpack script fails "
+        "with 'target exited before the restored entry was reached' or 'invalid Delphi RTL resume state' "
+        "(script scope is restored MSVC/Delphi code); PESpin 1.33 emulation is covered by a separate test",
+    "PE/packer_Petite_win.ds":
+        "Petite candidates unpack in both adapters, but the corpus folder supplies no pack.log/pack.bat "
+        "and the producer version cannot be verified from evidence",
+    "PE/protector_QuickPack_NT_win.ds":
+        "QuickPack 0.1 candidates in F:/tests/packers are rejected (they are not QuickPack NT)",
+}
+
+
+def adapter_reason(adapter_report):
+    if adapter_report["status"] == "verified":
+        return ""
+    fixtures = adapter_report["fixtures"]
+    adapter = adapter_report["adapter"]
+    if not fixtures:
+        return "%s: no positive fixture is declared for this adapter" % adapter
+    counts = Counter(item["status"] for item in fixtures)
+    detail = ", ".join("%s=%d" % pair for pair in sorted(counts.items()))
+    errors = []
+    for item in fixtures:
+        latest = item.get("latest_result") or {}
+        message = latest.get("evidence_error") or latest.get("error")
+        if not message and item["status"] == "verified":
+            continue
+        if not message:
+            message = "fixture status %s without a passing record" % item["status"]
+        message = str(message)
+        if message not in errors and len(errors) < 2:
+            errors.append(message[:240])
+    text = "%s: status=%s (%s)" % (adapter, adapter_report["status"], detail)
+    if errors:
+        text += "; " + " | ".join(errors)
+    return text
+
+
+def route_reason(route, route_report, adapter_reports):
+    if route_report["status"] == "verified":
+        return ""
+    parts = [adapter_reason(adapter) for adapter in adapter_reports
+             if adapter["status"] != "verified"]
+    parts = [part for part in parts if part]
+    if not adapter_reports:
+        parts.append("route declares no verification adapters")
+    if route["fixtures"]["positive"] and not any(item.get("latest_result") for adapter in adapter_reports
+                                                 for item in adapter["fixtures"]):
+        parts.append("declared positive fixtures have no records in the supplied results; "
+                     "run pack_corpus_runner with --verify-command and pass --results")
+    if not route["fixtures"]["positive"] and route["coverage"] != "external_private_corpus":
+        parts.append("no verified replayable positive fixture is attached for this route (coverage=%s); "
+                     "left unverified, not considered working" % route["coverage"])
+    known = KNOWN_ROUTE_REASONS.get(route["script"])
+    if known:
+        parts.append(known)
+    if not parts:
+        parts.append("route is not verified in the supplied results (status=%s)" % route_report["status"])
+    return "; ".join(parts)
+
+
 def build_report(manifest_path, results_path=None, database=None, corpus=None, script_dir=None):
     manifest_path = Path(manifest_path).resolve()
     manifest = read_json(manifest_path)
@@ -423,13 +492,15 @@ def build_report(manifest_path, results_path=None, database=None, corpus=None, s
                                                 pair[1]["fixture"]))
             verified_items.sort(key=lambda pair: (str(pair[0].get("timestamp") or ""),
                                                   pair[1]["fixture"]))
-            adapter_reports.append({
+            adapter_entry = {
                 "adapter": adapter,
                 "status": adapter_status(fixture_reports),
                 "fixtures": fixture_reports,
                 "latest_result": latest_items[-1][0] if latest_items else None,
                 "last_verified": verified_items[-1][0] if verified_items else None,
-            })
+            }
+            adapter_entry["reason"] = adapter_reason(adapter_entry)
+            adapter_reports.append(adapter_entry)
         effective_coverage = route["coverage"]
         if effective_coverage != "public_test" and external.get(route["script"]):
             effective_coverage = "external_private_corpus"
@@ -445,6 +516,7 @@ def build_report(manifest_path, results_path=None, database=None, corpus=None, s
         verified.sort(key=lambda item: str(item.get("timestamp") or ""))
         route_report["latest_result"] = latest[-1] if latest else None
         route_report["last_verified"] = verified[-1] if verified else None
+        route_report["reason"] = route_reason(route, route_report, adapter_reports)
         route_reports.append(route_report)
 
     status_counts = Counter(route["status"] for route in route_reports)

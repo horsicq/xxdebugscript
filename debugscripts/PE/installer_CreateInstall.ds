@@ -3,15 +3,22 @@
 
 // Script metadata identifies this workflow to the host.
 function getScriptInfo() {
-    return { name: "CreateInstall", version: "1.0.0" };
+    return { name: "CreateInstall", version: "1.1.0" };
 }
 
 function getDescription() {
-    return "Runs a classic CreateInstall package in the Windows guest. ACCEPT_LICENSE authorizes accepting the displayed license.";
+    return "Runs a classic or version 8 CreateInstall package in the Windows guest. ACCEPT_LICENSE authorizes accepting the displayed license.";
 }
 
 function getDefaultOptions() {
     return 'ACCEPT_LICENSE=false; SAVE_REGISTRY=true; INACTIVITY_TIMEOUT_MS=-1; TOTAL_TIMEOUT_MS=-1; REPORT_PATH=""; REPORT_OUTPUT_DIR=""; MANIFEST_GUEST_DIR=""; REQUIRED_PAYLOADS="[]"; TIMEOUT_MS=180000;';
+}
+
+function guestDirectory(path) {
+    return /^[Cc]:[\\/]/.test(path) && !/[:*?"<>|\x00-\x1f]/.test(path.slice(2)) &&
+        path.slice(3).split(/[\\/]+/).every(function (part) {
+            return part !== "." && part !== "..";
+        });
 }
 
 // Start the target-specific workflow.
@@ -53,7 +60,7 @@ function init() {
         throw "TIMEOUT_MS must be an integer from 1 through 3600000";
     if (!saveRegistry) WINDOWS.useMemoryRegistry();
 
-    var destination = "", sawProgress = false;
+    var destination = "", sawProgress = false, lastPage = "", typed = "";
     var inactivityTimeout = DEBUGGER.getOption("INACTIVITY_TIMEOUT_MS");
     var totalTimeout = DEBUGGER.getOption("TOTAL_TIMEOUT_MS");
     if (typeof inactivityTimeout !== "number" || !isFinite(inactivityTimeout) ||
@@ -107,10 +114,7 @@ function init() {
             var ok = findControl(1, "button");
             if (path && ok && findControl(1000, "group") && findControl(1007, "button")) {
                 if (destination || !ok.enabled || !path.title) continue;
-                if (!/^[Cc]:[\\/]/.test(path.title) || /[:*?"<>|\x00-\x1f]/.test(path.title.slice(2)) ||
-                    path.title.slice(3).split(/[\\/]+/).some(function (part) {
-                        return part === "." || part === "..";
-                    }))
+                if (!guestDirectory(path.title))
                     throw "CreateInstall requires a destination inside guest drive C";
                 destination = path.title;
                 return ok.uuid;
@@ -121,6 +125,64 @@ function init() {
             })) {
                 sawProgress = true;
                 continue;
+            }
+            // Version 8 shows each page as a dialog inside the titled wizard window.
+            var wizard = visible.some(function (object) {
+                return object.uuid === dialog.parentUuid && object.role === "dialog";
+            });
+            var next = findControl(1008, "button");
+            if (wizard && findControl(2001, "label") && findControl(2003, "label") && controls.some(function (object) {
+                return object.controlId === 2008;
+            })) {
+                // The guest creates the copying page with a Next button and hides it. A click before that ends the copying.
+                if (!next && destination) sawProgress = true;
+                if (!next || !sawProgress) continue;
+            }
+            if (wizard && !next && findControl(2, "button")) continue; // The Next button is not there yet.
+            if (wizard && next) {
+                var caption = next.title.replace(/&/g, "").trim();
+                // The guest creates the page first and fills in its texts later.
+                if (!caption || !next.enabled) continue;
+                if (!/^(next\s*>?|install|finish|close|ok)$/i.test(caption))
+                    throw "Unrecognized CreateInstall action '" + next.title + "'";
+                var folder = findControl(2002, "group") && findControl(2004, "button") && findControl(2003, "edit");
+                if (folder) {
+                    if (!folder.title) continue;
+                    if (!guestDirectory(folder.title)) {
+                        // Another drive of the author's computer: keep the last folder name on drive C.
+                        var leaf = folder.title.replace(/[\\/]+$/, "").split(/[\\/:]+/).pop();
+                        if (!guestDirectory("C:\\" + leaf) || !leaf)
+                            throw "CreateInstall requires a destination inside guest drive C";
+                        if (typed) continue;
+                        typed = "C:\\" + leaf;
+                        return WINDOWS.typeText(folder.uuid, new Array(folder.title.length + 1).join("\b") + typed);
+                    }
+                    if (typed && folder.title !== typed) continue;
+                    destination = folder.title;
+                } else if (controls.some(function (object) {
+                    return /^(radio|checkbox)$/.test(object.role) || object.role === "edit" && object.title ||
+                        /licen[sc]e/i.test(object.title);
+                })) {
+                    if (controls.some(function (object) {
+                        return /licen[sc]e|agree/i.test(object.title);
+                    }) && !acceptLicense) throw "CreateInstall requires license acceptance. Set ACCEPT_LICENSE=true to accept it.";
+                    var agreement = controls.filter(function (object) {
+                        return /^(radio|checkbox)$/.test(object.role) && /\b(agree|accept)\b/i.test(object.title) &&
+                            !/\b(not|don't)\b/i.test(object.title);
+                    })[0];
+                    if (agreement && agreement.checkState === 0) return WINDOWS.setCheckState(agreement.uuid, 1);
+                    var launch = controls.filter(function (object) {
+                        return object.role === "checkbox" && object.checkState === 1 && sawProgress &&
+                            /\b(run|launch|start|read\s*me|view|open|show)\b/i.test(object.title);
+                    })[0];
+                    if (launch) return WINDOWS.setCheckState(launch.uuid, 0);
+                }
+                var page = dialog.uuid + controls.map(function (object) {
+                    return object.controlId;
+                }).sort().join() + caption;
+                if (page === lastPage) continue;
+                lastPage = page;
+                return next.uuid;
             }
             if (controls.some(function (object) {
                 return object.role === "button" && object.enabled && object.controlId !== 61536 && object.title.trim();

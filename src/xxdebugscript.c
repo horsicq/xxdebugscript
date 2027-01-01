@@ -205,6 +205,7 @@ struct xxdebug_script {
 
     char *error;
     OptionList defaults, overrides;
+    int launched; /* the target exists: launch settings are final */
     int running;
 
     /* xxdebug_script_set_poll: the caller's callback, and whether it cancelled. */
@@ -2953,7 +2954,9 @@ static uint8_t *rebuild_pe(xxdebug_script *s, uint64_t oep, uint64_t requested_b
                     cursor += (uint32_t)strlen(delay_mods[m].module) + 1u;
                     if (cursor & 1u) cursor++;
                 }
-                delay_dir_size = cursor - delay_desc_rva;
+                /* DataDirectory Size is the descriptor table extent (like the
+                 * import directory above), not the trailing ILT/string block. */
+                delay_dir_size = (uint32_t)(delay_mod_count + 1) * 32u;
             }
             if (reloc_size) {
                 cursor = (cursor + 3u) & ~3u;
@@ -4795,6 +4798,21 @@ static JSVal dbg_create(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
     S(u)->wants_debug = 1;
     return js_undefined();
 }
+/* "auto" keeps what the caller chose, by default what Windows does. */
+static JSVal dbg_set_windows_dep(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
+{
+    xxdebug_script *s = S(u);
+    const char *mode = argc == 1 && argv[0].tag == JT_STR ? js_str_data(argv[0]) : "";
+    uint32_t flag;
+    (void)self;
+    if (!strcmp(mode, "auto")) flag = 0u;
+    else if (!strcmp(mode, "off")) flag = XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_OFF;
+    else if (!strcmp(mode, "on")) flag = XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_ON;
+    else return js_throw(c, "setWindowsDep expects \"auto\", \"off\" or \"on\"");
+    if (s->launched) return js_throw(c, "setWindowsDep must be called before the program starts");
+    if (flag) s->flags = (s->flags & ~(XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_OFF | XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_ON)) | flag;
+    return js_undefined();
+}
 static JSVal dbg_on_step(JSCtx *c, JSVal self, int argc, JSVal *argv, void *u)
 {
     (void)self;
@@ -6013,6 +6031,7 @@ static void install_debugger_methods(xxdebug_script *s, JSVal dbg)
     void *u = s;
 
     js_def_method(c, dbg, "onStep", dbg_on_step, 1, u);
+    js_def_method(c, dbg, "setWindowsDep", dbg_set_windows_dep, 1, u);
     js_def_method(c, dbg, "onInput", dbg_on_input, 1, u);
     js_def_method(c, dbg, "onExit", dbg_on_exit, 1, u);
     js_def_method(c, dbg, "exitCode", dbg_exit_code, 0, u);
@@ -6285,6 +6304,7 @@ static int drive(xxdebug_script *s, const char **error)
         opt.argv = self_argv;
     }
     st = ops->launch(context, &opt);
+    s->launched = 1;
     if (st != XXDEBUGSCRIPT_OK) {
         /* Only annotate launch failures for an ELF shared object. A regular
          * program may accept an unrelated argument named --export. */

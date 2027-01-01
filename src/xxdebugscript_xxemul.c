@@ -501,7 +501,8 @@ static xxdebugscript_status emul_launch(void *context, const xxdebugscript_launc
     uint64_t mapped_entry = 0u;
     if (options == NULL || options->path == NULL || options->argc < 0 || (options->argc && options->argv == NULL)) return XXDEBUGSCRIPT_E_INVALID_ARGUMENT;
     if (target->phase != EMUL_IDLE) return XXDEBUGSCRIPT_E_STATE;
-    if (options->flags & ~(XXDEBUGSCRIPT_LAUNCH_BREAK_ON_ENTRY | XXDEBUGSCRIPT_LAUNCH_CAPTURE_OUTPUT)) return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    if (options->flags & ~(XXDEBUGSCRIPT_LAUNCH_BREAK_ON_ENTRY | XXDEBUGSCRIPT_LAUNCH_CAPTURE_OUTPUT | XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_OFF |
+                           XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_ON)) return XXDEBUGSCRIPT_E_UNSUPPORTED;
     if (target->process_prepared) {
         if (options->format != XXDEBUGSCRIPT_FORMAT_AUTO && options->format != target->format)
             return XXDEBUGSCRIPT_E_BAD_IMAGE;
@@ -546,6 +547,9 @@ static xxdebugscript_status emul_launch(void *context, const xxdebugscript_launc
         } else if (xxemul_get_region_address(target->emulator) != options->image_base) return XXDEBUGSCRIPT_E_STATE;
     }
     if (current_mode(target->emulator) == XXDEBUGSCRIPT_MODE_UNKNOWN) return XXDEBUGSCRIPT_E_UNSUPPORTED;
+    if (options->flags & (XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_OFF | XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_ON))
+        (void)xxemul_windows_set_dep(target->emulator,
+                                     (options->flags & XXDEBUGSCRIPT_LAUNCH_WINDOWS_DEP_OFF) ? XXEMUL_WINDOWS_DEP_OFF : XXEMUL_WINDOWS_DEP_ON);
     argv = options->argv;
     argc = options->argc;
     if (!argc) {

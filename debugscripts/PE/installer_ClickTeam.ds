@@ -2,7 +2,7 @@
 // Author: hors <horsicq@gmail.com>
 
 function getScriptInfo() {
-    return { name: "Clickteam Install Creator", version: "1.0.0" };
+    return { name: "Clickteam Install Creator", version: "1.1.0" };
 }
 
 function getDescription() {
@@ -14,7 +14,7 @@ function getDefaultOptions() {
 }
 
 function guestDirectory(path) {
-    if (!/^[Cc]:[\\/]/.test(path) || /[:*?"<>|\x00-\x1f]/.test(path.slice(2))) return false;
+    if (!/^[A-Za-z]:[\\/]/.test(path) || /[:*?"<>|\x00-\x1f]/.test(path.slice(2))) return false;
     var parts = path.slice(3).split(/[\\/]+/).filter(function (part) {
         return part.length !== 0;
     });
@@ -62,7 +62,7 @@ function init() {
         throw "TIMEOUT_MS must be an integer from 1 through 3600000";
     if (!saveRegistry) WINDOWS.useMemoryRegistry();
 
-    var lastAction = "", destination = "", createdDestination = "", started = false;
+    var lastAction = "", typed = false, destination = "", createdDestination = "", started = false, sawProgress = false;
     var inactivityTimeout = DEBUGGER.getOption("INACTIVITY_TIMEOUT_MS");
     var totalTimeout = DEBUGGER.getOption("TOTAL_TIMEOUT_MS");
     if (typeof inactivityTimeout !== "number" || !isFinite(inactivityTimeout) ||
@@ -80,7 +80,7 @@ function init() {
         if (typeof exitCode !== "undefined") {
             if (exitCode !== 0) throw "Clickteam Install Creator exited with status " + exitCode;
             if (!started) throw "Clickteam Install Creator exited before installation began";
-            if (saveRegistry) WINDOWS.exportRegistry(destination || "C:/");
+            if (saveRegistry) WINDOWS.exportRegistry(/^C:/i.test(destination) ? destination : "C:/");
             recordExtractionSelection(destination || manifestDirectory, []);
             return true;
         }
@@ -88,9 +88,32 @@ function init() {
         var visible = objects.filter(function (object) {
             return object.active && object.visible;
         });
+        var byId = {};
+        objects.forEach(function (object) {
+            byId[object.uuid] = object;
+        });
+        function descendsFrom(object, parent) {
+            var steps = objects.length;
+            while (object && object.parentUuid && steps-- > 0) {
+                if (object.parentUuid === parent.uuid) return true;
+                object = byId[object.parentUuid];
+            }
+            return false;
+        }
         var root = visible.filter(function (object) {
             return object.className === "InstItClass";
         })[0];
+        if (!root) {
+            // A full-screen package disables its main window and shows the wizard in a dialog of its own.
+            var wizards = visible.filter(function (object) {
+                return object.role === "dialog" && objects.some(function (child) {
+                    return child.role === "button" && child.controlId === 1045 && descendsFrom(child, object);
+                });
+            });
+            root = wizards.filter(function (object) {
+                return !wizards.some(function (other) { return descendsFrom(object, other); });
+            })[0];
+        }
         if (!root) {
             var modal = visible.filter(function (object) {
                 return object.role === "dialog" && visible.some(function (child) {
@@ -124,18 +147,6 @@ function init() {
             return undefined;
         }
 
-        var byId = {};
-        objects.forEach(function (object) {
-            byId[object.uuid] = object;
-        });
-        function descendsFrom(object, parent) {
-            var steps = objects.length;
-            while (object && object.parentUuid && steps-- > 0) {
-                if (object.parentUuid === parent.uuid) return true;
-                object = byId[object.parentUuid];
-            }
-            return false;
-        }
         var scope = visible.filter(function (object) {
             return descendsFrom(object, root);
         });
@@ -150,7 +161,7 @@ function init() {
             return /^msctls_progress32$/i.test(object.className) ||
                 (object.role === "label" && object.controlId === 1010 && /^\d+%$/.test(object.title.trim()));
         });
-        if (installing) started = true;
+        if (installing) started = sawProgress = true;
         var closingTitle = /^Clickteam Install (Maker|Creator)(?: Pro)?$/i;
         var closingFrame = started && !installing && (closingTitle.test(root.title.trim()) ? root : scope.filter(function (object) {
             return object.role === "dialog" && closingTitle.test(object.title.trim());
@@ -162,6 +173,17 @@ function init() {
             });
             if (exitButtons.length === 1) forward = exitButtons[0];
         }
+        // The last page hides Next and Back and leaves only Exit. It has no text: the guest paints it.
+        var lastPage = !forward && sawProgress && !installing && scope.filter(function (object) {
+            return object.role === "button" && object.controlId === 2 && object.enabled &&
+                /^(exit|close|finish)$/i.test(object.title.replace(/&/g, "").trim()) && [1, 1045].every(function (id) {
+                    return objects.some(function (sibling) {
+                        return sibling.parentUuid === object.parentUuid && sibling.role === "button" &&
+                            sibling.controlId === id && !sibling.visible;
+                    });
+                });
+        })[0];
+        if (lastPage) forward = lastPage;
 
         // The license page disables Next until one of its two radio buttons is selected.
         var agree = scope.filter(function (object) {
@@ -192,7 +214,7 @@ function init() {
             throw "Clickteam Install Creator requires license acceptance. Set ACCEPT_LICENSE=true to accept it.";
         if (!license && !/^(next\s*>?|install|start|finish|close|exit)$/.test(caption))
             throw "Unrecognized Clickteam Install Creator action '" + forward.title + "'";
-        var finishing = !!closingFrame || /^(finish|close|exit)$/.test(caption) || started && !installing && scope.some(function (object) {
+        var finishing = !!closingFrame || !!lastPage || /^(finish|close|exit)$/.test(caption) || started && !installing && scope.some(function (object) {
             return object.role === "dialog" && /^(install(?:ation)? (?:complete[d]?|finished)|finished)$/i.test(object.title.trim());
         });
         if (finishing && !started)
@@ -215,7 +237,16 @@ function init() {
         var paths = scope.filter(function (object) {
             return object.role === "edit" && guestDirectory(object.title);
         });
-        if (paths.length === 1) destination = paths[0].title;
+        if (paths.length === 1) {
+            // A report needs the files in its own directory, and the package can name another drive.
+            var wanted = manifestDirectory.replace(/\//g, "\\").replace(/\\+$/, "");
+            if (wanted && paths[0].title.replace(/\\+$/, "").toUpperCase() !== wanted.toUpperCase()) {
+                if (typed) return undefined;
+                typed = true;
+                return WINDOWS.typeText(paths[0].uuid, new Array(paths[0].title.length + 1).join("\b") + wanted);
+            }
+            destination = paths[0].title;
+        }
         var key = forward.uuid + scope.map(function (object) {
             return JSON.stringify([object.uuid, object.title, object.enabled]);
         }).sort().join("\n");

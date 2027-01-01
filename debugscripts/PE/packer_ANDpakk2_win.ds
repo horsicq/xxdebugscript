@@ -144,6 +144,7 @@ function findImportDirectory(img, baseRva) {
     return null;
 }
 
+var imageEnd18 = 0;
 function saveImage(decoded, oep, baseRva, copySize, baseVA) {
     var imgSize = decoded.size();
     need(imgSize > 0x1000, "the decoded image is too small");
@@ -168,7 +169,7 @@ function saveImage(decoded, oep, baseRva, copySize, baseVA) {
     out.write(nt + 4, 0x14c, 2);          /* machine */
     out.write(nt + 6, 1, 2);              /* one section */
     out.write(nt + 20, optsz, 2);
-    out.write(nt + 22, 0x0102, 2);        /* executable, 32-bit */
+    out.write(nt + 22, 0x0103, 2);        /* executable, 32-bit, relocs stripped */
     var opt = nt + 24;
     out.write(opt, 0x10b, 2);             /* PE32 */
     out.write(opt + 2, 4, 2);
@@ -201,7 +202,7 @@ function saveImage(decoded, oep, baseRva, copySize, baseVA) {
     out.write(row + 12, baseRva, 4);      /* VirtualAddress */
     out.write(row + 16, rawSize, 4);      /* SizeOfRawData */
     out.write(row + 20, hdr, 4);          /* PointerToRawData */
-    out.write(row + 36, 0x60000020, 4);   /* code, execute, read */
+    out.write(row + 36, 0xe0000020, 4);   /* code, execute, read, write (merged data) */
     need(out.save(OUTFILE), "cannot save " + OUTFILE);
     DEBUGGER.log("ANDpakk2: imports at RVA " + hex(baseRva + imp.off) + " (" + hex(imp.size) + "), IAT at RVA " + hex(imp.iatRva));
     DEBUGGER.log("wrote " + OUTFILE + " (" + out.size() + " bytes), entry=" + hex(oep));
@@ -272,15 +273,32 @@ function rebuildImports18(image, stream, baseRva, baseVA, directSize) {
 function saveOep18() {
     need(DEBUGGER.ip() === oep18 || DEBUGGER.ip() === stage3End18, "ANDpakk2 0.18 OEP breakpoint mismatch");
     need(copySize18 > 0x1000, "ANDpakk2 0.18 copy geometry was not initialized");
-    var restored = DEBUGGER.read(copyDest18, copySize18);
-    need(restored !== null && restored.size() === copySize18, "cannot read the restored ANDpakk2 0.18 image");
-    need(primed18 !== null, "ANDpakk2 0.18 pristine image data was not preserved");
-    /* The import resolver erases descriptors, names and hint/name thunks.
-     * Only the first page is reassembled code; the remaining direct-copy
-     * pages must come from the pristine stage image, not the erased data. */
-    restored.copyFrom(primed18, 0x1000, 0x1000, copySize18 - 0x1000);
-    var imports = rebuildImports18(restored, importStream18, copyDest18 - imageBase18, imageBase18, copySize18);
-    saveImage(restored, oep18, copyDest18 - imageBase18, imports.size, imageBase18);
+    var baseRva18 = copyDest18 - imageBase18;
+    /* At stage3End18 the live image already contains the reassembled code and
+     * the restored data/.reloc pages (including pages beyond copySize18 such
+     * as DGROUP). Only the import descriptors and hint/name thunks were erased
+     * by the import resolver; keep live bytes and overlay only the rebuilt IAT
+     * and import descriptors/strings, never the pre-reassembly primed copy. */
+    var winSpan = Math.min(imageEnd18 - baseRva18 - imageBase18, copySize18 + 0x40000);
+    winSpan = ((baseRva18 + winSpan + 0xfff) & ~0xfff) - baseRva18;
+    var liveBody = DEBUGGER.read(imageBase18 + baseRva18, winSpan);
+    need(liveBody !== null && liveBody.size() === winSpan, "cannot read the full restored ANDpakk2 0.18 image");
+    var lastPage = (copySize18 + 0xfff) & ~0xfff;
+    for (var pOff = lastPage; pOff + 0x1000 <= liveBody.size(); pOff += 0x1000) {
+        var nonZero = false;
+        for (var bOff = pOff; bOff < pOff + 0x1000; bOff += 32) {
+            if (liveBody.read(bOff, 4) !== 0) { nonZero = true; break; }
+        }
+        if (nonZero) lastPage = pOff + 0x1000;
+    }
+    var body = liveBody.slice(0, lastPage);
+    var impImg = body.slice(0, copySize18);
+    var imports = rebuildImports18(impImg, importStream18, baseRva18, imageBase18, copySize18);
+    var iatOff = imports.iatRva - baseRva18;
+    for (var q = iatOff; q < iatOff + imports.iatSize; ++q) body.write(q, impImg.read(q, 1), 1);
+    var tableOff = (copySize18 + 3) & ~3;
+    for (var q2 = tableOff; q2 < imports.size; ++q2) body.write(q2, impImg.read(q2, 1), 1);
+    saveImage(body, oep18, baseRva18, body.size(), imageBase18);
     saved = true;
     DEBUGGER.stop();
 }
@@ -299,6 +317,7 @@ function init() {
     var imageSize = fileValue(opt + 56, 4);
     var entryVA = base + fileValue(opt + 16, 4);
     var imageEnd = base + imageSize;
+    imageEnd18 = imageEnd;
     var streamOff = opt + optsz + nsect * 40;
     var table = opt + optsz, i = 0, section = null;
     for (; i < nsect && i < 96; ++i) {

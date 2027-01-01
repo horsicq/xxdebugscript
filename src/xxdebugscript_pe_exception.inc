@@ -32,7 +32,9 @@ static int reb_exception_unwind(const uint8_t *img, size_t image_size, uint32_t 
     version = info[0] & 7u;
     flags = info[0] >> 4;
     codes = info[2];
-    if (version != 1u || (flags & ~7u) || ((flags & 4u) && (flags & 3u))) return 0;
+    /* Windows x64 Unwind V2 (MSVC /d2epilogunwind) keeps the v1 header, flag
+     * and handler/chained-record layout; only epilog unwind codes differ. */
+    if ((version != 1u && version != 2u) || (flags & ~7u) || ((flags & 4u) && (flags & 3u))) return 0;
     record = 4u + codes * 2u;
     record = (record + 3u) & ~3u;
     required = record + ((flags & 4u) ? 12u : (flags & 3u) ? 4u : 0u);
