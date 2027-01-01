@@ -156,7 +156,11 @@ static int reb_pe_load_config(xxdebug_script *s, uint8_t *img, size_t image_size
     is64 = rd16(img + opt) == 0x20bu;
     width = is64 ? 8u : 4u;
     count_width = width;
-    if (size < 4u || size > directory_size || size > (is64 ? 328u : 196u)) {
+    /* MSVC x86 SafeSEH outputs can declare a small DataDirectory size (64)
+     * while the structure's own Size covers later fields (192). The structure
+     * Size is authoritative: it is capped by the architecture maximum here and
+     * checked against one final section below, and reb_lc_field bounds reads. */
+    if (size < 4u || size > (is64 ? 328u : 196u)) {
         error = "unsupported architecture-specific size";
         goto invalid;
     }
@@ -169,7 +173,10 @@ static int reb_pe_load_config(xxdebug_script *s, uint8_t *img, size_t image_size
     for (i = 0; i < pointer_count; ++i) {
         uint32_t offset = pointers[i];
         uint64_t value = reb_lc_field(config, size, offset, width);
-        int code = offset == (is64 ? 208u : 128u) || offset == (is64 ? 304u : 184u);
+        /* Only GuardRFFailureRoutine is a direct code VA. Fields such as
+         * CastGuardOsDeterminedFailureMode and GuardCFCheckFunctionPointer
+         * hold addresses of function-pointer variables in data sections. */
+        int code = offset == (is64 ? 208u : 128u);
         if (!reb_lc_pointer(img, image_size, sections, nsec, old_base, value, code, NULL)) {
             error = "pointer-sized field is outside the final image or has invalid section permissions";
             goto invalid;

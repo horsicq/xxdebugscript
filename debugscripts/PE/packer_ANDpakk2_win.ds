@@ -35,7 +35,7 @@
  * the stage-3 transfer setup and the restored image is dumped there. */
 var OUTFILE = "unpacked.exe";
 var saved = false, oep18 = 0, originalSubsystem = 2, stage3End18 = 0;
-var copyDest18 = 0, copySize18 = 0, imageBase18 = 0, primed18 = null, importStream18 = null;
+var copyDest18 = 0, copySize18 = 0, imageBase18 = 0, importStream18 = null;
 
 function getScriptInfo() {
     return { name: "ANDpakk2 (Windows)", version: "2.1.0" };
@@ -208,12 +208,13 @@ function saveImage(decoded, oep, baseRva, copySize, baseVA) {
     DEBUGGER.log("wrote " + OUTFILE + " (" + out.size() + " bytes), entry=" + hex(oep));
 }
 
-function rebuildImports18(image, stream, baseRva, baseVA, directSize) {
-    var originalSize = image.size(), table = (directSize + 3) & ~3;
+function rebuildImports18(image, stream, baseRva, baseVA, directSize, tableBase) {
+    var originalSize = image.size(), table = tableBase || ((directSize + 3) & ~3);
     var cursor = table + 17 * 20, capacity = table + 0x4000;
     var off = 0, descriptors = 0, iatMin = 0xffffffff, iatMax = 0;
+    need(table >= originalSize, "ANDpakk2 0.18 import table would overlap restored body");
     image.resize(capacity);
-    var z = originalSize;
+    var z = table;
     for (; z < capacity; ++z) image.write(z, 0, 1);
     for (;;) {
         need(off + 4 <= stream.size() && descriptors < 16, "invalid ANDpakk2 0.18 import stream");
@@ -266,6 +267,7 @@ function rebuildImports18(image, stream, baseRva, baseVA, directSize) {
         ++descriptors;
     }
     need(descriptors > 0, "ANDpakk2 0.18 import stream has no descriptors");
+    need(cursor <= capacity, "ANDpakk2 0.18 import strings exceed reserved budget");
     image.resize(cursor);
     return { size: cursor, iatRva: iatMin, iatSize: iatMax - iatMin };
 }
@@ -286,18 +288,17 @@ function saveOep18() {
     var lastPage = (copySize18 + 0xfff) & ~0xfff;
     for (var pOff = lastPage; pOff + 0x1000 <= liveBody.size(); pOff += 0x1000) {
         var nonZero = false;
-        for (var bOff = pOff; bOff < pOff + 0x1000; bOff += 32) {
+        for (var bOff = pOff; bOff + 4 <= pOff + 0x1000; bOff += 4) {
             if (liveBody.read(bOff, 4) !== 0) { nonZero = true; break; }
         }
         if (nonZero) lastPage = pOff + 0x1000;
     }
     var body = liveBody.slice(0, lastPage);
-    var impImg = body.slice(0, copySize18);
-    var imports = rebuildImports18(impImg, importStream18, baseRva18, imageBase18, copySize18);
-    var iatOff = imports.iatRva - baseRva18;
-    for (var q = iatOff; q < iatOff + imports.iatSize; ++q) body.write(q, impImg.read(q, 1), 1);
-    var tableOff = (copySize18 + 3) & ~3;
-    for (var q2 = tableOff; q2 < imports.size; ++q2) body.write(q2, impImg.read(q2, 1), 1);
+    /* Append rebuilt descriptors/strings after the live restored pages (never
+     * inside original data) and write the rebuilt IAT directly into body.
+     * rebuildImports18 resizes body to the exact end of import strings. */
+    var imports = rebuildImports18(body, importStream18, baseRva18, imageBase18, copySize18, lastPage);
+    need(body.size() === imports.size, "ANDpakk2 0.18 rebuilt body size mismatch");
     saveImage(body, oep18, baseRva18, body.size(), imageBase18);
     saved = true;
     DEBUGGER.stop();
@@ -407,13 +408,6 @@ function init() {
                 need(copyDest18 >= base && copyDest18 < imageEnd && copySize18 > 0x1000 &&
                      copyDest18 + copySize18 <= imageEnd && copySource18 >= 0 &&
                      copySource18 + firstCopySize18 + secondCopySize18 <= decoded.size(), "ANDpakk2 0.18 image-copy geometry is invalid");
-                primed18 = decoded.slice(copySource18, firstCopySize18 + secondCopySize18);
-                if (secondCopySize18) {
-                    primed18.resize(copySize18);
-                    primed18.copyFrom(primed18, firstCopySize18, firstCopySize18 + zeroSize18, secondCopySize18);
-                    var zero18 = firstCopySize18;
-                    for (; zero18 < firstCopySize18 + zeroSize18; ++zero18) primed18.write(zero18, 0, 1);
-                }
                 var importPtr18 = -1, p18 = copyOp18 + 2;
                 for (; p18 < Math.min(copyOp18 + 0x100, copySource18); ++p18) {
                     if (decoded.read(p18, 1) === 0xbe) {
