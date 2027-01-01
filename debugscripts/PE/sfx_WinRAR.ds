@@ -6,11 +6,11 @@ function getScriptInfo() {
 }
 
 function getDescription() {
-    return "Runs a guest WinRAR archive-only SFX into OUTPUT_DIR and activates its Extract button.";
+    return "Runs a guest WinRAR archive-only SFX into OUTPUT_DIR and activates its Extract button. SILENT=true passes -s and -d instead: for archives that start by themselves and for console modules.";
 }
 
 function getDefaultOptions() {
-    return 'OUTPUT_DIR="C:/WinRAR"; EXTRACT_CAPTION="Extract"; DIALOG_TITLE=""; INACTIVITY_TIMEOUT_MS=-1; TOTAL_TIMEOUT_MS=-1; REPORT_PATH=""; REPORT_OUTPUT_DIR=""; MANIFEST_GUEST_DIR=""; REQUIRED_PAYLOADS="[]"; TIMEOUT_MS=180000;';
+    return 'OUTPUT_DIR="C:/WinRAR"; SILENT=false; EXTRACT_CAPTION="Extract"; DIALOG_TITLE=""; INACTIVITY_TIMEOUT_MS=-1; TOTAL_TIMEOUT_MS=-1; REPORT_PATH=""; REPORT_OUTPUT_DIR=""; MANIFEST_GUEST_DIR=""; REQUIRED_PAYLOADS="[]"; TIMEOUT_MS=180000;';
 }
 
 // Start the target-specific workflow.
@@ -60,6 +60,8 @@ function init() {
     function normalize(value) {
         return value.replace(/&/g, "").trim().toLowerCase();
     }
+    var silent = DEBUGGER.getOption("SILENT");
+    if (typeof silent !== "boolean") throw "SILENT must be true or false";
     var started = "";
     var inactivityTimeout = DEBUGGER.getOption("INACTIVITY_TIMEOUT_MS");
     var totalTimeout = DEBUGGER.getOption("TOTAL_TIMEOUT_MS");
@@ -74,13 +76,16 @@ function init() {
     if (inactivityTimeout === -1) inactivityTimeout = timeout;
     if (totalTimeout === -1) totalTimeout = timeout;
     var manifestDirectory = configureExtractionManifest(directory);
+    // An archive with Silent in its script starts by itself: nothing is pressed then.
+    if (silent) WINDOWS.arguments(["-s", "-d" + directory.replace(/\//g, "\\")]);
     WINDOWS.run(function (objects, exitCode) {
         if (typeof exitCode !== "undefined") {
             if (exitCode !== 0) throw "WinRAR SFX exited with status " + exitCode;
-            if (!started) throw "WinRAR SFX exited before an Extract action was observed";
+            if (!started && !silent) throw "WinRAR SFX exited before an Extract action was observed";
             recordExtractionSelection(directory || manifestDirectory, []);
             return true;
         }
+        if (silent) return undefined;
         var dialogs = objects.filter(function (object) {
             return object.active && object.visible && object.role === "dialog";
         });
@@ -114,7 +119,7 @@ function init() {
             if (stock && !started && extract.length === 1 && (!dialogTitle || normalize(dialog.title) === normalize(dialogTitle))) {
                 if (!destination || !destination.enabled) throw "WinRAR SFX destination is unavailable";
                 if (destination.title.toUpperCase() !== directory.toUpperCase())
-                    return WINDOWS.typeText(destination.uuid, directory);
+                    return WINDOWS.typeText(destination.uuid, new Array(destination.title.length + 1).join("\b") + directory);
                 started = dialog.uuid;
                 return extract[0].uuid;
             }

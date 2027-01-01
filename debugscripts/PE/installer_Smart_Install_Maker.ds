@@ -73,6 +73,7 @@ function init() {
     if (inactivityTimeout === -1) inactivityTimeout = timeout;
     if (totalTimeout === -1) totalTimeout = timeout;
     var manifestDirectory = configureExtractionManifest(directory);
+    var acknowledged = "";
     WINDOWS.run(function (objects, exitCode) {
         if (typeof exitCode !== "undefined") {
             if (exitCode !== 0) throw "Smart Install Maker exited with status " + exitCode;
@@ -80,11 +81,21 @@ function init() {
             recordExtractionSelection(directory || manifestDirectory, []);
             return true;
         }
-        var blocking = objects.some(function (object) {
+        var blocking = objects.filter(function (object) {
             return object.active && object.visible && object.enabled &&
                 object.role === "button" && object.controlId !== 61536 && object.title.trim();
         });
-        if (blocking) throw "Smart Install Maker displayed an interactive prompt in silent mode";
+        // An installer built by the trial version of the tool says so once, also with /s.
+        var trial = objects.some(function (object) {
+            return object.active && object.visible && object.parentUuid === (blocking[0] || {}).parentUuid &&
+                /\b(unregistered|demo version|trial version)\b/i.test(object.title);
+        });
+        if (trial && blocking.length === 1 && blocking[0].title.replace(/&/g, "").trim().toUpperCase() === "OK") {
+            if (acknowledged === blocking[0].uuid) return undefined;
+            acknowledged = blocking[0].uuid;
+            return acknowledged;
+        }
+        if (blocking.length) throw "Smart Install Maker displayed an interactive prompt in silent mode";
         return undefined;
     }, inactivityTimeout, totalTimeout);
 }

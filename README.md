@@ -358,6 +358,20 @@ Generate a complete report without external evidence:
 cmake --build build --target xxdebugscript_native_pe_route_report
 ```
 
+Installer and self-extractor scripts run only in `CXWindowsEmulator` and leave
+files instead of an unpacked PE, so the matrix does not count them as verified.
+`tools/installer_corpus_runner.py` runs them on an external corpus described by
+`installer-corpus.json` and accepts a sample only when a file of the known
+payload appears with the same SHA-256:
+
+```sh
+python tools/installer_corpus_runner.py --emulator CXWindowsEmulator.exe --corpus DIR \
+    --output tests/fixtures/installer-corpus-results.jsonl
+```
+
+The recorded results are checked by `xxdebugscript_installer_corpus_runner`: a
+change to one of these scripts requires a new run.
+
 The report is `build/tests/native-pe-route-report.json`. Public CI also runs
 `xxdebugscript_native_pe_route_matrix` and
 `xxdebugscript_pack_corpus_runner_cli`. The latter executes all four public
